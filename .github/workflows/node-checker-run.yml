@@ -176,31 +176,34 @@ jobs:
         working-directory: src
         run: |
           go test ./...
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ../node-checker-windows-amd64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$RUNNER_TEMP/node-checker-windows-amd64.exe" .
 
       - name: Package tracked source and verify contents
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import hashlib, subprocess, zipfile
+          import hashlib, os, subprocess, zipfile
 
           sources = subprocess.check_output(['git', 'ls-files', '-z', 'src']).decode().split('\0')
           files = ['README.md', 'run.bat', 'config.yaml', 'node-checker-windows-amd64.exe'] + [s for s in sources if s]
+          executable = Path(os.environ['RUNNER_TEMP']) / 'node-checker-windows-amd64.exe'
+          def source_path(name):
+              return executable if name == 'node-checker-windows-amd64.exe' else Path(name)
           with zipfile.ZipFile('node-checker-windows.zip', 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for name in files:
-                  z.write(name, 'node-checker/' + name)
+                  z.write(source_path(name), 'node-checker/' + name)
           with zipfile.ZipFile('node-checker-windows.zip') as z:
               assert z.testzip() is None
               assert set(z.namelist()) == {'node-checker/' + name for name in files}
               for name in files:
-                  assert hashlib.sha256(z.read('node-checker/' + name)).digest() == hashlib.sha256(Path(name).read_bytes()).digest(), name
+                  assert hashlib.sha256(z.read('node-checker/' + name)).digest() == hashlib.sha256(source_path(name).read_bytes()).digest(), name
           PY
 
-      - name: Commit executable and package to selected branch
+      - name: Commit package to selected branch
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add node-checker-windows-amd64.exe node-checker-windows.zip
+          git add node-checker-windows.zip
           if ! git diff --cached --quiet; then
             git commit -m 'build: 更新 Windows 程序和发布压缩包'
             git push origin "HEAD:$GITHUB_REF_NAME"
