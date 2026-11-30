@@ -1,0 +1,196 @@
+package exporter
+
+import (
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/user/node-checker/internal/config"
+	"github.com/user/node-checker/internal/parser"
+	"github.com/user/node-checker/internal/redact"
+	"github.com/user/node-checker/internal/tester"
+)
+
+// SplitFile 一个订阅源对应的一份导出文件
+type SplitFile struct {
+	Label   string // 订阅源展示名（别名优先）
+	Path    string // 生成的 CSV 路径
+	Rows    int    // 导出行数（= 该来源的节点数，严格 1:1）
+	Skipped string // 该来源没有节点时给出的说明
+	Err     error
+}
+
+// SplitResult 拆分导出汇总
+type SplitResult struct {
+	Files      []SplitFile
+	OutputDir  string // 拆分文件所在目录
+	TotalFiles int
+}
+
+// WriteSplitBySource 按订阅源把结果拆成多份 CSV：每个订阅链接 / 本地文件各一份，
+// 组内顺序与原始顺序严格一致，行数等于该来源解析出的节点数（不去重、不丢弃）。
+func WriteSplitBySource(
+	cfg *config.Config,
+	groups []parser.SourceGroup,
+	reports []tester.NodeReport,
+) (*SplitResult, error) {
+	if len(groups) == 0 {
+		return &SplitResult{}, nil
+	}
+
+	// 建立 全局序号 -> 报告 的索引，保证拆分时与总报表内容完全一致
+	byIndex := make(map[int]tester.NodeReport, len(reports))
+	for _, r := range reports {
+		byIndex[r.Index] = r
+	}
+
+	// 以「未被替换过的原始模板」为准，才能识别用户是否显式写了 {source} / {time}
+	rawTemplate := strings.TrimSpace(cfg.Output.CSVFile)
+	if rawTemplate == "" {
+		rawTemplate = "output/result.csv"
+	}
+	ts := time.Now().Format("20060102_150405")
+	hasSourcePlaceholder := strings.Contains(rawTemplate, "{source}")
+
+	templateWithTime := strings.ReplaceAll(rawTemplate, "{time}", ts)
+	sourceInDir := strings.Contains(filepath.Dir(templateWithTime), "{source}")
+	outDir := filepath.Dir(strings.ReplaceAll(templateWithTime, "{source}", "x"))
+	if sourceInDir {
+		prefix, _, _ := strings.Cut(templateWithTime, "{source}")
+		outDir = filepath.Dir(prefix + "x")
+	}
+	ext := filepath.Ext(strings.ReplaceAll(rawTemplate, "{source}", "x"))
+	if ext == "" || ext == "." {
+		ext = ".csv"
+	}
+	if d := strings.TrimSpace(cfg.Output.SplitSubdir); d != "" {
+		outDir = filepath.Join(outDir, d)
+	}
+
+	res := &SplitResult{OutputDir: outDir}
+	usedNames := map[string]bool{}
+
+	for _, g := range groups {
+		label := g.Label()
+		f := SplitFile{Label: label}
+
+		sub := make([]tester.NodeReport, 0, len(g.Entries))
+		for _, e := range g.Entries {
+			if r, ok := byIndex[e.Index]; ok {
+				sub = append(sub, r)
+			} else {
+				// 理论上不会发生：任务被取消时也可能缺少报告，这里补齐以保证 1:1
+				sub = append(sub, tester.NodeReport{
+					Index: e.Index, Name: e.Name, Type: e.Type, Server: e.Server,
+					Source: e.Source, Region: "-", ErrorMsg: "任务已取消",
+				})
+			}
+		}
+
+		// 别名优先；未设置别名的订阅只取域名，避免文件名暴露路径或令牌。
+		fileLabel := label
+		if g.Kind == "subscription" && strings.TrimSpace(g.Alias) == "" {
+			fileLabel = "subscription"
+			if u, err := url.Parse(g.Source); err == nil && u.Hostname() != "" {
+				fileLabel = u.Hostname()
+			}
+		}
+		base := SanitizeSourceName(fileLabel)
+		name := base
+		// Windows 文件名不区分大小写，同时避免 A、A_2、A 的覆盖。
+		for n := 2; usedNames[strings.ToLower(name)]; n++ {
+			name = fmt.Sprintf("%s_%d", base, n)
+		}
+		usedNames[strings.ToLower(name)] = true
+
+		fileName := fmt.Sprintf("%s%s", name, ext)
+		if sourceInDir {
+			resolved := strings.ReplaceAll(templateWithTime, "{source}", name)
+			dir := filepath.Dir(resolved)
+			if d := strings.TrimSpace(cfg.Output.SplitSubdir); d != "" {
+				dir = filepath.Join(dir, d)
+			}
+			f.Path = filepath.Join(dir, filepath.Base(resolved))
+		} else {
+			if hasSourcePlaceholder {
+				fileName = filepath.Base(strings.ReplaceAll(templateWithTime, "{source}", name))
+			}
+			f.Path = filepath.Join(outDir, fileName)
+		}
+
+		if len(g.Entries) == 0 {
+			f.Skipped = "该来源没有解析到节点"
+			if g.Err != "" {
+				f.Skipped = "解析失败: " + g.Err
+			}
+			if _, err := os.Stat(f.Path); err == nil {
+				f.Skipped += "；同名旧 CSV 未更新，请勿当作本次结果"
+			}
+			res.Files = append(res.Files, f)
+			continue
+		}
+		if conflictsWithInput(f.Path, groups) {
+			f.Err = fmt.Errorf("输出路径与输入文件相同，已拒绝覆盖")
+			res.Files = append(res.Files, f)
+			continue
+		}
+		if _, err := WriteCSVToPath(cfg, sub, f.Path); err != nil {
+			f.Err = err
+			res.Files = append(res.Files, f)
+			continue
+		}
+		f.Rows = len(sub)
+		res.TotalFiles++
+		res.Files = append(res.Files, f)
+	}
+
+	failed := 0
+	for _, f := range res.Files {
+		if f.Err != nil || f.Skipped != "" {
+			failed++
+		}
+	}
+	if failed > 0 {
+		return res, fmt.Errorf("%d 个来源未能导出（详见上方输出；旧 CSV 不代表本次结果）", failed)
+	}
+	return res, nil
+}
+
+func conflictsWithInput(output string, groups []parser.SourceGroup) bool {
+	outAbs, _ := filepath.Abs(output)
+	outInfo, outErr := os.Stat(output)
+	for _, g := range groups {
+		if g.Kind != "file" {
+			continue
+		}
+		inAbs, _ := filepath.Abs(g.Source)
+		if strings.EqualFold(filepath.Clean(outAbs), filepath.Clean(inAbs)) {
+			return true
+		}
+		if info, err := os.Stat(g.Source); outErr == nil && err == nil && os.SameFile(outInfo, info) {
+			return true
+		}
+	}
+	return false
+}
+
+// PrintSplitSummary 在终端打印拆分导出结果
+func PrintSplitSummary(res *SplitResult) {
+	if res == nil || len(res.Files) == 0 {
+		return
+	}
+	fmt.Printf("[完成] %d 份 CSV → %s\n", res.TotalFiles, res.OutputDir)
+	for i, f := range res.Files {
+		switch {
+		case f.Err != nil:
+			fmt.Printf("  %d) %s → 写入失败: %v\n", i+1, redact.Text(f.Label), f.Err)
+		case f.Rows == 0:
+			fmt.Printf("  %d) %s → %s\n", i+1, redact.Text(f.Label), redact.Text(f.Skipped))
+		default:
+			fmt.Printf("  %d) %s → %s（%d 行）\n", i+1, redact.Text(f.Label), filepath.Base(f.Path), f.Rows)
+		}
+	}
+}

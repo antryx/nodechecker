@@ -1,0 +1,271 @@
+// Package debuglog 提供崩溃日志、异常节点明细与实时进度条所需的输出基础设施。
+//
+// 设计要点：
+//   - panic 会先落盘再继续抛出（不吞掉、不改变程序原有行为）；
+//   - 单个节点的详细请求链路写入独立文件，主 CSV 与终端输出完全不受影响；
+//   - 进度条 / 日志统一走同一个写入器，避免多次回车覆盖导致 Windows 控制台错乱。
+package debuglog
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/user/node-checker/internal/redact"
+)
+
+//go:embed ISSUE_TEMPLATE.md
+var issueTemplate string
+
+// Options 崩溃日志配置
+type Options struct {
+	Enabled          bool
+	Dir              string
+	CapturePanic     bool
+	CaptureNodeError bool
+	MaxLogLines      int
+}
+
+// Sink 崩溃日志写入器
+type Sink struct {
+	opts    Options
+	runDir  string
+	started time.Time
+	once    sync.Once
+}
+
+// Init 初始化全局崩溃日志写入器（Enabled 为 false 时返回惰性对象，不创建任何目录）
+func Init(opts Options) (*Sink, error) {
+	if opts.MaxLogLines <= 0 {
+		opts.MaxLogLines = 200
+	}
+	if strings.TrimSpace(opts.Dir) == "" {
+		opts.Dir = "crash-logs"
+	}
+	s := &Sink{opts: opts, started: time.Now()}
+	if !opts.Enabled {
+		return s, nil
+	}
+
+	runDir := filepath.Join(opts.Dir, s.started.Format("20060102_150405"))
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		return nil, fmt.Errorf("创建日志目录 %s 失败: %w", runDir, err)
+	}
+	s.runDir = runDir
+
+	envLines := []string{
+		"# node-checker 运行环境",
+		"",
+		fmt.Sprintf("- 开始时间: %s", s.started.Format("2006-01-02 15:04:05 -07:00")),
+		fmt.Sprintf("- 操作系统: %s / %s", runtime.GOOS, runtime.GOARCH),
+		fmt.Sprintf("- CPU 核心数: %d", runtime.NumCPU()),
+		fmt.Sprintf("- Go 运行时: %s", runtime.Version()),
+		"- 工作目录: [已隐藏]",
+		"- 命令行: [已隐藏]",
+	}
+	_ = os.WriteFile(filepath.Join(runDir, "env.txt"), []byte(strings.Join(envLines, "\n")+"\n"), 0o644)
+
+	if err := s.writeIssueTemplate(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// WritePanic 把 recover 到的 panic 值连同堆栈写入 panic.txt（调用方应随后重新 panic，保持原有行为不变）
+func (s *Sink) WritePanic(recovered any) {
+	if recovered == nil {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\n[崩溃] 程序发生未预期异常: %s\n", redact.Text(fmt.Sprint(recovered)))
+	if s == nil || !s.opts.Enabled || !s.opts.CapturePanic || s.runDir == "" {
+		fmt.Fprintln(os.Stderr, "[提示] 当前未启用崩溃日志（可用 -crash-log 或 -debug 重新运行以保留完整堆栈）")
+		return
+	}
+	path := filepath.Join(s.runDir, "panic.txt")
+	s.once.Do(func() {
+		body := redact.Text(fmt.Sprintf("panic: %v\n\n%s\n", recovered, debug.Stack()))
+		if err := os.WriteFile(path, []byte(body), 0o644); err == nil {
+			fmt.Fprintf(os.Stderr, "[崩溃] 详细堆栈已写入: %s\n", path)
+		}
+	})
+}
+
+// Enabled 是否真正启用了落盘
+func (s *Sink) Enabled() bool { return s != nil && s.opts.Enabled && s.runDir != "" }
+
+// RunDir 当前运行对应的日志目录
+func (s *Sink) RunDir() string {
+	if s == nil {
+		return ""
+	}
+	return s.runDir
+}
+
+// Close 在程序结束时补写 index.md（可在资源管理器中直接看到日志清单与反馈指引）
+func (s *Sink) Close(summary Summary) error {
+	if !s.Enabled() {
+		return nil
+	}
+	lines := []string{
+		"# node-checker 运行日志",
+		"",
+		fmt.Sprintf("- 开始时间: %s", s.started.Format("2006-01-02 15:04:05")),
+		fmt.Sprintf("- 结束时间: %s", time.Now().Format("2006-01-02 15:04:05")),
+		fmt.Sprintf("- 总耗时: %s", time.Since(s.started).Round(time.Second)),
+		fmt.Sprintf("- 输入节点: %d", summary.Total),
+		fmt.Sprintf("- 可用节点: %d", summary.Alive),
+		fmt.Sprintf("- 失败节点: %d", summary.Dead),
+		fmt.Sprintf("- 自动重测节点: %d", summary.Retried),
+		fmt.Sprintf("- CSV 输出: %s", summary.CSVPath),
+		"",
+		"## 目录说明",
+		"",
+		"- `env.txt`：运行环境（系统、CPU、命令行）",
+		"- `failed-nodes.log`：失败节点明细（含逐阶段错误原因）",
+		"- `node-traces/`：每个节点的执行链路（仅 `-debug` 生成）；其中 kernel_logs 是进程级日志，可能混入其他节点。",
+		"- `panic.txt`：仅在程序崩溃时生成",
+		"",
+		"## 反馈问题时",
+		"",
+		"日志可能仍含节点、账号及本机路径信息，分享前请逐项检查并手动脱敏。",
+	}
+	if err := os.WriteFile(filepath.Join(s.runDir, "index.md"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		return err
+	}
+	_ = s.writeIssueTemplate()
+	return nil
+}
+
+// Summary 运行摘要（用于 index.md）
+type Summary struct {
+	Total   int
+	Alive   int
+	Dead    int
+	Retried int
+	CSVPath string
+}
+
+func (s *Sink) writeIssueTemplate() error {
+	path := filepath.Join(s.runDir, "ISSUE_TEMPLATE.md")
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	return os.WriteFile(path, []byte(issueTemplate), 0o644)
+}
+
+// NodeTrace 单个节点的完整执行链路记录
+type NodeTrace struct {
+	Index    int               `json:"index"`
+	Name     string            `json:"name"`
+	Type     string            `json:"type"`
+	Server   string            `json:"server"`
+	Source   string            `json:"source"`
+	Attempts int               `json:"attempts"`
+	Stages   []Stage           `json:"stages"`
+	Kernel   []string          `json:"kernel_logs,omitempty"`
+	Unlock   []UnlockTraceLine `json:"unlock,omitempty"`
+}
+
+// Stage 单个阶段的耗时与结果
+type Stage struct {
+	Name    string  `json:"name"`
+	Elapsed float64 `json:"elapsed_ms"`
+	OK      bool    `json:"ok"`
+	Detail  string  `json:"detail,omitempty"`
+}
+
+// UnlockTraceLine 单个解锁平台的检测结果
+type UnlockTraceLine struct {
+	Platform  string  `json:"platform"`
+	Column    string  `json:"column"`
+	Status    string  `json:"status"`
+	Region    string  `json:"region,omitempty"`
+	Note      string  `json:"note,omitempty"`
+	Error     string  `json:"error,omitempty"`
+	ElapsedMs float64 `json:"elapsed_ms"`
+}
+
+var reUnsafeFileChars = strings.NewReplacer(
+	"/", "_", "\\", "_", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_", " ", "_",
+)
+
+// WriteNodeTrace 把单节点执行链路写入 node-traces/ 目录（文件名带序号，便于对照 CSV 第 N 行）
+func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
+	if !s.Enabled() || tr == nil {
+		return nil
+	}
+	dir := filepath.Join(s.runDir, "node-traces")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	name := fmt.Sprintf("%03d_%s", tr.Index, reUnsafeFileChars.Replace(truncate(redact.Text(tr.Name), 40)))
+	// 仅脱敏副本，避免修改并发使用的原始诊断对象。
+	clean := *tr
+	clean.Name, clean.Type, clean.Server, clean.Source = redact.Text(tr.Name), redact.Text(tr.Type), redact.Text(tr.Server), redact.Source(tr.Source)
+	clean.Stages = append([]Stage(nil), tr.Stages...)
+	for i := range clean.Stages {
+		clean.Stages[i].Name = redact.Text(clean.Stages[i].Name)
+		clean.Stages[i].Detail = redact.Text(clean.Stages[i].Detail)
+	}
+	clean.Unlock = append([]UnlockTraceLine(nil), tr.Unlock...)
+	for i := range clean.Unlock {
+		clean.Unlock[i].Error = redact.Text(clean.Unlock[i].Error)
+		clean.Unlock[i].Note = redact.Text(clean.Unlock[i].Note)
+	}
+	clean.Kernel = append([]string(nil), tr.Kernel...)
+	if len(clean.Kernel) > s.opts.MaxLogLines {
+		clean.Kernel = clean.Kernel[len(clean.Kernel)-s.opts.MaxLogLines:]
+	}
+	for i := range clean.Kernel {
+		clean.Kernel[i] = redact.Text(clean.Kernel[i])
+	}
+	data, err := json.MarshalIndent(&clean, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, name+".json"), data, 0o644)
+}
+
+// AppendFailed 把失败节点追加到 failed-nodes.log（每轮一行，便于快速扫读）
+func (s *Sink) AppendFailed(lines []string) error {
+	if !s.Enabled() || len(lines) == 0 {
+		return nil
+	}
+	path := filepath.Join(s.runDir, "failed-nodes.log")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(redact.Text(strings.Join(lines, "\n")) + "\n")
+	return err
+}
+
+// OpenRunDir 在 Windows 资源管理器中打开日志目录（其他平台输出路径）
+func (s *Sink) OpenRunDir() {
+	if !s.Enabled() {
+		return
+	}
+	switch runtime.GOOS {
+	case "windows":
+		_ = exec.Command("explorer", s.runDir).Start()
+	case "darwin":
+		_ = exec.Command("open", s.runDir).Start()
+	}
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}

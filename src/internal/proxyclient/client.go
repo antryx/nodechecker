@@ -1,0 +1,240 @@
+package proxyclient
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/juju/ratelimit"
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/component/resolver"
+	_ "github.com/metacubex/mihomo/config"
+	"github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/dns"
+	"github.com/metacubex/mihomo/log"
+)
+
+// SetupMihomo 初始化 Mihomo 日志级别与全局 DNS 解析器
+func SetupMihomo(dnsServers []string, enableIPv6 bool) {
+	// 静默 Mihomo 内部冗余日志，避免干扰 CLI 进度输出
+	log.SetLevel(log.SILENT)
+	resolver.DisableIPv6 = !enableIPv6
+
+	if len(dnsServers) == 0 {
+		dnsServers = []string{"223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8"}
+	}
+
+	parsed, err := dns.ParseNameServer(dnsServers)
+	if err != nil || len(parsed) == 0 {
+		return
+	}
+
+	cfg := dns.Config{
+		Main:        parsed,
+		Default:     parsed,
+		ProxyServer: parsed,
+		IPv6:        enableIPv6,
+	}
+	resolvers := dns.NewResolver(cfg)
+	if resolvers.Resolver != nil {
+		resolver.DefaultResolver = resolvers.Resolver
+		resolver.SystemResolver = resolvers.Resolver
+		if resolvers.ProxyResolver != nil && resolvers.ProxyResolver.Invalid() {
+			resolver.ProxyServerHostResolver = resolvers.ProxyResolver
+		} else {
+			resolver.ProxyServerHostResolver = resolvers.Resolver
+		}
+	}
+}
+
+// Client 封装单个 Mihomo 代理节点的 HTTP 传输层与连接生命周期管理
+type Client struct {
+	Proxy        constant.Proxy
+	Transport    *http.Transport
+	BytesRead    atomic.Uint64
+	BytesWritten atomic.Uint64
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	bucket *ratelimit.Bucket
+	conns  sync.Map // map[*countingConn]struct{}
+}
+
+// New 根据标准化后的 Mihomo 节点 map 创建独立代理客户端
+func New(rawConfig map[string]any, bucket *ratelimit.Bucket) (cli *Client, err error) {
+	if rawConfig == nil {
+		return nil, fmt.Errorf("节点配置为空")
+	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			cli = nil
+			err = fmt.Errorf("内核解析节点异常: %v", r)
+		}
+	}()
+
+	cloned := maps.Clone(rawConfig)
+	mProxy, parseErr := adapter.ParseProxy(cloned)
+	if parseErr != nil {
+		return nil, parseErr
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &Client{
+		Proxy:  mProxy,
+		ctx:    ctx,
+		cancel: cancel,
+		bucket: bucket,
+	}
+
+	forceH2 := true
+	if netType, ok := cloned["network"].(string); ok && (netType == "xhttp" || netType == "splithttp") {
+		forceH2 = false
+	}
+
+	c.Transport = &http.Transport{
+		DialContext: func(reqCtx context.Context, network, addr string) (net.Conn, error) {
+			return c.dialContext(reqCtx, addr)
+		},
+		ForceAttemptHTTP2:     forceH2,
+		DisableKeepAlives:     false,
+		Proxy:                 nil, // 严禁走本机系统代理环境变量
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   6,
+		IdleConnTimeout:       8 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+	}
+
+	return c, nil
+}
+
+func (c *Client) dialContext(reqCtx context.Context, addr string) (net.Conn, error) {
+	mergedCtx, mergedCancel := context.WithCancel(reqCtx)
+	stop := context.AfterFunc(c.ctx, func() {
+		mergedCancel()
+	})
+	defer mergedCancel()
+	defer stop()
+
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	u64Port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("非法端口 %s: %w", portStr, err)
+	}
+
+	meta := &constant.Metadata{
+		Host:    host,
+		DstPort: uint16(u64Port),
+	}
+	if addrIP, parseErr := netip.ParseAddr(host); parseErr == nil {
+		meta.DstIP = addrIP.Unmap()
+		meta.Host = ""
+	}
+
+	rawConn, err := c.Proxy.DialContext(mergedCtx, meta)
+	if err != nil {
+		return nil, err
+	}
+
+	cc := &countingConn{
+		Conn:         rawConn,
+		readCounter:  &c.BytesRead,
+		writeCounter: &c.BytesWritten,
+		bucket:       c.bucket,
+	}
+	cc.onClose = func() { c.conns.Delete(cc) }
+	c.conns.Store(cc, struct{}{})
+
+	if c.ctx.Err() != nil {
+		_ = cc.Close()
+		return nil, c.ctx.Err()
+	}
+	return cc, nil
+}
+
+// HTTPClient 生成一个共享当前节点代理连接池的 *http.Client
+func (c *Client) HTTPClient(timeout time.Duration, maxRedirects int) *http.Client {
+	if maxRedirects <= 0 {
+		maxRedirects = 5
+	}
+	return &http.Client{
+		Transport: c.Transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+}
+
+// Close 强制关闭所有活跃连接与 Mihomo 代理实例，防止文件描述符/NAT表泄漏
+func (c *Client) Close() {
+	if c == nil {
+		return
+	}
+	if c.cancel != nil {
+		c.cancel()
+	}
+	c.conns.Range(func(k, _ any) bool {
+		if cc, ok := k.(*countingConn); ok {
+			_ = cc.Close()
+		}
+		return true
+	})
+	if c.Transport != nil {
+		c.Transport.CloseIdleConnections()
+	}
+	if c.Proxy != nil {
+		_ = c.Proxy.Close()
+	}
+}
+
+type countingConn struct {
+	net.Conn
+	readCounter  *atomic.Uint64
+	writeCounter *atomic.Uint64
+	bucket       *ratelimit.Bucket
+	onClose      func()
+	closeOnce    sync.Once
+}
+
+func (cc *countingConn) Read(b []byte) (int, error) {
+	n, err := cc.Conn.Read(b)
+	if n > 0 {
+		cc.readCounter.Add(uint64(n))
+		if cc.bucket != nil {
+			cc.bucket.Wait(int64(n))
+		}
+	}
+	return n, err
+}
+
+func (cc *countingConn) Write(b []byte) (int, error) {
+	n, err := cc.Conn.Write(b)
+	if n > 0 {
+		cc.writeCounter.Add(uint64(n))
+	}
+	return n, err
+}
+
+func (cc *countingConn) Close() error {
+	cc.closeOnce.Do(func() {
+		if cc.onClose != nil {
+			cc.onClose()
+		}
+	})
+	return cc.Conn.Close()
+}

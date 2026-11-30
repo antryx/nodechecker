@@ -1,0 +1,418 @@
+package unlock
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/goccy/go-json"
+)
+
+// OpenAI 明确不提供服务的国家/地区集合（ISO-2）
+var openAIBlockedCountries = map[string]bool{
+	"CN": true, "HK": true, "MO": true, "RU": true, "BY": true,
+	"IR": true, "KP": true, "SY": true, "CU": true,
+}
+
+// Anthropic Claude 不支持的常见受限地区（ISO-2）
+var claudeBlockedCountries = map[string]bool{
+	"CN": true, "HK": true, "MO": true, "RU": true, "BY": true,
+	"IR": true, "KP": true, "SY": true, "CU": true,
+}
+
+// Gemini 不运营地区（ISO-3，参考 subs-check-pro 最新规则：HKG/MAC 已开放）
+var geminiBlockedAlpha3 = map[string]bool{
+	"CHN": true, "RUS": true, "BLR": true,
+	"CUB": true, "IRN": true, "PRK": true, "SYR": true,
+}
+
+var (
+	reGeminiRegion = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
+	reGeminiEdHLke = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
+	reGeminiXgpeRd = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
+	reMetaAILocale = regexp.MustCompile(`"locale"\s*:\s*"[a-z]{2}_([A-Z]{2})"`)
+)
+
+func init() {
+	Register(PlatformDef{
+		ID:         "chatgpt_web",
+		ColumnName: "ChatGPT网页",
+		Category:   "AI",
+		Detect:     detectChatGPTWeb,
+	})
+	Register(PlatformDef{
+		ID:         "chatgpt_android",
+		ColumnName: "ChatGPT安卓",
+		Category:   "AI",
+		Detect:     detectChatGPTAndroid,
+	})
+	Register(PlatformDef{
+		ID:         "chatgpt_ios",
+		ColumnName: "ChatGPT_iOS",
+		Category:   "AI",
+		Detect:     detectChatGPTIOS,
+	})
+	Register(PlatformDef{
+		ID:         "gemini",
+		ColumnName: "Gemini",
+		Category:   "AI",
+		Detect:     detectGemini,
+	})
+	Register(PlatformDef{
+		ID:         "claude",
+		ColumnName: "Claude",
+		Category:   "AI",
+		Detect:     detectClaude,
+	})
+	Register(PlatformDef{
+		ID:         "copilot",
+		ColumnName: "Copilot",
+		Category:   "AI",
+		Detect:     detectCopilot,
+	})
+	Register(PlatformDef{
+		ID:         "meta_ai",
+		ColumnName: "MetaAI",
+		Category:   "AI",
+		Detect:     detectMetaAI,
+	})
+}
+
+// detectChatGPTWeb 检测 ChatGPT 网页端合规与区域可用性
+func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewClient(10*time.Second, 5)
+	code, body, _, err := doRequestRead(
+		ctx,
+		cli,
+		http.MethodGet,
+		"https://api.openai.com/compliance/cookie_requirements",
+		nil,
+		nil,
+		64*1024,
+	)
+	if err != nil {
+		return fmtErr(err)
+	}
+
+	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, "unsupported_country") {
+		return fmtLocked()
+	}
+	// 403、验证页与通用拒绝不等于明确的地区封锁。
+	if code == http.StatusForbidden || strings.Contains(lower, "request is not allowed") ||
+		strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
+		return fmtErr(fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
+	}
+
+	if code < 200 || code >= 400 {
+		return fmtErr(fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", code))
+	}
+
+	var parsed map[string]any
+	region := ""
+	if json.Unmarshal(body, &parsed) == nil {
+		if c, ok := parsed["country"].(string); ok && c != "" {
+			region = strings.ToUpper(c)
+		}
+	}
+	if region == "" {
+		region = env.GetChatGPTTraceLoc(ctx)
+	}
+	if region == "" {
+		region = env.LandingCountry
+	}
+	if openAIBlockedCountries[region] {
+		return fmtLocked()
+	}
+	if code >= 200 && code < 400 {
+		return fmtUnlocked(region)
+	}
+	return fmtLocked()
+}
+
+// chatGPTMobileRestriction 仅识别明确限制标记；普通文本中的 vpn 不构成证据。
+func chatGPTMobileRestriction(body []byte) bool {
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "unsupported_country") ||
+		strings.Contains(lower, "disallowed_isp") ||
+		strings.Contains(lower, "vpn_detected") ||
+		strings.Contains(lower, "vpn is not allowed")
+}
+
+func chatGPTMobileEvidence(code int, body []byte) *Result {
+	if chatGPTMobileRestriction(body) {
+		r := fmtLocked()
+		return &r
+	}
+	lower := strings.ToLower(string(body))
+	if code == http.StatusForbidden || strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
+		r := fmtErr(fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
+		return &r
+	}
+	if code < 200 || code >= 400 {
+		r := fmtErr(fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", code))
+		return &r
+	}
+	return nil
+}
+
+// detectChatGPTAndroid 模拟官方 ChatGPT Android 客户端检测原生 App 可用性
+func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewClient(10*time.Second, 5)
+	headers := map[string]string{
+		"User-Agent":       "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro Build/UQ1A.240205.004) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 ChatGPT/1.2024.317",
+		"Accept":           "application/json",
+		"Content-Type":     "application/json",
+		"X-Requested-With": "com.openai.chatgpt",
+		"Origin":           "https://chatgpt.com",
+		"Referer":          "https://chatgpt.com/",
+		"Sec-Ch-Ua-Mobile": "?1",
+	}
+
+	code, body, _, err := doRequestRead(
+		ctx,
+		cli,
+		http.MethodGet,
+		"https://android.chat.openai.com/public-api/mobile/server_status/v1",
+		headers,
+		nil,
+		64*1024,
+	)
+	if err != nil {
+		return fmtErr(err)
+	}
+
+	if result := chatGPTMobileEvidence(code, body); result != nil {
+		return *result
+	}
+
+	region := fetchCFTraceLoc(ctx, cli, "https://android.chat.openai.com/cdn-cgi/trace")
+	if region == "" {
+		region = env.GetChatGPTTraceLoc(ctx)
+	}
+	if region == "" {
+		region = env.LandingCountry
+	}
+	if openAIBlockedCountries[region] {
+		return fmtLocked()
+	}
+	if code >= 200 && code < 500 {
+		return fmtUnlocked(region)
+	}
+	return fmtLocked()
+}
+
+// detectChatGPTIOS 模拟官方 ChatGPT iOS 客户端检测原生 App 可用性（复用并增强 subs-check-pro 逻辑）
+func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewClient(10*time.Second, 5)
+	headers := map[string]string{
+		"User-Agent":       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ChatGPT/3.0",
+		"Accept":           "application/json",
+		"Content-Type":     "application/json",
+		"X-Requested-With": "com.openai.chatgpt",
+		"Referer":          "https://chat.openai.com/",
+		"Origin":           "https://chat.openai.com",
+		"Sec-Fetch-Site":   "same-origin",
+		"Sec-Ch-Ua-Mobile": "?1",
+	}
+
+	code, body, _, err := doRequestRead(
+		ctx,
+		cli,
+		http.MethodGet,
+		"https://ios.chat.openai.com/public-api/mobile/server_status/v1",
+		headers,
+		nil,
+		64*1024,
+	)
+	if err != nil {
+		return fmtErr(err)
+	}
+
+	if result := chatGPTMobileEvidence(code, body); result != nil {
+		return *result
+	}
+
+	region := fetchCFTraceLoc(ctx, cli, "https://ios.chat.openai.com/cdn-cgi/trace")
+	if region == "" {
+		region = env.GetChatGPTTraceLoc(ctx)
+	}
+	if region == "" {
+		region = env.LandingCountry
+	}
+	if openAIBlockedCountries[region] {
+		return fmtLocked()
+	}
+	if code >= 200 && code < 500 {
+		return fmtUnlocked(region)
+	}
+	return fmtLocked()
+}
+
+// detectGemini 检测 Google Gemini 可用性与三位地区码（含 /sorry/ 风控自动降级校准）
+func detectGemini(ctx context.Context, env *SharedEnv) Result {
+	var botDetected bool
+	cli := &http.Client{
+		Transport: env.BaseTransport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if strings.Contains(req.URL.Path, "/sorry/") {
+				botDetected = true
+				return http.ErrUseLastResponse
+			}
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+
+	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://gemini.google.com/", nil, nil, 1024*1024)
+	if err != nil {
+		return fmtErr(err)
+	}
+
+	// 若触发 Google 爬虫验证，降级使用 policies.google.com 国家码判断（参考 subs-check-pro）
+	if botDetected {
+		gCountry := env.GetGoogleCountry(ctx)
+		if gCountry == "" {
+			return fmtLocked()
+		}
+		a3 := alpha2ToAlpha3(gCountry)
+		if geminiBlockedAlpha3[a3] {
+			return fmtLocked()
+		}
+		return fmtUnlocked(a3)
+	}
+
+	if code != http.StatusOK {
+		return fmtLocked()
+	}
+
+	m := reGeminiRegion.FindSubmatch(body)
+	if len(m) > 1 {
+		a3 := string(m[1])
+		if !geminiBlockedAlpha3[a3] {
+			return fmtUnlocked(a3)
+		}
+		// 即使在封锁表中，若两个完整功能开关均为 true，视为疑似已解封
+		if matchSubTrue(reGeminiEdHLke, body) && matchSubTrue(reGeminiXgpeRd, body) {
+			return Result{Status: StatusUnlocked, Region: a3, Note: "疑似"}
+		}
+		return fmtLocked()
+	}
+
+	// 兼容旧版特征串
+	if strings.Contains(string(body), "45631641,null,true") {
+		gCountry := env.GetGoogleCountry(ctx)
+		if gCountry != "" {
+			return fmtUnlocked(alpha2ToAlpha3(gCountry))
+		}
+		return fmtUnlocked("")
+	}
+
+	return fmtLocked()
+}
+
+func matchSubTrue(re *regexp.Regexp, body []byte) bool {
+	m := re.FindSubmatch(body)
+	return len(m) > 1 && string(m[1]) == "true"
+}
+
+// detectClaude 检测 Anthropic Claude 区域解锁情况
+func detectClaude(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewClient(10*time.Second, 5)
+	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
+	if claudeBlockedCountries[loc] {
+		return fmtLocked()
+	}
+
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://claude.ai/login", nil, nil, 128*1024)
+	if err != nil {
+		return fmtErr(err)
+	}
+	lowerURL := strings.ToLower(finalURL)
+	lowerBody := strings.ToLower(string(body))
+	if strings.Contains(lowerURL, "unavailable") ||
+		strings.Contains(lowerBody, "app-unavailable-in-region") ||
+		strings.Contains(lowerBody, "unavailable in your region") {
+		return fmtLocked()
+	}
+	if loc == "" {
+		loc = env.LandingCountry
+	}
+	// 挑战页只能证明受到验证，不能推断已解锁或地区被封。
+	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
+		return fmtErr(fmt.Errorf("Claude 返回验证页，无法确认可用性"))
+	}
+	if code == http.StatusOK {
+		return fmtUnlocked(loc)
+	}
+	return fmtErr(fmt.Errorf("Claude 接口 HTTP %d，无法确认可用性", code))
+}
+
+// detectCopilot 检测 Microsoft Copilot 主页与 API 可用性（复用 subs-check-pro 两步法）
+func detectCopilot(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewClient(10*time.Second, 5)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://copilot.microsoft.com/", nil)
+	if err != nil {
+		return fmtLocked()
+	}
+	req.Header.Set("User-Agent", defaultDesktopUA)
+
+	resp, err := cli.Do(req)
+	if err != nil {
+		return fmtErr(err)
+	}
+	finalURL := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = strings.ToLower(resp.Request.URL.String())
+	}
+	statusCode := resp.StatusCode
+	_ = resp.Body.Close() // 立即关闭流节省流量
+
+	if statusCode >= 400 ||
+		strings.Contains(finalURL, "cn.bing") ||
+		strings.Contains(finalURL, "blocked") ||
+		strings.Contains(finalURL, "sorry") {
+		return fmtLocked()
+	}
+
+	apiCode, _, _, apiErr := doRequestRead(ctx, cli, http.MethodGet, "https://copilot.microsoft.com/c/api/user", nil, nil, 16*1024)
+	if apiErr != nil {
+		return fmtErr(apiErr)
+	}
+	if apiCode == http.StatusOK || apiCode == http.StatusUnauthorized {
+		return fmtUnlocked(env.LandingCountry)
+	}
+	return Result{Status: StatusUnlocked, Region: env.LandingCountry, Note: "仅网页"}
+}
+
+// detectMetaAI 检测 Meta AI 区域可用性
+func detectMetaAI(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewClient(10*time.Second, 5)
+	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://www.meta.ai/", nil, nil, 256*1024)
+	if err != nil {
+		return fmtErr(err)
+	}
+	lower := strings.ToLower(string(body))
+	// 挑战页既不能确认解锁，也不能确认锁区。
+	if code == http.StatusForbidden && strings.Contains(lower, "executechallenge") {
+		return Result{Status: StatusError, Err: fmt.Errorf("MetaAI 返回挑战页，无法确认可用性")}
+	}
+	if code >= 400 ||
+		strings.Contains(lower, "not available in your country") ||
+		strings.Contains(lower, "meta ai isn't available yet") ||
+		strings.Contains(lower, "geo_blocked") {
+		return fmtLocked()
+	}
+	if m := reMetaAILocale.FindSubmatch(body); len(m) > 1 {
+		return fmtUnlocked(string(m[1]))
+	}
+	if strings.Contains(lower, "meta ai") {
+		return fmtUnlocked(env.LandingCountry)
+	}
+	return fmtLocked()
+}

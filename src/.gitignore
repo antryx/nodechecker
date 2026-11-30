@@ -1,0 +1,22 @@
+# 编译产物（每次打包都重新生成，不入库）
+/node-checker
+/node-checker-*.exe
+*.exe
+/build/
+/dist/
+/release/
+/pkg*/
+
+# 运行产物
+/result*.csv
+/output/
+/crash-logs/
+
+# 调试与编辑器
+*.log
+/debug/
+/.vscode/
+/.idea/
+
+# 本机订阅验证配置可能包含凭据
+/verify_5subs.yaml

@@ -1,0 +1,819 @@
+package unlock
+
+import (
+	"context"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/goccy/go-json"
+)
+
+// ============================================================================
+// CleanIP 标准多维出口 IP 分类引擎
+// 参考规范：
+//   1. https://cleanip.io/ip-types (核心归属 / 六大主要IP类型 / 附属徽章)
+//   2. https://cleanip.io/knowledge/native-ip-vs-broadcast-ip (RIR登记国 vs 定位国；CDN与公共DNS单列；缺失保未知)
+//   3. https://cleanip.io/residential-ip-check (三层证据判定真住宅/移动网络 vs 静态ISP机房托管分歧 vs 住宅代理/代理商网段)
+//
+// 注：CleanIP 的「纯净度 0-100」（A+~F）与「风险分 0-100」两套打分体系未实现，
+// 故意不输出 —— 两者都是黑盒加权，无法用探测数据复现，给不出可自证的数值。
+// 只输出有观测证据支撑的结论：核心归属、接入用途、IP标签。
+// ============================================================================
+
+// CoreAttribution 核心归属（五态互斥）
+const (
+	AttrNative    = "原生 IP"
+	AttrBroadcast = "广播 IP"
+	AttrCDN       = "CDN"
+	AttrPublicDNS = "公共 DNS"
+	AttrUnknown   = "未知"
+)
+
+// PrimaryIPType 主要 IP 类型（对齐 CleanIP /ip-types 与 /residential-ip-check）
+const (
+	TypeResidential = "住宅 IP"
+	TypeMobile      = "移动网络 IP"
+	TypeHosting     = "机房 IP"
+	TypeBusiness    = "企业 IP"
+	TypeEducation   = "教育 IP"
+	TypeGovernment  = "政府 IP"
+	TypeCDN         = "CDN"
+	TypePublicDNS   = "公共 DNS"
+)
+
+// IPProfile 汇总多源探测与三层证据推理后的完整出口 IP 档案
+type IPProfile struct {
+	IP             string
+	LandingCountry string
+	WHOISCountry   string
+	WHOISNetName   string
+	WHOISDescr     string
+	ASN            int
+	ASOrg          string
+	ISPName        string
+	OrgName        string
+	ReverseDNS     string
+
+	// 原始探测源成功标记与信号
+	HasIPPure    bool
+	HasIPAPI     bool
+	HasWHOIS     bool
+	RawRes       bool // ippure isResidential
+	RawMobile    bool // ip-api mobile
+	RawHosting   bool // ip-api hosting
+	RawProxy     bool // ip-api proxy
+	RawBroadcast bool // ippure isBroadcast
+	HasRawBcast  bool
+	FraudScore   int // 0~100，-1 表示未获取到
+
+	// CleanIP 标准化输出字段
+	Attribution string   // 原生 IP | 广播 IP | CDN | 公共 DNS | 未知
+	PrimaryType string   // 住宅 IP | 移动网络 IP | 机房 IP | 企业 IP | 教育 IP | 政府 IP | CDN | 公共 DNS
+	Badges      []string // IP 标签：住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / Tor / 代理 / Bogon / 高危滥用
+}
+
+type cachedIPProfile struct {
+	once    sync.Once
+	profile *IPProfile
+}
+
+var ipProfileCache sync.Map // key: "ip|country" -> *cachedIPProfile
+
+func init() {
+	Register(PlatformDef{
+		ID:         "ip_native",
+		ColumnName: "核心归属",
+		Category:   "Risk",
+		Detect:     detectIPNative,
+	})
+	Register(PlatformDef{
+		ID:         "ip_usage",
+		ColumnName: "接入用途",
+		Category:   "Risk",
+		Detect:     detectIPUsage,
+	})
+	Register(PlatformDef{
+		ID:         "ip_badges",
+		ColumnName: "IP标签",
+		Category:   "Risk",
+		Detect:     detectIPBadges,
+	})
+}
+
+// 公共递归 DNS 解析器 IP 集合（CleanIP 规范：单列为「公共 DNS」，不比较登记国、不判原生或广播）
+var publicDNSIPs = map[string]bool{
+	"1.1.1.1": true, "1.0.0.1": true,
+	"8.8.8.8": true, "8.8.4.4": true,
+	"9.9.9.9": true, "149.112.112.112": true,
+	"208.67.222.222": true, "208.67.220.220": true,
+	"223.5.5.5": true, "223.6.6.6": true,
+	"119.29.29.29": true, "114.114.114.114": true,
+	"94.140.14.14": true, "94.140.15.15": true,
+	"76.76.2.0": true, "76.76.10.0": true,
+}
+
+// 知名 CDN 边缘基础设施 ASN（CleanIP 规范：单列为「CDN」，不判原生或广播）
+//
+// 收录原则：只放 Anycast 边缘加速网络，不放云主机 / IDC —— AWS、Azure、
+// DigitalOcean 这类属于机房 IP，混进来会把 VPS 误判成 CDN。
+// 全部条目已用 RIPEstat AS-overview 接口逐个核对官方持有者名称。
+var cdnASNs = map[int]string{
+	13335:  "Cloudflare",
+	209242: "Cloudflare WARP",
+	20940:  "Akamai",
+	16625:  "Akamai",
+	54113:  "Fastly",
+	19551:  "Imperva",
+	60068:  "CDN77",
+	199524: "Gcore",
+	15133:  "Edgecast",
+	202623: "BunnyCDN",
+	200325: "BunnyCDN",
+	58808:  "Wangsu",
+	24139:  "Huashu/ChinaCache",
+}
+
+// 全球主流固网家宽 / 本土电信接入 ISP ASN 库（用于三层证据第一层：ASN 类型）
+//
+// 共 165 个 ASN，覆盖 6 大洲 12 个区域分组。每一条都由 RIPEstat
+// AS-overview 接口核验过官方 holder 名称，确保是运营商而非机房。
+// 注意：ASN 只是「第一层证据」，最终仍需结合 WHOIS 登记机构与 rDNS 判定；
+// 运营商网段内的托管机房会被降级为「ISP段托管」。
+var knownCarrierISPASNs = map[int]bool{
+	// 中国大陆三大运营商（家宽 / 骨干 / 国际出口）
+	4134: true, 4809: true, 23764: true, 4837: true, // 中国电信 Chinanet, 中国电信 CN2, 中国电信 CTGNet, 中国联通 169
+	9929: true, 17621: true, 17816: true, 9808: true, // 中国联通 CUII, 联通上海, 联通广东, 中国移动 CMNet
+	58453: true, 58807: true, // 中国移动国际 CMI, 中国移动 CMI
+	// 港澳台
+	4760: true, 4515: true, 9269: true, 9304: true, // 香港电讯 HKT/PCCW, 香港电讯 PCCW, 香港宽频 HKBN, 和记环球 HGC
+	9231: true, 17924: true, 38819: true, 3462: true, // 中国移动香港 CMHK, 数码通 SmarTone, 香港移动 CSL, 中华电信 HiNet
+	9924: true, 24157: true, 9674: true, 18182: true, // 台湾固网 TFN, 台湾之星 VIBO, 远传 FarEasTone, So-net 台湾
+	4780: true, 38841: true, 4609: true, // 数位联合 Seednet, 凯擘 kbro, 澳门电讯 CTM
+	// 日本
+	4713: true, 2497: true, 2516: true, 17676: true, // NTT OCN, IIJ, KDDI, 软银 SoftBank
+	2527: true, 9605: true, 17506: true, 9824: true, // So-net, NTT DoCoMo, Arteria, J:COM
+	2518: true, 4685: true, // BIGLOBE, Asahi Net
+	// 韩国
+	4766: true, 9318: true, 3786: true, 9644: true, // 韩国电信 KT, SK 宽带, LG DACOM, SK 电讯 SKT
+	// 新加坡 / 马来西亚
+	3758: true, 9506: true, 4657: true, 17547: true, // SingNet, Singtel Fibre, 星和 StarHub, 第一通 M1
+	56300: true, 9534: true, 17971: true, 9930: true, // MyRepublic SG, 明讯 Maxis, 马来西亚电讯 TM, TIME dotCom
+	// 泰国 / 印尼 / 越南 / 菲律宾
+	23969: true, 45758: true, 17552: true, 7470: true, // 泰国 TOT/NT, 泰国 Triple T, True Online, True Internet
+	7713: true, 23693: true, 4761: true, 45899: true, // 印尼电信 Telkom, Telkomsel, Indosat, 越南 VNPT
+	7552: true, 18403: true, 9299: true, 4775: true, // Viettel, FPT Telecom, PLDT, Globe
+	132199: true, // Globe 移动
+	// 北美（美国 / 加拿大）
+	7922: true, 7018: true, 701: true, 20115: true, // Comcast, AT&T, Verizon, Charter/Spectrum
+	7843: true, 10796: true, 33363: true, 22773: true, // Charter, Charter, Charter, Cox
+	21928: true, 5650: true, 6128: true, 6167: true, // T-Mobile, Frontier, Cablevision/Altice, Verizon Business
+	22394: true, 209: true, 6939: true, 577: true, // Verizon Wireless, CenturyLink/Lumen, Hurricane Electric, Bell 加拿大
+	6327: true, 812: true, 852: true, 5769: true, // Shaw, Rogers, Telus, Videotron
+	// 欧洲（英德法意西荷比葡希波等）
+	2856: true, 5089: true, 5607: true, 12576: true, // 英国电信 BT, Virgin Media, Sky UK, EE
+	13285: true, 5378: true, 3320: true, 3209: true, // TalkTalk, Vodafone UK, 德国电信, Vodafone 德国
+	31334: true, 8881: true, 6805: true, 3215: true, // Vodafone/Kabel 德国, 1&1 Versatel, Telefonica 德国, Orange 法国
+	12322: true, 15557: true, 5410: true, 3269: true, // Free SAS, SFR, Bouygues, 意大利电信 TIM
+	12874: true, 30722: true, 1267: true, 6830: true, // Fastweb, Fastweb/Vodafone IT, Wind Tre, Liberty Global
+	1136: true, 33915: true, 3352: true, 12479: true, // KPN, Vodafone NL/Ziggo, Telefonica 西班牙, Orange 西班牙
+	12430: true, 3301: true, 1257: true, 2119: true, // Vodafone 西班牙, Telia 瑞典, Tele2 瑞典, Telenor 挪威
+	3292: true, 31027: true, 16086: true, 1759: true, // TDC 丹麦, GlobalConnect 丹麦, DNA 芬兰, Telia 芬兰
+	3303: true, 6730: true, 8412: true, 25255: true, // Swisscom, Sunrise, T-Mobile 奥地利, 和黄 Drei 奥地利
+	5432: true, 6848: true, 5466: true, 2860: true, // Proximus, Telenet, Eir 爱尔兰, NOS 葡萄牙
+	3243: true, 6799: true, 5617: true, 12912: true, // MEO 葡萄牙, OTE 希腊, Orange 波兰, T-Mobile 波兰
+	29314: true, 34779: true, 12389: true, 8402: true, // Vectra 波兰, T-2 斯洛文尼亚, Rostelecom, Beeline
+	25513: true, 9121: true, 16135: true, 15897: true, // MTS, Turk Telekom, Turkcell, Vodafone 土耳其
+	8551: true, // Bezeq 以色列
+	// 大洋洲（澳 / 新）
+	1221: true, 7474: true, 4739: true, 7545: true, // Telstra, Optus, Internode, TPG
+	4802: true, 4771: true, 9500: true, 9790: true, // iiNet, Spark 新西兰, One NZ, 2degrees 新西兰
+	// 拉丁美洲
+	28573: true, 26615: true, 27699: true, 7303: true, // Claro 巴西, TIM 巴西, Vivo/Telefonica 巴西, Telecom Argentina
+	10318: true, 22927: true, 8151: true, 28548: true, // Telecom Argentina, Telefonica 阿根廷, Telmex 墨西哥, Cablevision 墨西哥
+	13999: true, 6503: true, 6471: true, 7418: true, // Megacable, Axtel, Entel 智利, Telefonica 智利
+	22047: true, 3816: true, 13489: true, 10620: true, // VTR 智利, ETB 哥伦比亚, UNE 哥伦比亚, Telmex 哥伦比亚
+	// 中东 / 非洲
+	25019: true, 5384: true, 24863: true, 36992: true, // 沙特电信 STC, Etisalat 阿联酋, Link Egypt, Etisalat Misr 埃及
+	24835: true, 29465: true, 33771: true, 37611: true, // Vodafone 埃及, MTN 尼日利亚, Safaricom 肯尼亚, Afrihost 南非
+}
+
+var (
+	cdnKeywords = []string{
+		"cloudflare", "fastly", "akamai", "cloudfront", "imperva", "incapsula",
+		"cdn77", "bunnycdn", "bunny.net", "edgecast", "gcore",
+	}
+	govKeywords = []string{
+		"government", "ministry of", "department of defense", "military",
+		"municipal", "prefecture", "state of ", "federal ",
+	}
+	eduKeywords = []string{
+		"university", "college", "institute of technology", "polytechnic",
+		"academic", "education", "school district", "cernet", "internet2", "janet", "sinet", "tanet", "harnet",
+	}
+	hostingKeywords = []string{
+		"hosting", "datacenter", "data center", "cloud", "vps", "dedicated", "colocation",
+		"server", "digitalocean", "vultr", "choopa", "linode", "amazon", "aws",
+		"google llc", "google cloud", "microsoft", "azure", "oracle", "alibaba", "aliyun",
+		"tencent", "huawei cloud", "hetzner", "ovh", "contabo", "leaseweb", "psychz",
+		"zenlayer", "multacom", "sharktech", "racknerd", "colocrossing", "hostinger",
+		"hosthatch", "dmit", "bandwagon", "it7 networks", "xtom", "misaka", "nearoute",
+		"akari", "kurun", "ceranetworks", "packethub", "m247", "tzulo", "datapacket",
+		"kamatera", "upcloud", "scaleway", "ionos", "frantech", "buyvm", "spartan host",
+		"equinix", "coresite", "onedata", "hivelocity", "latitude.sh", "velia.net",
+		"ipxo", "cogent", "hurricane electric", "gthost", "greencloud",
+	}
+	// rDNS 反向域名中的典型家宽接入特征（三层证据之反向解析层）
+	rdnsResidentialTokens = []string{
+		"dynamic", "dyn-", "cable", "dsl", "adsl", "vdsl", "ftth", "fios", "pppoe",
+		"broadband", "cpe-", "pool-", "dhcp", "home.", "dip0.t-ipconnect", "client.comcast",
+		"dynamic-ip.hinet", "bbtec.net", "ocn.ne.jp", "spmode.ne.jp", "rr.com", "sbcglobal",
+	}
+	// rDNS 反向域名中的典型机房/云主机特征
+	rdnsServerTokens = []string{
+		"amazonaws.com", "googleusercontent.com", "compute.internal", "vultrusercontent",
+		"linodeusercontent", "your-server.de", "contaboserver", "ovh.net", "choopa.net",
+		"vds.", "vps.", "dedicated.", "cloud.", "host.", "srv-",
+	}
+	// 常见代理转租/IP经纪关键词（辅助识别「代理商网段」）
+	resellerKeywords = []string{
+		"ipxo", "proxy", "vpn", "datacamp", "oxylabs", "bright data", "luminati",
+		"smartproxy", "netnut", "soax", "iproyal", "geonode", "packetstream",
+	}
+	reASNNum        = regexp.MustCompile(`(?i)AS(\d+)`)
+	reScamalyticsSc = regexp.MustCompile(`(?i)"score"\s*:\s*"(\d+)"|Fraud Score:\s*(\d+)`)
+)
+
+func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
+	cacheKey := e.LandingIP + "|" + e.LandingCountry
+	if e.LandingIP != "" {
+		actual, _ := ipProfileCache.LoadOrStore(cacheKey, &cachedIPProfile{})
+		entry := actual.(*cachedIPProfile)
+		entry.once.Do(func() {
+			entry.profile = e.buildIPProfile(ctx)
+		})
+		if entry.profile != nil {
+			if !entry.profile.HasIPPure && !entry.profile.HasIPAPI && !entry.profile.HasWHOIS && entry.profile.FraudScore < 0 {
+				// 一次超时或无数据不能永久污染其他节点，后续调用可重试。
+				ipProfileCache.CompareAndDelete(cacheKey, entry)
+			}
+			return entry.profile
+		}
+	}
+	return e.buildIPProfile(ctx)
+}
+
+// acceptProfileSourceIP 拒绝缺少或不匹配目标的自查数据；不同协议族的出口不能混用。
+func acceptProfileSourceIP(target, reported string) bool {
+	reportedIP, err := netip.ParseAddr(strings.TrimSpace(reported))
+	if err != nil {
+		return false
+	}
+	if strings.TrimSpace(target) == "" {
+		return true
+	}
+	targetIP, err := netip.ParseAddr(strings.TrimSpace(target))
+	return err == nil && targetIP.Unmap() == reportedIP.Unmap()
+}
+
+func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
+	p := &IPProfile{
+		IP:             strings.TrimSpace(e.LandingIP),
+		LandingCountry: strings.ToUpper(strings.TrimSpace(e.LandingCountry)),
+		FraudScore:     -1,
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, 12*time.Second)
+	defer cancel()
+	cli := e.NewClient(8*time.Second, 3)
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+
+	initialIP := p.IP // 启动并发请求前固定目标，避免并发读取 p.IP
+
+	// 数据源 1：my.ippure.com/v1/info（走节点出口自查：获取 isResidential、isBroadcast、fraudScore、ASN）
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://my.ippure.com/v1/info", map[string]string{
+			"Accept": "application/json",
+		}, nil, 16*1024)
+		if err != nil || code != http.StatusOK {
+			return
+		}
+		var res struct {
+			IP            string `json:"ip"`
+			ASN           int    `json:"asn"`
+			ASOrg         string `json:"asOrganization"`
+			CountryCode   string `json:"countryCode"`
+			FraudScore    *int   `json:"fraudScore"`
+			IsResidential *bool  `json:"isResidential"`
+			IsBroadcast   *bool  `json:"isBroadcast"`
+		}
+		if json.Unmarshal(body, &res) != nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !acceptProfileSourceIP(p.IP, res.IP) {
+			return
+		}
+		p.HasIPPure = true
+		if p.IP == "" && res.IP != "" {
+			p.IP = res.IP
+		}
+		if p.LandingCountry == "" && res.CountryCode != "" {
+			p.LandingCountry = strings.ToUpper(res.CountryCode)
+		}
+		if res.ASN > 0 {
+			p.ASN = res.ASN
+		}
+		if res.ASOrg != "" {
+			p.ASOrg = res.ASOrg
+		}
+		if res.FraudScore != nil && *res.FraudScore >= 0 {
+			p.FraudScore = *res.FraudScore
+		}
+		if res.IsResidential != nil {
+			p.RawRes = *res.IsResidential
+		}
+		if res.IsBroadcast != nil {
+			p.RawBroadcast = *res.IsBroadcast
+			p.HasRawBcast = true
+		}
+	}()
+
+	// 数据源 2：ip-api.com（含 reverse 反向域名 PTR、isp、org、mobile、proxy、hosting）
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		apiURL := "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
+		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, apiURL, map[string]string{
+			"Accept": "application/json",
+		}, nil, 16*1024)
+		if err != nil || code != http.StatusOK {
+			return
+		}
+		var res struct {
+			Status      string `json:"status"`
+			CountryCode string `json:"countryCode"`
+			ISP         string `json:"isp"`
+			Org         string `json:"org"`
+			AS          string `json:"as"`
+			Reverse     string `json:"reverse"`
+			Mobile      bool   `json:"mobile"`
+			Proxy       bool   `json:"proxy"`
+			Hosting     bool   `json:"hosting"`
+			Query       string `json:"query"`
+		}
+		if json.Unmarshal(body, &res) != nil || res.Status != "success" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !acceptProfileSourceIP(p.IP, res.Query) {
+			return
+		}
+		p.HasIPAPI = true
+		if p.IP == "" && res.Query != "" {
+			p.IP = res.Query
+		}
+		if p.LandingCountry == "" && res.CountryCode != "" {
+			p.LandingCountry = strings.ToUpper(res.CountryCode)
+		}
+		if p.ASN == 0 && res.AS != "" {
+			if m := reASNNum.FindStringSubmatch(res.AS); len(m) > 1 {
+				p.ASN, _ = strconv.Atoi(m[1])
+			}
+		}
+		if p.ASOrg == "" && res.AS != "" {
+			if idx := strings.IndexByte(res.AS, ' '); idx > 0 {
+				p.ASOrg = strings.TrimSpace(res.AS[idx+1:])
+			}
+		}
+		p.ISPName = strings.TrimSpace(res.ISP)
+		p.OrgName = strings.TrimSpace(res.Org)
+		p.ReverseDNS = strings.ToLower(strings.TrimSpace(res.Reverse))
+		p.RawMobile = res.Mobile
+		p.RawHosting = res.Hosting
+		p.RawProxy = res.Proxy
+	}()
+
+	// 数据源 3：RIPEstat 全球 RIR 官方分配资料 WHOIS（若已知 LandingIP，直接并发拉取权威登记国与网段持有机构）
+	if initialIP != "" {
+		wg.Add(1)
+		go func(targetIP string) {
+			defer wg.Done()
+			wCountry, wNet, wDescr := queryRIPEStatWHOIS(ctx, cli, targetIP)
+			if wCountry == "" && wNet == "" {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			p.HasWHOIS = true
+			p.WHOISCountry = wCountry
+			p.WHOISNetName = wNet
+			p.WHOISDescr = wDescr
+		}(initialIP)
+	}
+
+	wg.Wait()
+
+	// 若刚通过数据源 1/2 才拿到 IP 且尚未查 WHOIS，补查一次 RIR 登记国
+	if !p.HasWHOIS && p.IP != "" {
+		wCountry, wNet, wDescr := queryRIPEStatWHOIS(ctx, cli, p.IP)
+		if wCountry != "" || wNet != "" {
+			p.HasWHOIS = true
+			p.WHOISCountry = wCountry
+			p.WHOISNetName = wNet
+			p.WHOISDescr = wDescr
+		}
+	}
+
+	// 若尚未拿到 FraudScore，回退查询 Scamalytics
+	if p.FraudScore < 0 && p.IP != "" {
+		code, body, _, err := doRequestRead(
+			ctx,
+			cli,
+			http.MethodGet,
+			"https://scamalytics.com/ip/"+url.PathEscape(p.IP),
+			nil,
+			nil,
+			64*1024,
+		)
+		if err == nil && code == http.StatusOK {
+			if m := reScamalyticsSc.FindSubmatch(body); len(m) > 0 {
+				s := string(m[1])
+				if s == "" && len(m) > 2 {
+					s = string(m[2])
+				}
+				if v, convErr := strconv.Atoi(s); convErr == nil {
+					p.FraudScore = v
+				}
+			}
+		}
+	}
+
+	if !p.HasIPPure && !p.HasIPAPI && !p.HasWHOIS && p.FraudScore < 0 && !publicDNSIPs[p.IP] {
+		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
+		p.Attribution = "-"
+		p.PrimaryType = "-"
+		return p
+	}
+	EvaluateCleanIPModel(p)
+	return p
+}
+
+func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
+	u := "https://stat.ripe.net/data/whois/data.json?resource=" + url.QueryEscape(ip)
+	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, u, map[string]string{
+		"Accept": "application/json",
+	}, nil, 64*1024)
+	if err != nil || code != http.StatusOK {
+		return "", "", ""
+	}
+	var res struct {
+		Data struct {
+			Records [][]struct {
+				Key   string `json:"key"`
+				Value string `json:"value"`
+			} `json:"records"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &res) != nil {
+		return "", "", ""
+	}
+	for _, group := range res.Data.Records {
+		isInetRange := false
+		var gCountry, gNet, gDescr string
+		for _, kv := range group {
+			k := strings.ToLower(strings.TrimSpace(kv.Key))
+			v := strings.TrimSpace(kv.Value)
+			switch k {
+			case "inetnum", "inet6num", "netrange":
+				isInetRange = true
+			case "country":
+				up := strings.ToUpper(v)
+				if len(up) == 2 && up != "EU" && up != "AP" && up != "ZZ" {
+					gCountry = up
+				}
+			case "netname":
+				if gNet == "" {
+					gNet = v
+				}
+			case "descr", "orgname", "org-name", "owner":
+				if gDescr == "" {
+					gDescr = v
+				}
+			}
+		}
+		if isInetRange {
+			if gCountry != "" {
+				country = gCountry
+			}
+			if gNet != "" {
+				netname = gNet
+			}
+			if gDescr != "" {
+				descr = gDescr
+			}
+		} else if country == "" && gCountry != "" {
+			country = gCountry
+		}
+	}
+	return country, netname, descr
+}
+
+// EvaluateCleanIPModel 按照 CleanIP 规则计算核心归属、主要类型与 IP 标签
+func EvaluateCleanIPModel(p *IPProfile) {
+	if p == nil {
+		return
+	}
+
+	isBogon := checkIsBogon(p.IP)
+	if isBogon {
+		p.Badges = appendUnique(p.Badges, "Bogon")
+	}
+
+	allText := strings.ToLower(strings.Join([]string{
+		p.ASOrg, p.ISPName, p.OrgName, p.WHOISNetName, p.WHOISDescr, p.ReverseDNS,
+	}, " | "))
+
+	// -------------------------------------------------------------------------
+	// 第一步：识别特殊基础设施（公共 DNS 与 CDN）
+	// CleanIP 规则：CDN 与公共 DNS 单列归属，不据登记国差异判原生或广播
+	// -------------------------------------------------------------------------
+	if publicDNSIPs[p.IP] {
+		p.Attribution = AttrPublicDNS
+		p.PrimaryType = TypePublicDNS
+		return
+	}
+
+	isCDN, isPrivacyRelay := checkCDNAndRelay(p, allText)
+	if isCDN {
+		p.Attribution = AttrCDN
+		p.PrimaryType = TypeCDN
+		if isPrivacyRelay {
+			p.Badges = appendUnique(p.Badges, "隐私中继")
+		}
+		return
+	}
+
+	// -------------------------------------------------------------------------
+	// 第二步：判定核心归属（原生 IP vs 广播 IP vs 未知）
+	// CleanIP 规则：比较 RIR IP段登记国 与 当前定位国；一致为原生，不同为广播，资料缺失保留未知
+	// -------------------------------------------------------------------------
+	if p.LandingCountry != "" && p.WHOISCountry != "" {
+		if strings.EqualFold(p.LandingCountry, p.WHOISCountry) {
+			p.Attribution = AttrNative
+		} else {
+			p.Attribution = AttrBroadcast
+		}
+	} else if p.HasRawBcast && p.LandingCountry != "" {
+		if p.RawBroadcast {
+			p.Attribution = AttrBroadcast
+		} else {
+			p.Attribution = AttrNative
+		}
+	} else {
+		p.Attribution = AttrUnknown
+	}
+
+	// -------------------------------------------------------------------------
+	// 第三步：三层证据判定主要 IP 类型（ASN类型 + 网段登记机构 + 逐地址用途与rDNS）
+	// CleanIP 规则：
+	//   - 区分 住宅 IP、移动网络 IP、机房 IP、企业 IP、教育 IP、政府 IP
+	//   - 若 ASN 是运营商 ISP，但实际用途为机房托管（所谓静态ISP代理），按实际用途判「机房 IP」并标「ISP段托管」
+	//   - 若 ASN 是运营商 ISP 且未进机房，但网段登记给第三方非运营商公司，保留「住宅 IP」并标「代理商网段」
+	// -------------------------------------------------------------------------
+	asnIsCarrier := knownCarrierISPASNs[p.ASN]
+	hasServerRDNS := containsAnyLabelToken(p.ReverseDNS, rdnsServerTokens)
+	hasResRDNS := containsAnyToken(p.ReverseDNS, rdnsResidentialTokens)
+	orgHasHosting := containsAnyToken(strings.ToLower(p.OrgName+" "+p.WHOISDescr+" "+p.ASOrg), hostingKeywords)
+	isGov := containsAnyToken(allText, govKeywords) || strings.HasSuffix(p.ReverseDNS, ".gov") || strings.HasSuffix(p.ReverseDNS, ".mil")
+	isEdu := containsAnyToken(allText, eduKeywords) || strings.HasSuffix(p.ReverseDNS, ".edu") || strings.Contains(p.ReverseDNS, ".edu.") || strings.Contains(p.ReverseDNS, ".ac.")
+
+	switch {
+	case isGov && !p.RawHosting:
+		p.PrimaryType = TypeGovernment
+
+	case isEdu && !p.RawHosting:
+		p.PrimaryType = TypeEducation
+
+	case p.RawHosting || hasServerRDNS || orgHasHosting:
+		p.PrimaryType = TypeHosting
+		// 检测「运营商网段托管服务器 / 伪静态家宽」分歧（CleanIP /residential-ip-check Q2 & Q5）
+		if asnIsCarrier || p.RawRes {
+			p.Badges = appendUnique(p.Badges, "ISP段托管")
+		}
+
+	case p.RawMobile:
+		p.PrimaryType = TypeMobile
+
+	case p.RawRes || asnIsCarrier || hasResRDNS:
+		p.PrimaryType = TypeResidential
+		// 检测「代理商网段」（如 Cox ASN 下划拨给第三方软件/代理公司的地址段）
+		if detectThirdPartySubnetOrg(p) {
+			p.Badges = appendUnique(p.Badges, "代理商网段")
+		}
+
+	case p.HasIPAPI && !p.RawHosting && (p.OrgName != "" || p.ASOrg != ""):
+		p.PrimaryType = TypeBusiness
+
+	default:
+		p.PrimaryType = TypeHosting
+	}
+
+	// -------------------------------------------------------------------------
+	// 第四步：评估匿名出口与风险 IP 标签（不改变主要类型，独立成列展示）
+	// -------------------------------------------------------------------------
+	isTor := strings.Contains(allText, "tor-exit") || strings.Contains(allText, "torproject") || strings.HasPrefix(p.ReverseDNS, "tor-")
+	if isTor {
+		p.Badges = appendUnique(p.Badges, "Tor")
+	} else if isPrivacyRelay {
+		p.Badges = appendUnique(p.Badges, "隐私中继")
+	} else if p.PrimaryType == TypeResidential || p.PrimaryType == TypeMobile {
+		// 住宅或移动线路若命中代理标记或极高欺诈分 -> 标记「住宅代理」
+		if p.RawProxy || containsAnyToken(allText, resellerKeywords) || p.FraudScore >= 75 {
+			p.Badges = appendUnique(p.Badges, "住宅代理")
+		}
+	} else if p.RawProxy {
+		p.Badges = appendUnique(p.Badges, "代理")
+	}
+
+	if p.FraudScore >= 85 {
+		p.Badges = appendUnique(p.Badges, "高危滥用")
+	}
+}
+
+func checkCDNAndRelay(p *IPProfile, allText string) (isCDN, isRelay bool) {
+	if strings.Contains(allText, "icloud private relay") || strings.Contains(p.ReverseDNS, "mask.icloud.com") {
+		return true, true
+	}
+	if p.ASN == 209242 {
+		return true, true
+	}
+	if _, ok := cdnASNs[p.ASN]; ok {
+		if p.ASN == 13335 && containsAnyToken(allText, []string{"cloudflare warp", "cloudflarewarp"}) {
+			return true, true
+		}
+		return true, false
+	}
+	if strings.Contains(p.ReverseDNS, ".cloudfront.net") || containsAnyToken(allText, cdnKeywords) {
+		if containsAnyToken(allText, []string{"cloudflare warp", "cloudflarewarp"}) {
+			return true, true
+		}
+		return true, false
+	}
+	return false, false
+}
+
+// detectThirdPartySubnetOrg 检查运营商 ASN 下该子网是否登记给非运营商自身的第三方企业
+func detectThirdPartySubnetOrg(p *IPProfile) bool {
+	org := strings.ToLower(strings.TrimSpace(p.OrgName))
+	isp := strings.ToLower(strings.TrimSpace(p.ISPName))
+	asOrg := strings.ToLower(strings.TrimSpace(p.ASOrg))
+	if org == "" {
+		return false
+	}
+	if containsAnyToken(org, resellerKeywords) {
+		return true
+	}
+	// 若 Org 与 ISP / ASOrg 无交集词根（例如 ISP="Cox Communications Inc."，Org="Chiron Software LLC"）
+	ref := isp
+	if ref == "" {
+		ref = asOrg
+	}
+	if ref == "" || org == ref || strings.Contains(org, ref) || strings.Contains(ref, org) {
+		return false
+	}
+	orgTokens := significantWords(org)
+	refTokens := significantWords(ref)
+	if len(orgTokens) == 0 || len(refTokens) == 0 {
+		return false
+	}
+	for _, w := range orgTokens {
+		if slices.Contains(refTokens, w) {
+			return false
+		}
+	}
+	return true
+}
+
+var ignoredCorpWords = map[string]bool{
+	"inc": true, "llc": true, "ltd": true, "co": true, "corp": true, "corporation": true,
+	"company": true, "limited": true, "plc": true, "gmbh": true, "sa": true, "bv": true,
+	"telecom": true, "communications": true, "network": true, "networks": true, "internet": true,
+	"services": true, "group": true, "holdings": true, "technology": true, "technologies": true,
+}
+
+func significantWords(s string) []string {
+	cleaned := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			return r
+		}
+		return ' '
+	}, s)
+	var out []string
+	for _, f := range strings.Fields(cleaned) {
+		if len(f) >= 3 && !ignoredCorpWords[f] {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func checkIsBogon(ipStr string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
+	if err != nil {
+		return false
+	}
+	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() || addr.IsUnspecified()
+}
+
+func containsAnyToken(haystack string, tokens []string) bool {
+	if haystack == "" {
+		return false
+	}
+	for _, t := range tokens {
+		if strings.Contains(haystack, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsAnyLabelToken 与 containsAnyToken 类似，但对「以点结尾的单标签词」
+// （如 host. / vps. / cloud. / vds. / dedicated.）要求其出现在域名标签的起始边界，
+// 避免 Afrihost 这类正规运营商域名（afrihost.co.za 内含 "host."）被误判为机房。
+func containsAnyLabelToken(haystack string, tokens []string) bool {
+	if haystack == "" {
+		return false
+	}
+	for _, t := range tokens {
+		base := strings.TrimSuffix(t, ".")
+		needsBoundary := strings.HasSuffix(t, ".") && base != "" && !strings.Contains(base, ".")
+		if !needsBoundary {
+			if strings.Contains(haystack, t) {
+				return true
+			}
+			continue
+		}
+		idx := 0
+		for {
+			i := strings.Index(haystack[idx:], t)
+			if i < 0 {
+				break
+			}
+			pos := idx + i
+			if pos == 0 || haystack[pos-1] == '.' || haystack[pos-1] == '/' || haystack[pos-1] == ' ' {
+				return true
+			}
+			idx = pos + 1
+		}
+	}
+	return false
+}
+
+func appendUnique(slice []string, item string) []string {
+	if slices.Contains(slice, item) {
+		return slice
+	}
+	return append(slice, item)
+}
+
+// ======================= 注册给解锁检测调度的各列输出函数 =======================
+
+func detectIPNative(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof == nil || prof.Attribution == "" {
+		return Result{RawValue: "-"}
+	}
+	return Result{RawValue: prof.Attribution}
+}
+
+func detectIPUsage(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof == nil || prof.PrimaryType == "" {
+		return Result{RawValue: "-"}
+	}
+	return Result{RawValue: prof.PrimaryType}
+}
+
+func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof == nil || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0) {
+		return Result{RawValue: "-"}
+	}
+	if len(prof.Badges) == 0 {
+		return Result{RawValue: "无"}
+	}
+	return Result{RawValue: strings.Join(prof.Badges, "/")}
+}

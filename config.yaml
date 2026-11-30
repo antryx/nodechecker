@@ -1,0 +1,246 @@
+# ==============================================================================
+# node-checker 自定义代理节点测速与全平台流媒体/AI解锁检测配置文件
+# 基于 Mihomo (Clash.Meta) v1.19.34 内核构建
+# 特性：严格 1:1 节点如实填报（不去重、不漏报、保留到期/流量提示节点，输入 N 个输出 N 行）
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. 节点输入源配置（三类来源可同时填写，按顺序合并测试）
+# 自动识别格式：
+#   - Clash / Mihomo YAML（支持自动拉取展开 proxy-providers）
+#   - V2Ray / Base64 订阅与单行分享链接（ss/ssr/vmess/vless/trojan/anytls/hysteria/hysteria2/tuic/wg/mieru/snell/socks5/http）
+#   - Surfboard / Surge / Loon / Quantumult X INI ([Proxy] / [Server])
+#   - Sing-Box JSON、Xray/V2Ray JSON、SIP008 JSON、SSD (ssd://)
+# ------------------------------------------------------------------------------
+inputs:
+  # 远程机场/自建订阅链接列表（可填多个）
+  subscriptions:
+    # - "https://example.com/api/v1/client/subscribe?token=YOUR_TOKEN"
+
+  # 本地节点文件路径列表（支持 .yaml / .txt / .conf / .json 等任意后缀自动识别）
+  local_files:
+    # - "nodes.txt"
+    # - "clash.yaml"
+
+  # 直接在配置文件内粘贴单条或多条节点（链接、Clash 字典行或 Surge/Surfboard 配置行均可）
+  manual_nodes:
+    # - "vless://uuid@example.com:443?security=reality&sni=www.microsoft.com&fp=chrome&pbk=xxx&type=tcp#US美国01"
+    # - "anytls://password@jp.example.com:443?sni=jp.example.com#JP日本东京01"
+
+  # 拉取远程订阅时使用的默认 User-Agent（会自动携带与回退 clash.meta/mihomo UA 以获取完整新协议节点）
+  sub_user_agent: "clash.meta/v1.19.34"
+  # 拉取订阅超时时间（秒）
+  sub_timeout_sec: 25
+  # 拉取远程订阅时使用的本地前置代理（如订阅域名被墙可填 "http://127.0.0.1:7890"，留空则直连拉取）
+  sub_proxy: ""
+  # 若 Clash YAML 中包含 proxy-providers 远程订阅集合，是否自动展开拉取
+  expand_providers: true
+  # 【已弃用】去重功能已移除（会破坏严格 1:1 约定），此项仅为兼容旧配置而保留
+  # 填写 true 也不会生效，程序会在 -validate 时给出警告
+  deduplicate: false
+
+  # 给每个订阅链接 / 本地文件起一个易读别名（可选）
+  # 作用：① 控制台按来源展示节点数；② 拆分导出时直接用它做文件名（比长域名清爽）
+  source_names:
+    # "https://example.com/api/v1/client/subscribe?token=YOUR_TOKEN": "机场A"
+    # "https://other.example.com/sub": "机场B"
+    # "nodes.txt": "自建节点"
+
+# ------------------------------------------------------------------------------
+# 2. 并发与底层网络配置
+# ------------------------------------------------------------------------------
+network:
+  # 同时进行延迟采样与流媒体解锁检测的节点并发数
+  concurrent: 12
+  # 同时进行大流量下载测速的节点并发上限（建议 2~6，避免多节点同时抢占本地宽带导致单节点测速偏低）
+  speed_concurrent: 4
+  # 是否启用 IPv6 解析
+  enable_ipv6: false
+  # 解析节点服务器域名所使用的上游 DNS
+  dns_servers:
+    - "223.5.5.5"
+    - "119.29.29.29"
+    - "1.1.1.1"
+    - "8.8.8.8"
+
+# ------------------------------------------------------------------------------
+# 3. TTFB / P95 延迟配置
+# 说明：
+#   - TTFB(ms)：首次冷启动建连耗时（TCP + 代理握手 + TLS 握手 + HTTP 首字节响应）
+#     采样方式：TTFB 只测第 1 次（冷启动），随后 ping_count 次复用同一连接测 RTT。
+#     因此本组数据代表「跑测这一瞬间的稳定性」，不能反映全天/晚高峰波动；
+#     需要看长期波动时，请在不同时间段重复运行并对比结果。
+#   - P95(ms)：复用连接上连续采样 ping_count 次，取成功样本的 95 分位 RTT
+#              （失败/超时不计入；成功样本少于 20 时显示 -）
+# ------------------------------------------------------------------------------
+latency:
+  enabled: true
+  probe_url: "https://cp.cloudflare.com/generate_204"
+  fallback_probe_url: "https://www.gstatic.com/generate_204"
+  # 每个节点的连续采样次数
+  # 30 次：P95 有足够的样本量保持稳定
+  # 注意：成功样本不足 20 次时，P95 显示 -，不以 TTFB 代替
+  ping_count: 30
+  # 单次探测超时（毫秒）
+  timeout_ms: 5000
+
+# ------------------------------------------------------------------------------
+# 4. 下载带宽测速配置
+# ------------------------------------------------------------------------------
+speedtest:
+  enabled: true
+  # 主测速地址（若使用 Cloudflare 测速源，程序会自动将 bytes= 参数对齐至 download_mb）
+  download_url: "https://speed.cloudflare.com/__down?bytes=20971520"
+  # 当主测速地址被目标节点屏蔽时的自动回退测速 CDN
+  fallback_urls:
+    - "https://cachefly.cachefly.net/100mb.test"
+    - "https://ash-speed.hetzner.com/100MB.bin"
+    - "https://proof.ovh.net/files/100Mb.dat"
+  # 单个节点最大测速下载流量上限（MB，达到上限立即截断，防止消耗过多机场流量）
+  download_mb: 20
+  # 单节点测速最大持续时间（秒）
+  timeout_sec: 10
+  # 单节点测速并发流数（默认 1；千兆环境测试大带宽专线可设为 2~4）
+  streams: 1
+  # 全局总下载速率限制（MB/s，0 表示不限速）
+  total_speed_limit_mbps: 0
+  # 当节点 100% 探测失败、不可达时，直接记带宽 0.00、解锁 -（依然保留该节点行，仅跳过无效等待）
+  skip_if_dead: true
+
+# ------------------------------------------------------------------------------
+# 5. 流媒体与 AI 解锁检测配置（内置 45 个检测器，支持自由开关与调整列顺序）
+# 可运行 `node-checker -list-platforms` 查看完整内置平台清单
+# ------------------------------------------------------------------------------
+unlock:
+  enabled: true
+  # 设为 true 可一键开启全部 42 个媒体解锁平台（IP 归属类仍需在下方 platforms 显式列出）
+  enable_all_platforms: false
+  # 单个节点内部同时并发请求的平台数
+  concurrent: 8
+  # 单平台请求超时时间（秒）
+  timeout_sec: 10
+  # 遇到瞬时网络超时/连接重置时的自动重试次数（明确锁区 HTTP 响应不会重复浪费请求）
+  retries: 2
+  # 旧配置 netflix_distinguish_originals 已弃用：页面探针无法可靠证明“仅自制”。
+
+  # 按顺序启用并输出到 CSV 表头的检测平台 ID（想测哪些就保留/取消注释哪些）：
+  platforms:
+    # --- 节点 IP 归属评估（参考 CleanIP.io 体系，同出口 IP 自动合并查询，不浪费请求） ---
+    - "ip_native"         # 核心归属：原生 IP / 广播 IP / CDN / 公共 DNS / 未知
+    - "ip_usage"          # 接入用途：住宅 IP / 移动网络 IP / 机房 IP / 企业 IP / 教育 IP / 政府 IP / CDN / 公共 DNS
+    - "ip_badges"         # IP标签：无 / 住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / 代理 / Tor / 高危滥用
+
+    # --- AI 平台 ---
+    - "chatgpt_web"       # ChatGPT网页
+    - "chatgpt_android"   # ChatGPT安卓
+    - "chatgpt_ios"       # ChatGPT_iOS
+    - "gemini"            # Gemini
+    # "claude"            # Claude
+    # "copilot"           # Copilot
+    # "meta_ai"           # MetaAI
+
+    # --- 流媒体与综合平台 ---
+    # "youtube"           # YouTube (含送中识别；无会员时标记 √(无会员))
+    # "youtube_cdn"       # YouTube_CDN
+    # "tiktok"            # TikTok
+    - "netflix"           # Netflix
+    # - "bilibili_cn"       # B站大陆
+    # - "bilibili_hkmctw"   # B站港澳台
+    # - "bilibili_tw"       # B站台湾
+    # "spotify"           # Spotify
+    # "google_play"       # GooglePlay
+    - "disney"            # Disney+
+    # "prime_video"       # PrimeVideo
+    # "hbomax"            # HBO_Max
+    # "hotstar"           # Hotstar
+    # "dmm"               # DMM
+    # "steam"             # Steam
+    # "hulu"              # Hulu
+    # "peacock"           # Peacock
+    # "bahamut"           # 巴哈姆特动画疯
+    # "unext"             # U-NEXT
+    # "paramount"         # Paramount+
+    # "abema"             # Abema
+    # "tver"              # TVer
+    # "espn"              # ESPN+
+    # "dazn"              # DAZN
+    # "radiko"            # Radiko
+    # "viu"               # Viu
+    # "linetv"            # LINE_TV
+    # "hamivideo"         # HamiVideo
+    # "catchplay"         # Catchplay+
+    # "tvb"               # TVB (myTV SUPER)
+    # "discovery"         # Discovery+
+    # "telasa"            # Telasa
+    # "4gtv"              # 4GTV 四季线上
+    # "kktv"              # KKTV
+    # "hbogo_asia"        # HBOGoAsia
+
+# ------------------------------------------------------------------------------
+# 6. 高级功能：失败自动重测 / 崩溃日志 / 实时进度条
+#    以上功能也可用命令行临时覆盖：-validate -debug -crash-log -no-retry -no-progress -no-color
+# ------------------------------------------------------------------------------
+advanced:
+  # --- 失败节点自动重测：纠正机场入口偶发抖动，避免「明明能用却显示 0 分」---
+  retry:
+    enabled: true
+    # 握手失败 / 100% 探测失败的节点重测一次
+    retry_dead: true
+    # 延迟正常但带宽测成 0.00 的节点重测一次
+    retry_zero_speed: true
+    # 单个节点总尝试次数上限（含首次，建议 2，最大 3）
+    max_attempts: 2
+
+  # --- 崩溃日志：panic 堆栈、失败节点明细、逐节点诊断链路全部落盘 ---
+  #     -debug 会强制开启本项并附带内核日志与各平台耗时
+  crash_log:
+    enabled: false
+    # 日志目录（每次运行会新建 时间戳 子目录；可用 -debug 自动在资源管理器中打开）
+    dir: "crash-logs"
+    # 捕获未预期 panic 并写入 panic.txt（先写盘再抛出，不改变程序崩溃行为）
+    capture_panic: true
+    # 记录每个失败节点的原因到 failed-nodes.log
+    capture_node_error: true
+
+  # --- 实时进度条（单行显示，不刷屏；输出被重定向时自动降级为纯文本）---
+  progress_bar:
+    enabled: true
+    # 彩色进度条（Windows 10+ / Windows Terminal 支持；老控制台可用 -no-color 关闭）
+    use_color: true
+
+  # 单个节点诊断日志最多保留的内核日志行数
+  debug_log_max_per_node: 200
+  # 是否在 -debug 时把 Mihomo 内核日志也写入诊断文件（含订阅域名/SNI，注意隐私）
+  debug_keep_mihomo_logs: false
+
+# ------------------------------------------------------------------------------
+# 7. CSV 导出与显示格式配置
+# ------------------------------------------------------------------------------
+output:
+  # 默认保存到运行目录的 output 文件夹；也可指定其他路径，支持 {time} 占位符
+  csv_file: "output/result.csv"
+  # 写入 UTF-8 BOM 文件头（强烈建议保持 true，Windows Excel / WPS 双击打开绝不乱码）
+  utf8_bom: true
+  # 是否输出“协议”列（ss / vmess / vless / anytls / hysteria2 / tuic 等）
+  # 说明：取值来自订阅/节点里“声明的协议类型”，并以此为基准真实建立代理栈去连接；
+  #       声明写错时会真实连不上并写明原因，不会静默猜测或修正。
+  include_type_column: true
+  # 是否输出节点“入口地址”列（host:port）
+  include_server_column: false
+  # 是否输出节点“落地IP”列
+  include_ip_column: false
+  # 是否在最右侧附加“状态备注”列（用于排查握手错误原因）
+  include_status_column: true
+
+  # —— 多订阅批量测速时的导出方式 ——
+  # 每个订阅链接 / 本地文件各自单独导出一份 CSV，不生成合并总表。
+  # 旧配置设为 false 时会警告并忽略，不影响运行。
+  split_by_source: true
+  # 拆分导出时的存放子目录（相对上面的 csv_file 所在目录；留空表示同目录）
+  split_subdir: ""
+
+  # 提示：csv_file / -o 中支持 {time} 时间戳与 {source} 来源占位符，
+  #       例如 "reports/{source}_{time}.csv" 会为每个来源各生成一份按时间戳命名的报表
+  # 解锁成功与失败符号
+  unlocked_symbol: "√"
+  locked_symbol: "×"

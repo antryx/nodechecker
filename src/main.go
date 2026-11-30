@@ -1,0 +1,504 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+
+	mihomolog "github.com/metacubex/mihomo/log"
+	"github.com/user/node-checker/internal/config"
+	"github.com/user/node-checker/internal/debuglog"
+	"github.com/user/node-checker/internal/exporter"
+	"github.com/user/node-checker/internal/parser"
+	"github.com/user/node-checker/internal/progressbar"
+	"github.com/user/node-checker/internal/redact"
+	"github.com/user/node-checker/internal/tester"
+	"github.com/user/node-checker/internal/unlock"
+	"github.com/user/node-checker/internal/validate"
+)
+
+const AppVersion = "v1.4.2 (Mihomo v1.19.34 Core)"
+
+func main() {
+	var (
+		cfgPath       string
+		cliFiles      []string
+		cliSubs       string
+		cliOut        string
+		cliConcurrent int
+		noSpeed       bool
+		noUnlock      bool
+		allPlatforms  bool
+		listPlatforms bool
+		showVersion   bool
+		validateOnly  bool
+		debugMode     bool
+		noProgress    bool
+		noColor       bool
+		noRetry       bool
+		crashLog      bool
+		splitBySource bool
+	)
+
+	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
+	flag.Func("f", "附加本地节点文件路径（可重复使用，或以英文逗号分隔）", func(v string) error { cliFiles = append(cliFiles, v); return nil })
+	flag.StringVar(&cliSubs, "u", "", "附加远程订阅链接 URL（多个用英文逗号分隔）")
+	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {time} 时间戳占位符）")
+	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
+	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
+	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁检测（仅测 TTFB、P95 与带宽）")
+	flag.BoolVar(&allPlatforms, "all-platforms", false, "一键启用全部内置检测项（流媒体 + AI + CleanIP 属性），具体数量见 -list-platforms")
+	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出全部内置解锁检测平台 ID 与对应 CSV 列名")
+	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
+	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
+	flag.BoolVar(&crashLog, "crash-log", false, "强制启用崩溃日志（也可在 config.yaml 的 advanced.crash_log.enabled 开启）")
+	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
+	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
+	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
+	flag.BoolVar(&splitBySource, "split", false, "按订阅源拆分导出：每个订阅链接/本地文件各生成一份 CSV（也可在 config 的 output.split_by_source 开启）")
+	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
+	flag.Parse()
+
+	if showVersion {
+		fmt.Printf("node-checker %s\n", AppVersion)
+		return
+	}
+
+	if listPlatforms {
+		printPlatformCatalog()
+		return
+	}
+
+	resolvedCfgPath := resolveConfigPath(cfgPath)
+
+	// -validate：只做静态检查，不碰网络
+	if validateOnly {
+		path := resolvedCfgPath
+		if path == "" {
+			path = cfgPath
+		}
+		if validationCfg, err := config.Load(path); err == nil {
+			redact.SetSubscriptionSecrets(validationCfg.Inputs.Subscriptions)
+		}
+		printValidation(validate.Config(path))
+		return
+	}
+
+	var cfg *config.Config
+	var err error
+	if resolvedCfgPath != "" {
+		cfg, err = config.Load(resolvedCfgPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[错误] %v\n", err)
+			fmt.Fprintf(os.Stderr, "[提示] 可以先运行 %s -validate 定位配置问题\n", exeName())
+			os.Exit(1)
+		}
+		fmt.Printf("[配置] 已加载配置文件: %s\n", resolvedCfgPath)
+	} else {
+		cfg = config.DefaultConfig()
+		cfg.Normalize()
+		fmt.Println("[提示] 未找到 config.yaml，将使用默认配置与命令行参数运行。")
+	}
+
+	// 应用命令行覆盖参数
+	for _, arg := range cliFiles {
+		// 优先视为完整路径，允许实际文件名中包含逗号。
+		if fileExists(arg) {
+			cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, arg)
+			continue
+		}
+		for _, p := range strings.Split(arg, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, p)
+			}
+		}
+	}
+	if cliSubs != "" {
+		for _, u := range strings.Split(cliSubs, ",") {
+			if u = strings.TrimSpace(u); u != "" {
+				cfg.Inputs.Subscriptions = append(cfg.Inputs.Subscriptions, u)
+			}
+		}
+	}
+	redact.SetSubscriptionSecrets(cfg.Inputs.Subscriptions)
+	if cliOut != "" {
+		cfg.Output.CSVFile = cliOut
+	}
+	if cliConcurrent > 0 {
+		cfg.Network.Concurrent = cliConcurrent
+	}
+	if noSpeed {
+		cfg.SpeedTest.Enabled = false
+	}
+	if allPlatforms {
+		cfg.Unlock.Enabled = true
+		cfg.Unlock.EnableAllPlatforms = true
+	}
+	if noUnlock {
+		cfg.Unlock.Enabled = false
+	} // 显式跳过优先
+	if noRetry {
+		cfg.Advanced.Retry.Enabled = false
+	}
+	if splitBySource {
+		cfg.Output.SplitBySource = true
+	}
+	if !cfg.Output.SplitBySource {
+		fmt.Fprintln(os.Stderr, "[警告] 已忽略 output.split_by_source=false：每个来源单独导出，不合并。")
+		cfg.Output.SplitBySource = true
+	}
+	if crashLog {
+		cfg.Advanced.CrashLog.Enabled = true
+	}
+	if debugMode {
+		cfg.Advanced.CrashLog.Enabled = true
+		cfg.Advanced.CrashLog.CaptureNodeError = true
+		cfg.Advanced.DebugKeepMihomoLogs = true
+	}
+	if noProgress {
+		cfg.Advanced.ProgressBar.Enabled = false
+	}
+	if noColor {
+		cfg.Advanced.ProgressBar.UseColor = false
+	}
+
+	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常
+	sink, sinkErr := debuglog.Init(debuglog.Options{
+		Enabled:          cfg.Advanced.CrashLog.Enabled,
+		Dir:              cfg.Advanced.CrashLog.Dir,
+		CapturePanic:     cfg.Advanced.CrashLog.CapturePanic,
+		CaptureNodeError: cfg.Advanced.CrashLog.CaptureNodeError,
+		MaxLogLines:      cfg.Advanced.DebugLogMaxPerNode,
+	})
+	if sinkErr != nil {
+		fmt.Fprintf(os.Stderr, "[警告] 崩溃日志初始化失败（不影响检测）: %v\n", sinkErr)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			sink.WritePanic(r)
+			panic("程序异常，详情已脱敏；请检查诊断日志") // 非零退出，避免运行时再次输出原始 panic 值
+		}
+	}()
+
+	// 校验配置中填写的平台 ID，提示拼写错误但继续执行其余有效项
+	if cfg.Unlock.Enabled && !cfg.Unlock.EnableAllPlatforms {
+		for _, pid := range cfg.Unlock.Platforms {
+			if _, ok := unlock.GetPlatform(pid); !ok {
+				fmt.Fprintf(os.Stderr, "[警告] 未知解锁平台 ID %q（可通过 -list-platforms 查看全部内置 ID，或先运行 -validate）\n", pid)
+			}
+		}
+	}
+
+	mihomolog.SetLevel(mihomolog.SILENT) // 解析依赖会将畸形分享链接原文写入警告
+	fmt.Println("[加载] 正在读取并解析订阅链接与本地节点...")
+	groups, warnings := parser.ParseSources(cfg.Inputs)
+	for _, w := range warnings {
+		fmt.Fprintf(os.Stderr, "[警告] %s\n", redact.Text(w))
+	}
+
+	var entries []parser.NodeEntry
+	for _, g := range groups {
+		entries = append(entries, g.Entries...)
+	}
+
+	if len(entries) == 0 {
+		fmt.Fprintln(os.Stderr, "\n[提示] 未读取到任何待测节点！")
+		fmt.Fprintln(os.Stderr, "  1) 请编辑 config.yaml 中的 inputs.subscriptions / inputs.local_files / inputs.manual_nodes；或")
+		fmt.Fprintln(os.Stderr, "  2) 使用命令行参数直接指定，例如:")
+		fmt.Fprintf(os.Stderr, "     %s -f nodes.txt -o result.csv\n", exeName())
+		fmt.Fprintf(os.Stderr, "     %s -u \"https://example.com/sub\" -o result.csv\n", exeName())
+		fmt.Fprintln(os.Stderr, "  3) 先运行 -validate 检查配置是否有问题")
+		os.Exit(1)
+	}
+
+	activePlatforms := tester.ActivePlatformIDs(cfg)
+	fmt.Printf("[就绪] 共载入 %d 个节点（严格 1:1 模式：不去重、不丢弃，原样输出 %d 行）\n", len(entries), len(entries))
+	if len(groups) > 1 {
+		for i, g := range groups {
+			status := fmt.Sprintf("%d 个节点", len(g.Entries))
+			if g.Err != "" {
+				status = "解析失败: " + g.Err
+			} else if len(g.Entries) == 0 {
+				status = "无节点"
+			}
+			fmt.Printf("  来源 %d) %s -> %s\n", i+1, shortSourceLabel(redact.Source(g.Label())), redact.Text(status))
+		}
+	}
+	if cfg.Output.SplitBySource {
+		fmt.Printf("[导出模式] 按订阅源拆分：%d 个来源将各自导出一份 CSV（不再合并成一份）\n", len(groups))
+	}
+	fmt.Printf("[参数] 节点并发=%d | 测速并发=%d | 延迟采样=%d次 | 单节点测速上限=%dMB | 解锁平台=%d项\n",
+		cfg.Network.Concurrent,
+		cfg.Network.SpeedConcurrent,
+		cfg.Latency.PingCount,
+		cfg.SpeedTest.DownloadMB,
+		len(activePlatforms),
+	)
+	features := make([]string, 0, 3)
+	if cfg.Advanced.Retry.Enabled {
+		features = append(features, fmt.Sprintf("失败重测(%d次)", max(cfg.Advanced.Retry.MaxAttempts, 1)))
+	}
+	if cfg.Advanced.CrashLog.Enabled {
+		features = append(features, "崩溃日志")
+	}
+	if cfg.Advanced.ProgressBar.Enabled && !noProgress {
+		features = append(features, "实时进度条")
+	}
+	if debugMode {
+		features = append(features, "详细诊断(-debug)")
+	}
+	if len(features) > 0 {
+		fmt.Printf("[增强] %s\n", strings.Join(features, " | "))
+	}
+	if sink.Enabled() {
+		fmt.Printf("[日志] 崩溃 / 诊断日志目录: %s\n", sink.RunDir())
+	}
+	fmt.Println()
+
+	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+
+	runner := tester.NewRunner(cfg)
+	runner.SetDiagnostics(sink, debugMode || sink.Enabled())
+
+	bar := progressbar.New(os.Stdout, len(entries), cfg.Advanced.ProgressBar.Enabled && !noProgress, !noColor)
+	bar.Start()
+	defer bar.Abort()
+
+	var printMu sync.Mutex
+	reports := runner.RunAll(ctx, entries, func(done, total int, rep tester.NodeReport) {
+		printMu.Lock()
+		defer printMu.Unlock()
+
+		bar.Update(rep.Alive, rep.Retried, redact.Text(rep.Name))
+		// 进度条开启时，逐节点日志保持紧凑（详情看 CSV / 日志文件），避免刷屏把进度条顶走
+		compact := cfg.Advanced.ProgressBar.Enabled && !noProgress
+
+		retryMark := ""
+		if rep.Retried {
+			retryMark = " ↻重测"
+		}
+		if rep.Alive {
+			p95 := "-"
+			if rep.P95Samples >= 20 {
+				p95 = fmt.Sprintf("%.0f", rep.P95Ms)
+			}
+			line := fmt.Sprintf("[%3d/%3d] √ %-24s (%-8s) | %6.2f MB/s | TTFB %4.0fms | P95 %4sms | 地区 %s%s",
+				done, total,
+				truncateConsoleName(redact.Text(rep.Name), 24),
+				rep.Type,
+				rep.BandwidthMBps,
+				rep.TTFBMs,
+				p95,
+				rep.Region,
+				retryMark,
+			)
+			if compact {
+				bar.Println(strings.TrimSpace(line))
+			} else {
+				fmt.Println(strings.TrimSpace(line))
+			}
+		} else {
+			reason := redact.Text(rep.ErrorMsg)
+			if reason == "" {
+				reason = "不可达"
+			}
+			line := fmt.Sprintf("[%3d/%3d] × %-24s (%-8s) | 0.00 MB/s   | %s%s",
+				done, total,
+				truncateConsoleName(redact.Text(rep.Name), 24),
+				rep.Type,
+				reason,
+				retryMark,
+			)
+			bar.Println(strings.TrimSpace(line))
+		}
+	})
+	bar.Finish()
+
+	// 大量失败节点时集中落盘一份明细，方便反馈与自查
+	if sink.Enabled() && cfg.Advanced.CrashLog.CaptureNodeError {
+		var failedLines []string
+		for _, r := range reports {
+			if r.Alive {
+				continue
+			}
+			failedLines = append(failedLines, fmt.Sprintf("#%d %s | 类型=%s | 入口=%s | 来源=%s | 尝试=%d次 | 失败分类=%s | 原因=%s",
+				r.Index, r.Name, r.Type, r.Server, redact.Source(r.Source), max(r.Attempts, 1), r.FailureKind, r.ErrorMsg))
+		}
+		if err := sink.AppendFailed(failedLines); err != nil {
+			fmt.Fprintf(os.Stderr, "[警告] 写入失败节点日志失败: %v\n", err)
+		}
+	}
+
+	splitRes, splitErr := exporter.WriteSplitBySource(cfg, groups, reports)
+	if splitErr != nil {
+		exporter.PrintSplitSummary(splitRes)
+		fmt.Fprintf(os.Stderr, "\n[错误] 按订阅源拆分导出失败: %v\n", splitErr)
+		os.Exit(1)
+	}
+	exporter.PrintSplitSummary(splitRes)
+
+	if sink.Enabled() {
+		alive, retried := 0, 0
+		for _, r := range reports {
+			if r.Alive {
+				alive++
+			}
+			if r.Retried {
+				retried++
+			}
+		}
+		if err := sink.Close(debuglog.Summary{
+			Total:   len(reports),
+			Alive:   alive,
+			Dead:    len(reports) - alive,
+			Retried: retried,
+			CSVPath: redact.Text(splitRes.OutputDir),
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "[警告] 写入日志索引失败: %v\n", err)
+		}
+		if debugMode {
+			sink.OpenRunDir()
+		}
+		fmt.Printf("[日志] 本次运行日志已写入: %s\n", sink.RunDir())
+	}
+}
+
+// printValidation 以表格形式输出配置校验结果
+func printValidation(res *validate.Result) {
+	fmt.Println("==================================================")
+	fmt.Println(" 配置文件校验（静态检查，不发起任何网络请求）")
+	fmt.Println("==================================================")
+
+	if len(res.Summary) > 0 {
+		fmt.Println()
+		for _, line := range res.Summary {
+			fmt.Printf("  · %s\n", redact.Text(line))
+		}
+	}
+
+	errCount, warnCount, infoCount := res.Counts()
+	fmt.Println()
+	if len(res.Issues) == 0 {
+		fmt.Println("[通过] 未发现任何问题，配置可以直接运行。")
+		fmt.Println("==================================================")
+		return
+	}
+
+	order := []validate.Level{validate.LevelError, validate.LevelWarn, validate.LevelInfo}
+	mark := map[validate.Level]string{
+		validate.LevelError: "[错误]",
+		validate.LevelWarn:  "[警告]",
+		validate.LevelInfo:  "[建议]",
+	}
+	for _, lv := range order {
+		printed := false
+		for _, is := range res.Issues {
+			if is.Level != lv {
+				continue
+			}
+			if !printed {
+				fmt.Println()
+				printed = true
+			}
+			fmt.Printf("%s %s\n", mark[is.Level], is.Field)
+			fmt.Printf("       问题: %s\n", redact.Text(is.Problem))
+			if is.Suggestion != "" {
+				fmt.Printf("       建议: %s\n", is.Suggestion)
+			}
+		}
+	}
+
+	fmt.Println()
+	fmt.Println("--------------------------------------------------")
+	fmt.Printf(" 校验结果: 错误 %d 项 | 警告 %d 项 | 建议 %d 项\n", errCount, warnCount, infoCount)
+	if errCount > 0 {
+		fmt.Println(" 存在阻断性错误，请先修复后再运行检测。")
+	} else if warnCount > 0 {
+		fmt.Println(" 没有阻断性错误，可直接运行；建议关注上面的警告项。")
+	} else {
+		fmt.Println(" 配置健康，可以放心运行。")
+	}
+	fmt.Println("==================================================")
+	if errCount > 0 {
+		os.Exit(1)
+	}
+}
+
+// shortSourceLabel 控制台展示用的来源名（长 URL 截断）
+func shortSourceLabel(label string) string {
+	if len([]rune(label)) <= 62 {
+		return label
+	}
+	r := []rune(label)
+	return string(r[:34]) + "…" + string(r[len(r)-20:])
+}
+
+func resolveConfigPath(flagVal string) string {
+	if fileExists(flagVal) {
+		return flagVal
+	}
+	// 若默认 config.yaml 在当前工作目录不存在，尝试查找可执行程序同级目录（方便 Windows 双击运行）
+	if flagVal == "config.yaml" {
+		if exe, err := os.Executable(); err == nil {
+			exeCfg := filepath.Join(filepath.Dir(exe), "config.yaml")
+			if fileExists(exeCfg) {
+				return exeCfg
+			}
+		}
+	} else if flagVal != "" {
+		// 用户显式通过 -c 指定了不存在的文件，原样返回以便 Load 报出清晰错误
+		return flagVal
+	}
+	return ""
+}
+
+func fileExists(p string) bool {
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
+func exeName() string {
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Base(exe)
+	}
+	return "node-checker"
+}
+
+func printPlatformCatalog() {
+	defs := unlock.AllPlatformDefs()
+	fmt.Printf("内置流媒体与 AI 解锁检测器共 %d 项（可在 config.yaml 的 unlock.platforms 中自由增删排序）：\n\n", len(defs))
+	fmt.Printf("%-18s %-14s %-12s\n", "配置 ID", "CSV 表头列名", "所属分类")
+	fmt.Println(strings.Repeat("-", 48))
+	for _, d := range defs {
+		fmt.Printf("%-18s %-14s %-12s\n", d.ID, d.ColumnName, d.Category)
+	}
+}
+
+func truncateConsoleName(s string, maxWidth int) string {
+	runes := []rune(s)
+	w := 0
+	var out []rune
+	for _, r := range runes {
+		rw := 1
+		if r > 127 {
+			rw = 2
+		}
+		if w+rw > maxWidth-2 && len(runes) > len(out)+1 {
+			out = append(out, '.', '.')
+			break
+		}
+		out = append(out, r)
+		w += rw
+	}
+	return string(out)
+}
