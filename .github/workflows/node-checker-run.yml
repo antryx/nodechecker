@@ -1,0 +1,63 @@
+name: Node Checker Run
+
+# 手动触发的云端测速：在 GitHub Runner（完整公网）上编译 Linux 版并运行 node-checker。
+# 订阅链接通过仓库 Secrets 中的 SUBSCRIPTION_URL 注入，不写入代码或配置文件。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-checker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+
+      - name: Check subscription secret
+        env:
+          SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
+        run: |
+          if [ -z "$SUBSCRIPTION_URL" ]; then
+            echo "::error::仓库 Secrets 中未设置 SUBSCRIPTION_URL，请先添加订阅链接。"
+            exit 1
+          fi
+          echo "订阅链接已设置（内容已隐藏）。"
+
+      - name: Build Linux executable
+        working-directory: src
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ../node-checker-linux-amd64 .
+          ls -lh ../node-checker-linux-amd64
+
+      - name: Validate config
+        run: ./node-checker-linux-amd64 -validate -c config.yaml
+
+      - name: Run node checker
+        shell: bash -o pipefail {0}
+        env:
+          SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
+        run: |
+          ./node-checker-linux-amd64 -u "$SUBSCRIPTION_URL" -c config.yaml -o output/result.csv --no-progress --no-color 2>&1 | tee checker.log
+          echo "--- output 目录 ---"
+          ls -R output || true
+
+      - name: Upload result artifact
+        if: always()
+        uses: actions/upload-artifact@834a144ee995460fba709515e742a54d5a998895 # v4
+        with:
+          name: node-checker-result
+          path: |
+            output/
+            checker.log
+          if-no-files-found: warn
+          retention-days: 14
