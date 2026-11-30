@@ -9,6 +9,8 @@ MAX_ZIP_MEMBERS = 20_000
 MAX_MEMBER_BYTES = 512 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
 COPY_CHUNK_BYTES = 64 * 1024
+# 发布包是下载产物，不能自动展开回仓库（尤其不能恢复已删除的根目录 EXE）。
+RELEASE_ARCHIVE = ROOT / "node-checker-windows.zip"
 
 
 def safe_member_parts(member_name: str) -> tuple[str, ...]:
@@ -54,7 +56,9 @@ def archives_to_extract() -> list[Path]:
         return sorted(
             (ROOT / name).resolve()
             for name in changed
-            if (ROOT / name).is_file() and (ROOT / name).resolve().is_relative_to(ROOT)
+            if (ROOT / name).is_file()
+            and (ROOT / name).resolve().is_relative_to(ROOT)
+            and (ROOT / name).resolve() != RELEASE_ARCHIVE
         )
 
     # Also allow manual/local use outside GitHub Actions.
@@ -64,6 +68,7 @@ def archives_to_extract() -> list[Path]:
         if path.is_file()
         and path.suffix.lower() == ".zip"
         and ".git" not in path.relative_to(ROOT).parts
+        and path.resolve() != RELEASE_ARCHIVE
     )
 
 

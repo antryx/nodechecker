@@ -15,6 +15,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Test ZIP extraction
+        run: python3 .github/scripts/test_extract_zips.py
+
       - name: Extract ZIP files
         run: python3 .github/scripts/extract_zips.py
 

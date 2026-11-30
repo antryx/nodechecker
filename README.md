@@ -4,7 +4,7 @@
 
 ## 开始使用
 
-1. 解压整个文件夹。编辑 `config.yaml`，在 `inputs.subscriptions` 下填写订阅链接，也可以填写本地节点文件。
+1. 下载并完整解压 `node-checker-windows.zip`（EXE 在压缩包内，仓库根目录不单独保存）。编辑 `config.yaml`，在 `inputs.subscriptions` 下填写订阅链接，也可以填写本地节点文件。
 2. 双击 `run.bat`，程序先检查配置，再开始检测。也可拖入节点文件（包括 YAML）；拖入名为 `config.yaml` 或 `config.yml` 的文件会作为程序配置，其他名称的配置请通过命令行 `-c` 指定。
 3. 完成后在程序所在文件夹的 `output` 中查看结果。默认每个订阅或本地文件一份 CSV，不生成合并总表。
 
