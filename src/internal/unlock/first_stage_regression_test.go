@@ -1,0 +1,212 @@
+package unlock
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestFirstStageResultOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		result  Result
+		outcome string
+		cell    string
+	}{
+		{Result{}, "unknown", "-"},
+		{Result{Status: StatusError, Err: fmt.Errorf("HTTP 429")}, "unknown", "-"},
+		{Result{Status: StatusError, Err: fmt.Errorf("wrapped: %w", context.DeadlineExceeded)}, "network_error", "-"},
+		{Result{Status: StatusSkipped, Err: context.Canceled}, "skipped", "-"},
+		{Result{Status: StatusLocked}, "restricted", "×"},
+		{Result{Status: StatusUnlocked}, "unlocked", "√"},
+		{Result{RawValue: "原生 IP"}, "observed", "原生 IP"},
+		{Result{RawValue: "未知"}, "unknown", "未知"},
+	} {
+		if got := tc.result.Outcome(); got != tc.outcome {
+			t.Errorf("%+v outcome=%s want %s", tc.result, got, tc.outcome)
+		}
+		if got := tc.result.FormatCell("√", "×"); got != tc.cell {
+			t.Errorf("%+v cell=%s want %s", tc.result, got, tc.cell)
+		}
+	}
+}
+
+func TestFirstStageRegionalAmbiguousHTTPAndChallenge(t *testing.T) {
+	ids := []string{"bilibili_cn", "bahamut", "kktv", "hamivideo", "linetv", "4gtv", "catchplay", "tvb", "viu", "hbogo_asia", "abema", "dmm", "unext", "tver", "telasa", "radiko", "hbomax", "hulu", "prime_video", "paramount", "discovery", "peacock", "dazn", "espn", "hotstar"}
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+	}{{"forbidden", 403, "Forbidden"}, {"rate limit", 429, "rate limited"}, {"server error", 503, "error"}, {"challenge", 200, "Just a moment... cf_chl_token"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, close := localEnv(t, tc.code, tc.body)
+			defer close()
+			for _, id := range ids {
+				def, ok := GetPlatform(id)
+				if !ok {
+					t.Fatalf("unknown platform %s", id)
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				got := def.Detect(ctx, env)
+				cancel()
+				if got.Status != StatusError {
+					t.Errorf("%s: %+v", id, got)
+				}
+			}
+		})
+	}
+}
+
+func TestFirstStageStructuredRegionalEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		body string
+		want Status
+	}{
+		{"bilibili_cn", `{}`, StatusError},
+		{"bilibili_cn", `{"code":0}`, StatusUnlocked},
+		{"kktv", `{}`, StatusError},
+		{"kktv", `{"data":{"is_allowed":false}}`, StatusLocked},
+		{"kktv", `{"data":{"is_allowed":true,"country":"TW"}}`, StatusUnlocked},
+		{"dazn", `{}`, StatusError},
+		{"dazn", `{"Region":{"isAllowed":false}}`, StatusLocked},
+		{"dazn", `{"Region":{"isAllowed":true,"GeolocatedCountry":"JP"}}`, StatusUnlocked},
+	} {
+		env, close := localEnv(t, 200, tc.body)
+		def, _ := GetPlatform(tc.id)
+		got := def.Detect(context.Background(), env)
+		close()
+		if got.Status != tc.want {
+			t.Errorf("%s %s: %+v", tc.id, tc.body, got)
+		}
+	}
+}
+
+func TestFirstStageChatGPTMobileStatusEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"status":"ok"}`, true},
+		{`{"status":"normal"}`, true},
+		{`{"ok":true}`, true},
+		{`{"ok":false}`, false},
+		{`{"status":"error"}`, false},
+		{`{}`, false},
+		{`<html>200</html>`, false},
+	} {
+		got := chatGPTMobileEvidence(http.StatusOK, []byte(tc.body))
+		if (got == nil) != tc.want {
+			t.Errorf("body %s: %+v", tc.body, got)
+		}
+	}
+}
+
+func TestFirstStageChatGPTWebCookieResponseUsesServiceRegion(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want Status
+	}{
+		{`{"cookie_consent_required":false}`, StatusUnlocked},
+		{`{"cookie_consent_required":true}`, StatusUnlocked},
+		{`{}`, StatusError},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "cdn-cgi/trace") {
+				io.WriteString(w, "loc=JP\n")
+			} else {
+				io.WriteString(w, tc.body)
+			}
+		}))
+		tr := srv.Client().Transport.(*http.Transport).Clone()
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tr.DialContext = redirectToLocalServer(srv)
+		got := detectChatGPTWeb(context.Background(), &SharedEnv{BaseTransport: tr})
+		tr.CloseIdleConnections()
+		srv.Close()
+		if got.Status != tc.want {
+			t.Errorf("%s: %+v", tc.body, got)
+		}
+		if tc.want == StatusUnlocked && (got.Region != "JP" || got.RegionSource != "chatgpt_trace") {
+			t.Errorf("missing trace provenance: %+v", got)
+		}
+	}
+}
+
+func TestFirstStageChatGPTRegionConflict(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "cdn-cgi/trace") {
+			io.WriteString(w, "loc=JP\n")
+		} else {
+			io.WriteString(w, `{"country":"US"}`)
+		}
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // Test server handles multiple simulated hostnames.
+	tr.DialContext = redirectToLocalServer(srv)
+	defer tr.CloseIdleConnections()
+	got := detectChatGPTWeb(context.Background(), &SharedEnv{BaseTransport: tr})
+	if got.Status != StatusError || got.Err == nil || !strings.Contains(got.Err.Error(), "不一致") {
+		t.Fatalf("conflict must be unknown: %+v", got)
+	}
+}
+
+func TestFirstStageChatGPTSharedTraceRetriesAfterFailure(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		io.WriteString(w, "loc=JP\n")
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // Test server handles multiple simulated hostnames.
+	tr.DialContext = redirectToLocalServer(srv)
+	defer tr.CloseIdleConnections()
+	env := &SharedEnv{BaseTransport: tr}
+	if got := env.GetChatGPTTraceLoc(context.Background()); got != "" {
+		t.Fatalf("failed first request returned %q", got)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if got := env.GetChatGPTTraceLoc(context.Background()); got != "JP" {
+				t.Errorf("got %q", got)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("requests=%d, want 2", got)
+	}
+}
+
+func TestFirstStageCanceledPlatformIsSkipped(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results := RunAllTraced(ctx, &SharedEnv{}, []string{"netflix"}, 1, 1, 0, nil)
+	got, ok := results["netflix"]
+	if !ok || (got.Outcome() != "skipped" && !errors.Is(got.Err, context.Canceled)) {
+		t.Fatalf("unexpected canceled result: %+v", results)
+	}
+}
+
+func redirectToLocalServer(srv *httptest.Server) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}
+}

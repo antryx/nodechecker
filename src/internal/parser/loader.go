@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -217,6 +218,7 @@ func fetchWithPolicy(subURL, ua string, timeoutSec int, proxyStr string, provide
 		timeoutSec = 25
 	}
 	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
 	if provider {
 		transport.DialContext = dialPublicProvider
 	}
@@ -990,7 +992,13 @@ func ExtractClashProviderURLs(root map[string]any) []string {
 		return nil
 	}
 	var urls []string
-	for _, rawProv := range provMap {
+	keys := make([]string, 0, len(provMap))
+	for key := range provMap {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		rawProv := provMap[key]
 		pm, ok := rawProv.(map[string]any)
 		if !ok {
 			continue

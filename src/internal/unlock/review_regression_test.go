@@ -51,7 +51,7 @@ func TestChatGPTMobileEvidence(t *testing.T) {
 		body string
 		want Status
 	}{
-		{"incidental vpn", 200, `{"notice":"vpn settings are available"}`, StatusUnlocked},
+		{"incidental vpn", 200, `{"notice":"vpn settings are available"}`, StatusError},
 		{"explicit vpn", 403, `{"error":"vpn_detected"}`, StatusLocked},
 		{"unsupported country", 403, `{"error":"unsupported_country"}`, StatusLocked},
 		{"isp restriction", 403, `{"error":"disallowed_isp"}`, StatusLocked},
@@ -154,7 +154,7 @@ func TestTikTokEvidenceAndChallenge(t *testing.T) {
 		{"no region", 200, `<html>no region</html>`, StatusError},
 		{"challenge region", 200, `Just a moment cf_chl {"region":"US"}`, StatusError},
 		{"forbidden", 403, "Forbidden", StatusError},
-		{"policy region", 200, `{"region":"HK"}`, StatusLocked},
+		{"policy region", 200, `{"region":"HK"}`, StatusError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -256,5 +256,26 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 				t.Fatalf("10s hard limit or context not respected: %v", elapsed)
 			}
 		})
+	}
+}
+
+func TestAuditAmbiguousHTTPStatusIsNotLocked(t *testing.T) {
+	for _, detect := range []func(context.Context, *SharedEnv) Result{
+		detectBilibiliCN, detectYouTube, detectYouTubeCDN, detectGooglePlay,
+	} {
+		env, close := localEnv(t, 429, "rate limited")
+		got := detect(context.Background(), env)
+		close()
+		if got.Status != StatusError {
+			t.Fatalf("429 reported as %+v", got)
+		}
+	}
+}
+
+func TestAuditDetectorPanicIsContained(t *testing.T) {
+	def := PlatformDef{Detect: func(context.Context, *SharedEnv) Result { panic("test panic") }}
+	got := detectSafely(context.Background(), def, nil, time.Second, 0)
+	if got.Status != StatusError || got.Err == nil {
+		t.Fatalf("panic reported as %+v", got)
 	}
 }

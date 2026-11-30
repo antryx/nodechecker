@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -23,20 +24,23 @@ import (
 type Status uint8
 
 const (
-	StatusLocked Status = iota
+	StatusError Status = iota // zero value is unknown, never a definite restriction
+	StatusLocked
 	StatusUnlocked
-	StatusError
+	StatusSkipped
 )
 
 // Result 单平台解锁检测结果
 type Result struct {
-	PlatformID string
-	ColumnName string
-	Status     Status
-	Region     string // 解锁地区码，如 US / SG / TW / USA
-	Note       string // 补充说明，如 自制 / 无会员 / 仅网页
-	RawValue   string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
-	Err        error
+	PlatformID   string
+	ColumnName   string
+	Status       Status
+	Region       string // 解锁地区码，如 US / SG / TW / USA
+	Note         string // 补充说明，如 自制 / 无会员 / 仅网页
+	Evidence     string // 简短、非敏感的判断依据，不包含响应体或凭据
+	RegionSource string // 地区证据来源
+	RawValue     string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
+	Err          error
 }
 
 // FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(自制)"）
@@ -44,7 +48,7 @@ func (r Result) FormatCell(unlockedSym, lockedSym string) string {
 	if r.RawValue != "" {
 		return r.RawValue
 	}
-	if r.Status == StatusError {
+	if r.Status != StatusUnlocked && r.Status != StatusLocked {
 		return "-" // 请求失败不是明确锁区
 	}
 	if r.Status != StatusUnlocked {
@@ -58,6 +62,33 @@ func (r Result) FormatCell(unlockedSym, lockedSym string) string {
 		sb.WriteByte(')')
 	}
 	return sb.String()
+}
+
+// Outcome distinguishes unknown evidence from transport failures and cancellation.
+func (r Result) Outcome() string {
+	if r.RawValue != "" {
+		if r.RawValue == "-" || r.RawValue == "未知" {
+			return "unknown"
+		}
+		return "observed"
+	}
+	switch r.Status {
+	case StatusUnlocked:
+		return "unlocked"
+	case StatusLocked:
+		return "restricted"
+	case StatusSkipped:
+		return "skipped"
+	default:
+		if errors.Is(r.Err, context.Canceled) {
+			return "skipped"
+		}
+		var netErr net.Error
+		if errors.Is(r.Err, context.DeadlineExceeded) || errors.As(r.Err, &netErr) || errors.Is(r.Err, io.ErrUnexpectedEOF) {
+			return "network_error"
+		}
+		return "unknown"
+	}
 }
 
 // PlatformDef 平台检测器定义
@@ -168,8 +199,9 @@ type SharedEnv struct {
 	googleOnce    sync.Once
 	googleCountry string
 
-	chatGPTOnce sync.Once
-	chatGPTLoc  string
+	chatGPTMu      sync.Mutex
+	chatGPTPending chan struct{}
+	chatGPTLoc     string
 }
 
 // NewClient 基于当前节点连接池创建指定超时的 HTTP 客户端
@@ -218,15 +250,43 @@ func (e *SharedEnv) GetGoogleCountry(ctx context.Context) string {
 
 // GetChatGPTTraceLoc 获取访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码
 func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
-	e.chatGPTOnce.Do(func() {
+	for {
+		e.chatGPTMu.Lock()
+		if e.chatGPTLoc != "" {
+			loc := e.chatGPTLoc
+			e.chatGPTMu.Unlock()
+			return loc
+		}
+		if pending := e.chatGPTPending; pending != nil {
+			e.chatGPTMu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return ""
+			}
+		}
+		pending := make(chan struct{})
+		e.chatGPTPending = pending
+		e.chatGPTMu.Unlock()
 		cli := e.NewClient(8*time.Second, 3)
-		e.chatGPTLoc = fetchCFTraceLoc(ctx, cli, "https://chatgpt.com/cdn-cgi/trace")
-	})
-	return e.chatGPTLoc
+		loc := fetchCFTraceLoc(ctx, cli, "https://chatgpt.com/cdn-cgi/trace")
+		if ctx.Err() != nil || !validOpenAIRegion(loc) {
+			loc = ""
+		}
+		e.chatGPTMu.Lock()
+		if loc != "" {
+			e.chatGPTLoc = loc
+		}
+		e.chatGPTPending = nil
+		close(pending)
+		e.chatGPTMu.Unlock()
+		return loc
+	}
 }
 
 // TraceFunc 解锁检测逐项结果回调（用于崩溃日志 / 深度诊断记录每个平台的耗时与错误）
-type TraceFunc func(platformID, columnName string, status Status, region string, note string, errMsg string, elapsed time.Duration)
+type TraceFunc func(result Result, elapsed time.Duration)
 
 // RunAllTraced 与 RunAll 相同，但每完成一个平台即回调一次 trace，便于落盘诊断
 func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, concurrent, timeoutSec, retries int, trace TraceFunc) map[string]Result {
@@ -256,12 +316,19 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
+				res := Result{PlatformID: d.ID, ColumnName: d.ColumnName, Status: StatusSkipped, Err: ctx.Err()}
+				mu.Lock()
+				results[d.ID] = res
+				mu.Unlock()
+				if trace != nil {
+					trace(res, 0)
+				}
 				return
 			}
 			defer func() { <-sem }()
 
 			started := time.Now()
-			res := detectWithRetry(ctx, d, env, time.Duration(timeoutSec)*time.Second, retries)
+			res := detectSafely(ctx, d, env, time.Duration(timeoutSec)*time.Second, retries)
 			elapsed := time.Since(started)
 			res.PlatformID = d.ID
 			res.ColumnName = d.ColumnName
@@ -271,11 +338,7 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			mu.Unlock()
 
 			if trace != nil {
-				errMsg := ""
-				if res.Err != nil {
-					errMsg = res.Err.Error()
-				}
-				trace(d.ID, d.ColumnName, res.Status, res.Region, res.Note, errMsg, elapsed)
+				trace(res, elapsed)
 			}
 		}(def)
 	}
@@ -284,16 +347,29 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	return results
 }
 
+// A single faulty detector must not terminate the entire run.
+func detectSafely(ctx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) (result Result) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result = fmtErr(fmt.Errorf("解锁检测内部异常: %v", recovered))
+		}
+	}()
+	return detectWithRetry(ctx, def, env, timeout, retries)
+}
+
 func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) Result {
 	var last Result
 	attempts := max(retries+1, 1)
 
 	for i := range attempts {
+		if err := parentCtx.Err(); err != nil {
+			return Result{Status: StatusSkipped, Err: err}
+		}
 		if i > 0 {
 			backoff := time.Duration(i*250)*time.Millisecond + time.Duration(rand.IntN(250))*time.Millisecond
 			select {
 			case <-parentCtx.Done():
-				return last
+				return Result{Status: StatusSkipped, Err: parentCtx.Err()}
 			case <-time.After(backoff):
 			}
 		}
@@ -312,6 +388,9 @@ func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv,
 
 func isTransientNetError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {

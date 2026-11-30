@@ -94,7 +94,14 @@ func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 	if err2 == nil && code2 == http.StatusOK {
 		return fmtUnlocked(region2)
 	}
-	return fmtErr(fmt.Errorf("Netflix 影片页面证据不足，无法确认可用性"))
+	return fmtErr(fmt.Errorf("Netflix 影片页面证据不足 (70143836: %s; 81280792: %s)", netflixProbeReason(code1, err1), netflixProbeReason(code2, err2)))
+}
+
+func netflixProbeReason(code int, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("HTTP %d", code)
 }
 
 func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (status int, region string, err error) {
@@ -142,6 +149,9 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (
 		}
 	}
 
+	if strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
+		return 0, region, fmt.Errorf("Netflix 返回验证页，无法确认可用性")
+	}
 	if strings.Contains(lower, "nsez-403") {
 		return http.StatusForbidden, region, nil
 	}
@@ -169,9 +179,6 @@ func parseNetflixRegionURL(u string) string {
 	}
 	if m := reNetflixLocalePath.FindStringSubmatch(u); len(m) > 1 {
 		return strings.ToUpper(m[1])
-	}
-	if strings.Contains(u, "netflix.com/title/") {
-		return "US"
 	}
 	return ""
 }
@@ -255,10 +262,14 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	if code != http.StatusOK {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("YouTube HTTP %d，无法判断地区限制", code))
 	}
 
 	bodyStr := string(body)
+	lowerBody := strings.ToLower(bodyStr)
+	if strings.Contains(lowerBody, "cf_chl") || strings.Contains(lowerBody, "just a moment") {
+		return fmtErr(fmt.Errorf("YouTube 返回验证页，无法确认可用性"))
+	}
 	if strings.Contains(finalURL, "www.google.cn") || strings.Contains(bodyStr, "www.google.cn") {
 		return fmtLocked()
 	}
@@ -291,7 +302,7 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 		if region != "" {
 			return Result{Status: StatusUnlocked, Region: region, Note: "无会员"}
 		}
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("YouTube 页面缺少可用性证据"))
 	}
 
 	if region == "" {
@@ -317,7 +328,7 @@ func detectTikTok(ctx context.Context, env *SharedEnv) Result {
 	if m := reTikTokRegion.FindSubmatch(body); len(m) > 1 {
 		reg := string(m[1])
 		if reg == "CN" || reg == "HK" || reg == "IN" {
-			return fmtLocked()
+			return fmtErr(fmt.Errorf("TikTok 地区 %s 需进一步确认，地区码不构成限制证据", reg))
 		}
 		return fmtUnlocked(reg)
 	}
@@ -346,6 +357,9 @@ func detectSpotify(ctx context.Context, env *SharedEnv) Result {
 
 			if strings.Contains(loc, "why-not-available") || strings.Contains(loc, "unavailable") {
 				return fmtLocked()
+			}
+			if resp.StatusCode >= 400 {
+				return fmtErr(fmt.Errorf("Spotify HTTP %d，无法确认可用性", resp.StatusCode))
 			}
 			for _, c := range cookies {
 				if c.Name == "sp_m" && len(c.Value) == 2 {
@@ -377,8 +391,11 @@ func detectSpotify(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	lowerURL := strings.ToLower(finalURL)
-	if code >= 400 || strings.Contains(lowerURL, "why-not-available") {
+	if strings.Contains(lowerURL, "why-not-available") {
 		return fmtLocked()
+	}
+	if code >= 400 {
+		return fmtErr(fmt.Errorf("Spotify HTTP %d，无法确认可用性", code))
 	}
 	if m := reSpotifyLocPath.FindStringSubmatch(lowerURL); len(m) > 1 {
 		c := strings.ToUpper(m[1])
@@ -392,7 +409,7 @@ func detectSpotify(ctx context.Context, env *SharedEnv) Result {
 			return fmtUnlocked(c)
 		}
 	}
-	return fmtLocked()
+	return fmtErr(fmt.Errorf("Spotify 页面缺少有效地区证据"))
 }
 
 // detectSteam 检测 Steam 商店定价货币/地区
@@ -400,7 +417,7 @@ func detectSteam(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(10*time.Second, 5)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://store.steampowered.com/app/761830", nil)
 	if err != nil {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("Steam 响应缺少有效商店证据"))
 	}
 	req.Header.Set("User-Agent", defaultDesktopUA)
 	resp, err := cli.Do(req)
@@ -408,6 +425,9 @@ func detectSteam(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmtErr(fmt.Errorf("Steam HTTP %d，无法确认可用性", resp.StatusCode))
+	}
 
 	for _, c := range resp.Cookies() {
 		if c.Name == "steamCountry" && len(c.Value) >= 2 {
@@ -421,7 +441,7 @@ func detectSteam(ctx context.Context, env *SharedEnv) Result {
 	if m := reSteamCurrency.FindSubmatch(buf.Bytes()); len(m) > 1 {
 		return fmtUnlocked(string(m[1]))
 	}
-	return fmtLocked()
+	return fmtErr(fmt.Errorf("Steam 响应缺少有效商店证据"))
 }
 
 // detectYouTubeCDN 检测 YouTube 视频缓存节点归属（IATA 机场码）
@@ -432,7 +452,7 @@ func detectYouTubeCDN(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	if code != http.StatusOK {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("YouTube CDN HTTP %d，无法判断地区限制", code))
 	}
 	if m := reYTCdnIATA.FindSubmatch(body); len(m) > 1 {
 		return fmtUnlocked(string(m[1]))
@@ -444,7 +464,7 @@ func detectYouTubeCDN(ctx context.Context, env *SharedEnv) Result {
 			return fmtUnlocked(fields[0])
 		}
 	}
-	return fmtLocked()
+	return fmtErr(fmt.Errorf("YouTube CDN 响应缺少节点信息"))
 }
 
 // detectGooglePlay 检测 Google Play 商店识别地区
@@ -455,7 +475,7 @@ func detectGooglePlay(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	if code != http.StatusOK {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("Google Play HTTP %d，无法判断地区限制", code))
 	}
 	if m := reGooglePlayCountry.FindSubmatch(body); len(m) > 1 {
 		reg := string(m[1])
@@ -466,5 +486,5 @@ func detectGooglePlay(ctx context.Context, env *SharedEnv) Result {
 	if g := env.GetGoogleCountry(ctx); g != "" && g != "CN" {
 		return fmtUnlocked(g)
 	}
-	return fmtLocked()
+	return fmtErr(fmt.Errorf("Google Play 页面缺少有效地区证据"))
 }

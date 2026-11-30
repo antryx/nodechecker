@@ -119,6 +119,9 @@ def main() -> None:
                 if destination == archive:
                     raise ValueError("ZIP may not overwrite itself")
 
+                if destination.exists() or destination.is_symlink():
+                    print(f"Skipping existing file: {member_name}")
+                    continue
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 copied = 0
                 with zipped.open(member) as source, destination.open("wb") as target:

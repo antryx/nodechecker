@@ -12,12 +12,14 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   test:
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash
         working-directory: src
     steps:
       - name: Check out repository
@@ -33,16 +35,38 @@ jobs:
       - name: Check formatting
         run: |
           files="$(gofmt -l $(find . -type f -name '*.go'))"
+          printf "%s\n" "$files" > "$RUNNER_TEMP/ci-format.txt"
           if [ -n "$files" ]; then
             printf 'Go files need gofmt:\n%s\n' "$files"
             exit 1
           fi
 
       - name: Run tests
-        run: go test ./...
+        run: go test ./... 2>&1 | tee "$RUNNER_TEMP/ci-tests.txt"
+
+      - name: Race-check new detector tests
+        run: go test -race ./internal/unlock -run '^TestFirstStage' 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
 
       - name: Run vet
-        run: go vet ./...
+        run: go vet ./... 2>&1 | tee "$RUNNER_TEMP/ci-vet.txt"
 
       - name: Build Windows executable
         run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$RUNNER_TEMP/node-checker-windows-amd64.exe" .
+
+      - name: Report CI failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "CI failed: $RUN_URL"
+            for file in "$RUNNER_TEMP"/ci-*.txt; do
+              [ -f "$file" ] || continue
+              printf '\n### %s\n\n```text\n' "$(basename "$file")"
+              tail -150 "$file"
+              printf '\n```\n'
+            done
+          } > "$RUNNER_TEMP/ci-feedback.md"
+          gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"

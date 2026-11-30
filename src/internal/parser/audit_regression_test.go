@@ -109,3 +109,16 @@ func TestECHPreservesCaseSensitiveCredentials(t *testing.T) {
 		t.Fatal("case-sensitive credentials confused")
 	}
 }
+
+func TestAuditProviderURLsAreDeterministic(t *testing.T) {
+	root := map[string]any{"proxy-providers": map[string]any{
+		"z": map[string]any{"url": "https://example.com/z"},
+		"a": map[string]any{"url": "https://example.com/a"},
+	}}
+	for range 20 {
+		got := ExtractClashProviderURLs(root)
+		if len(got) != 2 || got[0] != "https://example.com/a" || got[1] != "https://example.com/z" {
+			t.Fatalf("unexpected order: %v", got)
+		}
+	}
+}
