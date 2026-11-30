@@ -32,6 +32,7 @@ type Options struct {
 	CapturePanic     bool
 	CaptureNodeError bool
 	MaxLogLines      int
+	Prefix           string // 已清理的来源名；空值保持时间戳命名
 }
 
 // Sink 崩溃日志写入器
@@ -40,24 +41,48 @@ type Sink struct {
 	runDir  string
 	started time.Time
 	once    sync.Once
+	sources map[int]*Sink // 仅在并发检测开始前设置，之后只读
 }
 
 // Init 初始化全局崩溃日志写入器（Enabled 为 false 时返回惰性对象，不创建任何目录）
 func Init(opts Options) (*Sink, error) {
+	return initAt(opts, time.Now())
+}
+
+func initAt(opts Options, started time.Time) (*Sink, error) {
 	if opts.MaxLogLines <= 0 {
 		opts.MaxLogLines = 200
 	}
 	if strings.TrimSpace(opts.Dir) == "" {
 		opts.Dir = "crash-logs"
 	}
-	s := &Sink{opts: opts, started: time.Now()}
+	s := &Sink{opts: opts, started: started}
 	if !opts.Enabled {
 		return s, nil
 	}
 
-	runDir := filepath.Join(opts.Dir, s.started.Format("20060102_150405"))
-	if err := os.MkdirAll(runDir, 0o755); err != nil {
-		return nil, fmt.Errorf("创建日志目录 %s 失败: %w", runDir, err)
+	if err := os.MkdirAll(opts.Dir, 0o755); err != nil {
+		return nil, fmt.Errorf("创建日志根目录失败: %w", err)
+	}
+	base := s.started.Format("20060102_150405")
+	if opts.Prefix != "" {
+		base = opts.Prefix + "_" + base
+	}
+	var runDir string
+	for n := 1; ; n++ {
+		name := base
+		if n > 1 {
+			name = fmt.Sprintf("%s_%d", base, n)
+		}
+		runDir = filepath.Join(opts.Dir, name)
+		err := os.Mkdir(runDir, 0o755)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("创建日志目录 %s 失败: %w", runDir, err)
+		}
+		break
 	}
 	s.runDir = runDir
 
@@ -77,6 +102,36 @@ func Init(opts Options) (*Sink, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// AddSource 为一个来源创建独立目录。必须在并发检测开始前调用。
+func (s *Sink) AddSource(prefix string, indices []int) (*Sink, error) {
+	if !s.Enabled() {
+		return nil, nil
+	}
+	opts := s.opts
+	opts.Prefix = prefix
+	child, err := initAt(opts, s.started)
+	if err != nil {
+		return nil, err
+	}
+	if s.sources == nil {
+		s.sources = make(map[int]*Sink)
+	}
+	for _, index := range indices {
+		s.sources[index] = child
+	}
+	return child, nil
+}
+
+// SourceForIndex 根据全局节点序号路由；未注册时保留在运行目录中。
+func (s *Sink) SourceForIndex(index int) *Sink {
+	if s != nil {
+		if child := s.sources[index]; child != nil {
+			return child
+		}
+	}
+	return s
 }
 
 // WritePanic 把 recover 到的 panic 值连同堆栈写入 panic.txt（调用方应随后重新 panic，保持原有行为不变）
@@ -200,10 +255,13 @@ var reUnsafeFileChars = strings.NewReplacer(
 	"/", "_", "\\", "_", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_", " ", "_",
 )
 
-// WriteNodeTrace 把单节点执行链路写入 node-traces/ 目录（文件名带序号，便于对照 CSV 第 N 行）
+// WriteNodeTrace 把单节点执行链路写入 node-traces/ 目录（文件名带全局节点序号；多来源时不等于单份 CSV 的行号）
 func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	if !s.Enabled() || tr == nil {
 		return nil
+	}
+	if child := s.SourceForIndex(tr.Index); child != s {
+		return child.WriteNodeTrace(tr)
 	}
 	dir := filepath.Join(s.runDir, "node-traces")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -254,16 +312,20 @@ func (s *Sink) AppendFailed(lines []string) error {
 	return err
 }
 
-// OpenRunDir 在 Windows 资源管理器中打开日志目录（其他平台输出路径）
+// OpenRunDir 在 Windows 资源管理器中打开日志目录；拆分来源后打开根目录。
 func (s *Sink) OpenRunDir() {
 	if !s.Enabled() {
 		return
 	}
+	dir := s.runDir
+	if len(s.sources) > 0 {
+		dir = filepath.Dir(s.runDir)
+	}
 	switch runtime.GOOS {
 	case "windows":
-		_ = exec.Command("explorer", s.runDir).Start()
+		_ = exec.Command("explorer", dir).Start()
 	case "darwin":
-		_ = exec.Command("open", s.runDir).Start()
+		_ = exec.Command("open", dir).Start()
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -175,6 +176,7 @@ func main() {
 		CapturePanic:     cfg.Advanced.CrashLog.CapturePanic,
 		CaptureNodeError: cfg.Advanced.CrashLog.CaptureNodeError,
 		MaxLogLines:      cfg.Advanced.DebugLogMaxPerNode,
+		Prefix:           "运行",
 	})
 	if sinkErr != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 崩溃日志初始化失败（不影响检测）: %v\n", sinkErr)
@@ -200,6 +202,20 @@ func main() {
 	groups, warnings := parser.ParseSources(cfg.Inputs)
 	for _, w := range warnings {
 		fmt.Fprintf(os.Stderr, "[警告] %s\n", redact.Text(w))
+	}
+
+	// 每个来源独立保存节点日志；启动阶段 panic 和总览仍保存在运行目录。
+	sourceSinks := make([]*debuglog.Sink, len(groups))
+	for i, g := range groups {
+		indices := make([]int, 0, len(g.Entries))
+		for _, entry := range g.Entries {
+			indices = append(indices, entry.Index)
+		}
+		child, err := sink.AddSource(sourceLogName(g), indices)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[警告] 创建来源日志目录失败，改存运行目录: %v\n", err)
+		}
+		sourceSinks[i] = child
 	}
 
 	var entries []parser.NodeEntry
@@ -328,8 +344,14 @@ func main() {
 			if r.Alive {
 				continue
 			}
-			failedLines = append(failedLines, fmt.Sprintf("#%d %s | 类型=%s | 入口=%s | 来源=%s | 尝试=%d次 | 失败分类=%s | 原因=%s",
-				r.Index, r.Name, r.Type, r.Server, redact.Source(r.Source), max(r.Attempts, 1), r.FailureKind, r.ErrorMsg))
+			line := fmt.Sprintf("#%d %s | 类型=%s | 入口=%s | 来源=%s | 尝试=%d次 | 失败分类=%s | 原因=%s",
+				r.Index, r.Name, r.Type, r.Server, redact.Source(r.Source), max(r.Attempts, 1), r.FailureKind, r.ErrorMsg)
+			failedLines = append(failedLines, line)
+			if child := sink.SourceForIndex(r.Index); child != sink {
+				if err := child.AppendFailed([]string{line}); err != nil {
+					fmt.Fprintf(os.Stderr, "[警告] 写入来源失败节点日志失败: %v\n", err)
+				}
+			}
 		}
 		if err := sink.AppendFailed(failedLines); err != nil {
 			fmt.Fprintf(os.Stderr, "[警告] 写入失败节点日志失败: %v\n", err)
@@ -363,11 +385,51 @@ func main() {
 		}); err != nil {
 			fmt.Fprintf(os.Stderr, "[警告] 写入日志索引失败: %v\n", err)
 		}
+		byIndex := make(map[int]tester.NodeReport, len(reports))
+		for _, report := range reports {
+			byIndex[report.Index] = report
+		}
+		for i, child := range sourceSinks {
+			if child == nil {
+				continue
+			}
+			summary := debuglog.Summary{Total: len(groups[i].Entries), CSVPath: redact.Text(splitRes.Files[i].Path)}
+			for _, entry := range groups[i].Entries {
+				if report, ok := byIndex[entry.Index]; ok {
+					if report.Alive {
+						summary.Alive++
+					}
+					if report.Retried {
+						summary.Retried++
+					}
+				}
+			}
+			summary.Dead = summary.Total - summary.Alive
+			if err := child.Close(summary); err != nil {
+				fmt.Fprintf(os.Stderr, "[警告] 写入来源日志索引失败: %v\n", err)
+			}
+			fmt.Printf("[日志] 来源日志: %s\n", child.RunDir())
+		}
 		if debugMode {
 			sink.OpenRunDir()
 		}
 		fmt.Printf("[日志] 本次运行日志已写入: %s\n", sink.RunDir())
 	}
+}
+
+// sourceLogName 不使用订阅路径、凭据或查询参数，也不把手动节点内容写进目录名。
+func sourceLogName(g parser.SourceGroup) string {
+	label := "手动节点"
+	switch g.Kind {
+	case "subscription":
+		label = "订阅"
+		if u, err := url.Parse(g.Source); err == nil && u.Hostname() != "" {
+			label = u.Hostname()
+		}
+	case "file":
+		label = filepath.Base(g.Source)
+	}
+	return exporter.SanitizeSourceName(label)
 }
 
 // printValidation 以表格形式输出配置校验结果

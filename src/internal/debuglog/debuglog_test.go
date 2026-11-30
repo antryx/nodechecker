@@ -201,3 +201,65 @@ func TestRegisteredSecretsAreRedactedInDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestSeparateSourceLogsAndCollisionSafety(t *testing.T) {
+	root := t.TempDir()
+	s, err := Init(Options{Enabled: true, Dir: root, Prefix: "运行", CaptureNodeError: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.AddSource("example.test", []int{1, 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.AddSource("example.test", []int{3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.RunDir() == second.RunDir() || !strings.HasPrefix(filepath.Base(first.RunDir()), "example.test_") {
+		t.Fatalf("incorrect source folders: %s %s", first.RunDir(), second.RunDir())
+	}
+	for _, index := range []int{1, 2, 3} {
+		if err := s.WriteNodeTrace(&NodeTrace{Index: index, Name: "node"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		sink *Sink
+		want int
+	}{{first, 2}, {second, 1}, {s, 0}} {
+		paths, err := filepath.Glob(filepath.Join(tc.sink.RunDir(), "node-traces", "*.json"))
+		if err != nil || len(paths) != tc.want {
+			t.Fatalf("%s: traces=%d want=%d err=%v", tc.sink.RunDir(), len(paths), tc.want, err)
+		}
+	}
+	if s.SourceForIndex(1) != first || s.SourceForIndex(3) != second || s.SourceForIndex(100) != s {
+		t.Fatal("incorrect routing by node index")
+	}
+	if err := first.AppendFailed([]string{"first source"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(second.RunDir(), "failed-nodes.log")); !os.IsNotExist(err) {
+		t.Fatalf("source failures mixed: %v", err)
+	}
+}
+
+func TestConcurrentRunsDoNotReuseLogDirectory(t *testing.T) {
+	root := t.TempDir()
+	started := time.Date(2026, 11, 30, 22, 50, 29, 0, time.UTC)
+	opts := Options{Enabled: true, Dir: root, Prefix: "example.test"}
+	first, err := initAt(opts, started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := initAt(opts, started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.RunDir() == second.RunDir() {
+		t.Fatal("same-second runs must not reuse log directory")
+	}
+	if !strings.HasSuffix(second.RunDir(), "_2") {
+		t.Fatalf("collision suffix: %s", second.RunDir())
+	}
+}

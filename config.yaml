@@ -195,7 +195,7 @@ advanced:
   #     -debug 会强制开启本项并附带内核日志与各平台耗时
   crash_log:
     enabled: false
-    # 日志目录（每次运行会新建 时间戳 子目录；可用 -debug 自动在资源管理器中打开）
+    # 日志根目录（每个来源生成 域名或文件名_时间戳 子目录；程序级信息单独保存）
     dir: "crash-logs"
     # 捕获未预期 panic 并写入 panic.txt（先写盘再抛出，不改变程序崩溃行为）
     capture_panic: true
@@ -218,7 +218,7 @@ advanced:
 # ------------------------------------------------------------------------------
 output:
   # 默认保存到运行目录的 output 文件夹；也可指定其他路径，支持 {time} 占位符
-  csv_file: "output/result.csv"
+  csv_file: "output/{source}_{time}.csv"
   # 写入 UTF-8 BOM 文件头（强烈建议保持 true，Windows Excel / WPS 双击打开绝不乱码）
   utf8_bom: true
   # 是否输出“协议”列（ss / vmess / vless / anytls / hysteria2 / tuic 等）
