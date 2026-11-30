@@ -1,0 +1,40 @@
+{
+  "index": 14,
+  "name": "免费-日本7-Ver.2",
+  "type": "vmess",
+  "server": "9e22yn3-g04.jp07-sh-vm0.entry.fr0528.art:28786",
+  "source": "https://b05ml.no-mad-sub.one/[已隐藏]",
+  "attempts": 2,
+  "stages": [
+    {
+      "name": "第 1 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=vmess server=9e22yn3-g04.jp07-sh-vm0.entry.fr0528.art:28786"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 10000.6,
+      "ok": false,
+      "detail": "连接超时（可能端口被墙 / 节点不可达）"
+    },
+    {
+      "name": "第 1 次尝试结论：不可达 → 触发自动重测",
+      "elapsed_ms": 0,
+      "ok": false,
+      "detail": "连接超时（可能端口被墙 / 节点不可达）"
+    },
+    {
+      "name": "第 2 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=vmess server=9e22yn3-g04.jp07-sh-vm0.entry.fr0528.art:28786"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 10000.6,
+      "ok": false,
+      "detail": "连接超时（可能端口被墙 / 节点不可达）"
+    }
+  ]
+}

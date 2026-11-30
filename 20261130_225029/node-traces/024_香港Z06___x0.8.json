@@ -1,0 +1,110 @@
+{
+  "index": 24,
+  "name": "香港Z06 | x0.8",
+  "type": "ss",
+  "server": "l.e.q.y.y.r.0.8.d.hk06-ae5.entry.v51124-4.qpon:1415",
+  "source": "https://b05ml.no-mad-sub.one/[已隐藏]",
+  "attempts": 1,
+  "stages": [
+    {
+      "name": "第 1 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=ss server=l.e.q.y.y.r.0.8.d.hk06-ae5.entry.v51124-4.qpon:1415"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 5517.7,
+      "ok": true
+    },
+    {
+      "name": "阶段2 落地 IP / 地区识别",
+      "elapsed_ms": 69.2,
+      "ok": true,
+      "detail": "ip=43.243.192.91 loc=HK"
+    },
+    {
+      "name": "阶段3 流媒体 / AI 解锁检测",
+      "elapsed_ms": 10000.7,
+      "ok": true,
+      "detail": "9 项检测完成"
+    },
+    {
+      "name": "阶段4 下载带宽测速",
+      "elapsed_ms": 20598.7,
+      "ok": true,
+      "detail": "0.23 MB/s"
+    }
+  ],
+  "unlock": [
+    {
+      "platform": "disney",
+      "column": "Disney+",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Post \"https://disney.api.edge.bamgrid.com/[已隐藏]\": EOF",
+      "elapsed_ms": 3174.547
+    },
+    {
+      "platform": "gemini",
+      "column": "Gemini",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "HKG",
+      "elapsed_ms": 7828.306
+    },
+    {
+      "platform": "ip_native",
+      "column": "核心归属",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 8180.405
+    },
+    {
+      "platform": "ip_usage",
+      "column": "接入用途",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 8180.405
+    },
+    {
+      "platform": "ip_badges",
+      "column": "IP标签",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 8180.405
+    },
+    {
+      "platform": "netflix",
+      "column": "Netflix",
+      "status": "未知",
+      "outcome": "unknown",
+      "error": "Netflix 影片页面证据不足 (70143836: Get \"https://www.netflix.com/[已隐藏]\": EOF; 81280792: Get \"https://www.netflix.com/[已隐藏]\": EOF)",
+      "elapsed_ms": 6679.934
+    },
+    {
+      "platform": "chatgpt_android",
+      "column": "ChatGPT安卓",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "elapsed_ms": 10000.726
+    },
+    {
+      "platform": "chatgpt_ios",
+      "column": "ChatGPT_iOS",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "elapsed_ms": 10000.726
+    },
+    {
+      "platform": "chatgpt_web",
+      "column": "ChatGPT网页",
+      "status": "未知",
+      "outcome": "unknown",
+      "error": "ChatGPT 合规响应缺少有效国家信息或地区证据",
+      "elapsed_ms": 10000.726
+    }
+  ]
+}

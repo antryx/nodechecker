@@ -1,0 +1,213 @@
+{
+  "index": 38,
+  "name": "英国Z01",
+  "type": "ss",
+  "server": "2.t.q.y.u.l.v.8.d.gb01-ae5.entry.v51124-4.qpon:20022",
+  "source": "https://b05ml.no-mad-sub.one/[已隐藏]",
+  "attempts": 2,
+  "stages": [
+    {
+      "name": "第 1 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=ss server=2.t.q.y.u.l.v.8.d.gb01-ae5.entry.v51124-4.qpon:20022"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 6988.9,
+      "ok": true
+    },
+    {
+      "name": "阶段2 落地 IP / 地区识别",
+      "elapsed_ms": 120.2,
+      "ok": true,
+      "detail": "ip=103.151.173.82 loc=JP"
+    },
+    {
+      "name": "阶段3 流媒体 / AI 解锁检测",
+      "elapsed_ms": 10551.3,
+      "ok": true,
+      "detail": "9 项检测完成"
+    },
+    {
+      "name": "阶段4 下载带宽测速",
+      "elapsed_ms": 22618.2,
+      "ok": false,
+      "detail": "0.00 MB/s"
+    },
+    {
+      "name": "第 1 次尝试结论：带宽为 0 → 触发自动重测",
+      "elapsed_ms": 0,
+      "ok": false
+    },
+    {
+      "name": "第 2 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=ss server=2.t.q.y.u.l.v.8.d.gb01-ae5.entry.v51124-4.qpon:20022"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 7210.6,
+      "ok": true
+    },
+    {
+      "name": "阶段2 落地 IP / 地区识别",
+      "elapsed_ms": 385.2,
+      "ok": true,
+      "detail": "ip=103.151.173.82 loc=JP"
+    },
+    {
+      "name": "阶段3 流媒体 / AI 解锁检测",
+      "elapsed_ms": 11515.5,
+      "ok": true,
+      "detail": "9 项检测完成"
+    },
+    {
+      "name": "阶段4 下载带宽测速",
+      "elapsed_ms": 17069.6,
+      "ok": false,
+      "detail": "0.00 MB/s"
+    }
+  ],
+  "unlock": [
+    {
+      "platform": "chatgpt_android",
+      "column": "ChatGPT安卓",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Get \"https://android.chat.openai.com/[已隐藏]\": EOF",
+      "elapsed_ms": 3179.061
+    },
+    {
+      "platform": "disney",
+      "column": "Disney+",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Post \"https://disney.api.edge.bamgrid.com/[已隐藏]\": EOF",
+      "elapsed_ms": 4830.502
+    },
+    {
+      "platform": "gemini",
+      "column": "Gemini",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Get \"https://gemini.google.com/[已隐藏]\": EOF",
+      "elapsed_ms": 7347.602
+    },
+    {
+      "platform": "chatgpt_web",
+      "column": "ChatGPT网页",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Get \"https://api.openai.com/[已隐藏]\": EOF",
+      "elapsed_ms": 7791.623
+    },
+    {
+      "platform": "netflix",
+      "column": "Netflix",
+      "status": "未知",
+      "outcome": "unknown",
+      "error": "Netflix 影片页面证据不足 (70143836: Get \"https://www.netflix.com/[已隐藏]\": EOF; 81280792: Get \"https://www.netflix.com/[已隐藏]\": EOF)",
+      "elapsed_ms": 9556.135
+    },
+    {
+      "platform": "ip_usage",
+      "column": "接入用途",
+      "status": "未知",
+      "outcome": "unknown",
+      "elapsed_ms": 10000.075
+    },
+    {
+      "platform": "ip_native",
+      "column": "核心归属",
+      "status": "未知",
+      "outcome": "unknown",
+      "elapsed_ms": 10000.075
+    },
+    {
+      "platform": "ip_badges",
+      "column": "IP标签",
+      "status": "未知",
+      "outcome": "unknown",
+      "elapsed_ms": 10000.075
+    },
+    {
+      "platform": "chatgpt_ios",
+      "column": "ChatGPT_iOS",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Get \"https://ios.chat.openai.com/[已隐藏]\": EOF",
+      "elapsed_ms": 7372.178
+    },
+    {
+      "platform": "disney",
+      "column": "Disney+",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Post \"https://disney.api.edge.bamgrid.com/[已隐藏]\": EOF",
+      "elapsed_ms": 3179.708
+    },
+    {
+      "platform": "chatgpt_android",
+      "column": "ChatGPT安卓",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Get \"https://android.chat.openai.com/[已隐藏]\": EOF",
+      "elapsed_ms": 4273.234
+    },
+    {
+      "platform": "gemini",
+      "column": "Gemini",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Get \"https://gemini.google.com/[已隐藏]\": EOF",
+      "elapsed_ms": 7351.752
+    },
+    {
+      "platform": "netflix",
+      "column": "Netflix",
+      "status": "未知",
+      "outcome": "unknown",
+      "error": "Netflix 影片页面证据不足 (70143836: Get \"https://www.netflix.com/[已隐藏]\": EOF; 81280792: Get \"https://www.netflix.com/[已隐藏]\": EOF)",
+      "elapsed_ms": 7998.034
+    },
+    {
+      "platform": "chatgpt_web",
+      "column": "ChatGPT网页",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Get \"https://api.openai.com/[已隐藏]\": EOF",
+      "elapsed_ms": 8441.11
+    },
+    {
+      "platform": "ip_native",
+      "column": "核心归属",
+      "status": "未知",
+      "outcome": "unknown",
+      "elapsed_ms": 10000.891
+    },
+    {
+      "platform": "ip_badges",
+      "column": "IP标签",
+      "status": "未知",
+      "outcome": "unknown",
+      "elapsed_ms": 10000.891
+    },
+    {
+      "platform": "ip_usage",
+      "column": "接入用途",
+      "status": "未知",
+      "outcome": "unknown",
+      "elapsed_ms": 10000.891
+    },
+    {
+      "platform": "chatgpt_ios",
+      "column": "ChatGPT_iOS",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Get \"https://ios.chat.openai.com/[已隐藏]\": EOF",
+      "elapsed_ms": 8335.771
+    }
+  ]
+}

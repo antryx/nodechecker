@@ -1,0 +1,116 @@
+{
+  "index": 27,
+  "name": "香港Z08 | x0.8",
+  "type": "ss",
+  "server": "2.8.2.y.y.q.0.8.d.hk08-ae5.entry.v51124-4.qpon:18645",
+  "source": "https://b05ml.no-mad-sub.one/[已隐藏]",
+  "attempts": 1,
+  "stages": [
+    {
+      "name": "第 1 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=ss server=2.8.2.y.y.q.0.8.d.hk08-ae5.entry.v51124-4.qpon:18645"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 3724.4,
+      "ok": true
+    },
+    {
+      "name": "阶段2 落地 IP / 地区识别",
+      "elapsed_ms": 52,
+      "ok": true,
+      "detail": "ip=43.243.192.97 loc=HK"
+    },
+    {
+      "name": "阶段3 流媒体 / AI 解锁检测",
+      "elapsed_ms": 6307.7,
+      "ok": true,
+      "detail": "9 项检测完成"
+    },
+    {
+      "name": "阶段4 下载带宽测速",
+      "elapsed_ms": 19916.2,
+      "ok": true,
+      "detail": "0.77 MB/s"
+    }
+  ],
+  "unlock": [
+    {
+      "platform": "gemini",
+      "column": "Gemini",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "HKG",
+      "elapsed_ms": 598.74
+    },
+    {
+      "platform": "netflix",
+      "column": "Netflix",
+      "status": "未知",
+      "outcome": "unknown",
+      "error": "Netflix 影片页面证据不足 (70143836: Get \"https://www.netflix.com/[已隐藏]\": EOF; 81280792: Get \"https://www.netflix.com/[已隐藏]\": EOF)",
+      "elapsed_ms": 202.067
+    },
+    {
+      "platform": "disney",
+      "column": "Disney+",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "HK",
+      "elapsed_ms": 1278.031
+    },
+    {
+      "platform": "chatgpt_android",
+      "column": "ChatGPT安卓",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 4384.369
+    },
+    {
+      "platform": "ip_usage",
+      "column": "接入用途",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 5183.863
+    },
+    {
+      "platform": "ip_native",
+      "column": "核心归属",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 5183.863
+    },
+    {
+      "platform": "ip_badges",
+      "column": "IP标签",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 5183.863
+    },
+    {
+      "platform": "chatgpt_ios",
+      "column": "ChatGPT_iOS",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 6020.039
+    },
+    {
+      "platform": "chatgpt_web",
+      "column": "ChatGPT网页",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "合规接口返回 Cookie 配置，地区来自服务边缘",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 6307.748
+    }
+  ]
+}

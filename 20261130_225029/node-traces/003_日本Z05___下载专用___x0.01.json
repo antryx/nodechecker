@@ -1,0 +1,115 @@
+{
+  "index": 3,
+  "name": "日本Z05 | 下载专用 | x0.01",
+  "type": "vmess",
+  "server": "2825urh.g04.jp05-vm5.entry.rtysjur.quest:64657",
+  "source": "https://b05ml.no-mad-sub.one/[已隐藏]",
+  "attempts": 1,
+  "stages": [
+    {
+      "name": "第 1 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=vmess server=2825urh.g04.jp05-vm5.entry.rtysjur.quest:64657"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 3529.5,
+      "ok": true
+    },
+    {
+      "name": "阶段2 落地 IP / 地区识别",
+      "elapsed_ms": 97.2,
+      "ok": true,
+      "detail": "ip=13.196.177.160 loc=JP"
+    },
+    {
+      "name": "阶段3 流媒体 / AI 解锁检测",
+      "elapsed_ms": 3028.5,
+      "ok": true,
+      "detail": "9 项检测完成"
+    },
+    {
+      "name": "阶段4 下载带宽测速",
+      "elapsed_ms": 1378.3,
+      "ok": true,
+      "detail": "14.53 MB/s"
+    }
+  ],
+  "unlock": [
+    {
+      "platform": "chatgpt_android",
+      "column": "ChatGPT安卓",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 600.833
+    },
+    {
+      "platform": "chatgpt_web",
+      "column": "ChatGPT网页",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "合规接口返回 Cookie 配置，地区来自服务边缘",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 600.833
+    },
+    {
+      "platform": "gemini",
+      "column": "Gemini",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "JPN",
+      "elapsed_ms": 763.674
+    },
+    {
+      "platform": "disney",
+      "column": "Disney+",
+      "status": "锁定",
+      "outcome": "restricted",
+      "elapsed_ms": 884.15
+    },
+    {
+      "platform": "chatgpt_ios",
+      "column": "ChatGPT_iOS",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 503.344
+    },
+    {
+      "platform": "ip_native",
+      "column": "核心归属",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 2647.564
+    },
+    {
+      "platform": "ip_badges",
+      "column": "IP标签",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 2647.564
+    },
+    {
+      "platform": "ip_usage",
+      "column": "接入用途",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 2647.564
+    },
+    {
+      "platform": "netflix",
+      "column": "Netflix",
+      "status": "未知",
+      "outcome": "unknown",
+      "error": "Netflix 影片页面证据不足 (70143836: HTTP 404; 81280792: HTTP 404)",
+      "elapsed_ms": 3028.469
+    }
+  ]
+}

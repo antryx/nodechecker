@@ -1,0 +1,110 @@
+{
+  "index": 26,
+  "name": "日本Z07 | IEPL",
+  "type": "ss",
+  "server": "l.t.q.5.m.n.0.8.d.jp07-ae5.entry.v51124-4.qpon:14007",
+  "source": "https://b05ml.no-mad-sub.one/[已隐藏]",
+  "attempts": 1,
+  "stages": [
+    {
+      "name": "第 1 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=ss server=l.t.q.5.m.n.0.8.d.jp07-ae5.entry.v51124-4.qpon:14007"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 6527.7,
+      "ok": true
+    },
+    {
+      "name": "阶段2 落地 IP / 地区识别",
+      "elapsed_ms": 138.8,
+      "ok": true,
+      "detail": "ip=103.151.173.203 loc=JP"
+    },
+    {
+      "name": "阶段3 流媒体 / AI 解锁检测",
+      "elapsed_ms": 10000.5,
+      "ok": true,
+      "detail": "9 项检测完成"
+    },
+    {
+      "name": "阶段4 下载带宽测速",
+      "elapsed_ms": 27207.6,
+      "ok": true,
+      "detail": "0.82 MB/s"
+    }
+  ],
+  "unlock": [
+    {
+      "platform": "gemini",
+      "column": "Gemini",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "JPN",
+      "elapsed_ms": 817.638
+    },
+    {
+      "platform": "netflix",
+      "column": "Netflix",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "JP",
+      "elapsed_ms": 1956.247
+    },
+    {
+      "platform": "disney",
+      "column": "Disney+",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "HK",
+      "elapsed_ms": 3375.021
+    },
+    {
+      "platform": "ip_usage",
+      "column": "接入用途",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 9919.668
+    },
+    {
+      "platform": "ip_badges",
+      "column": "IP标签",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 9919.668
+    },
+    {
+      "platform": "ip_native",
+      "column": "核心归属",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 9102.029
+    },
+    {
+      "platform": "chatgpt_ios",
+      "column": "ChatGPT_iOS",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "elapsed_ms": 10000.544
+    },
+    {
+      "platform": "chatgpt_web",
+      "column": "ChatGPT网页",
+      "status": "未知",
+      "outcome": "unknown",
+      "error": "ChatGPT 合规响应缺少有效国家信息或地区证据",
+      "elapsed_ms": 10000.544
+    },
+    {
+      "platform": "chatgpt_android",
+      "column": "ChatGPT安卓",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "elapsed_ms": 10000.544
+    }
+  ]
+}

@@ -1,0 +1,116 @@
+{
+  "index": 30,
+  "name": "日本Z10 | IEPL",
+  "type": "ss",
+  "server": "9.t.2.y.u.n.h.8.d.jp10-ae5.entry.v51124-4.qpon:16526",
+  "source": "https://b05ml.no-mad-sub.one/[已隐藏]",
+  "attempts": 1,
+  "stages": [
+    {
+      "name": "第 1 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=ss server=9.t.2.y.u.n.h.8.d.jp10-ae5.entry.v51124-4.qpon:16526"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 13272,
+      "ok": true
+    },
+    {
+      "name": "阶段2 落地 IP / 地区识别",
+      "elapsed_ms": 155.7,
+      "ok": true,
+      "detail": "ip=103.151.173.91 loc=JP"
+    },
+    {
+      "name": "阶段3 流媒体 / AI 解锁检测",
+      "elapsed_ms": 6135,
+      "ok": true,
+      "detail": "9 项检测完成"
+    },
+    {
+      "name": "阶段4 下载带宽测速",
+      "elapsed_ms": 20436.7,
+      "ok": true,
+      "detail": "0.52 MB/s"
+    }
+  ],
+  "unlock": [
+    {
+      "platform": "gemini",
+      "column": "Gemini",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "JPN",
+      "elapsed_ms": 1264.31
+    },
+    {
+      "platform": "disney",
+      "column": "Disney+",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "HK",
+      "elapsed_ms": 1902.636
+    },
+    {
+      "platform": "netflix",
+      "column": "Netflix",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "JP",
+      "elapsed_ms": 1972.862
+    },
+    {
+      "platform": "ip_badges",
+      "column": "IP标签",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 5270.288
+    },
+    {
+      "platform": "ip_native",
+      "column": "核心归属",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 5270.288
+    },
+    {
+      "platform": "ip_usage",
+      "column": "接入用途",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 4005.977
+    },
+    {
+      "platform": "chatgpt_android",
+      "column": "ChatGPT安卓",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 6135.024
+    },
+    {
+      "platform": "chatgpt_web",
+      "column": "ChatGPT网页",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "合规接口返回 Cookie 配置，地区来自服务边缘",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 6135.024
+    },
+    {
+      "platform": "chatgpt_ios",
+      "column": "ChatGPT_iOS",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 6135.024
+    }
+  ]
+}

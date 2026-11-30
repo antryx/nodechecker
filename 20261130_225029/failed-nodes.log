@@ -1,0 +1,9 @@
+#1 剩余流量：72.39% 217.18GB | 类型=vmess | 入口=www.g00gle.com:10086 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=请求失败: Get "https://cp.cloudflare.com/[已隐藏]": www.g00gle.com:10086 connect error: dns resolve failed: couldn't find ip
+#2 过期时间：2027-09-14 18:42:04 | 类型=vmess | 入口=www.g00gle.com:10086 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=请求失败: Get "https://cp.cloudflare.com/[已隐藏]": www.g00gle.com:10086 connect error: dns resolve failed: couldn't find ip
+#4 日本Z06 | 下载专用 | x0.01 | 类型=vmess | 入口=lt2y9qh.g04.jp06-vm5.entry.rtysjur.quest:665 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=连接超时（可能端口被墙 / 节点不可达）
+#8 免费-日本1-Ver.7 | 类型=vmess | 入口=lmqyulh-g04.jp01-nn-vm0.entry.fr0528.art:21584 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=连接超时（可能端口被墙 / 节点不可达）
+#9 免费-日本2-Ver.8 | 类型=vmess | 入口=9mqymn0-g04.jp02-e3-vm0.entry.fr0528.art:11776 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=连接超时（可能端口被墙 / 节点不可达）
+#10 免费-日本3-Ver.7 | 类型=vmess | 入口=2eg2ul0-g04.jp03-j7-vm0.entry.fr0528.art:21584 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=连接超时（可能端口被墙 / 节点不可达）
+#11 免费-日本4-Ver.8 | 类型=vmess | 入口=9tqyyq0-g04.jp04-1d-vm0.entry.fr0528.art:447 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=连接超时（可能端口被墙 / 节点不可达）
+#13 免费-日本6-Ver.8 | 类型=vmess | 入口=2tg29nv-g04.jp06-jz-vm0.entry.fr0528.art:28786 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=连接超时（可能端口被墙 / 节点不可达）
+#14 免费-日本7-Ver.2 | 类型=vmess | 入口=9e22yn3-g04.jp07-sh-vm0.entry.fr0528.art:28786 | 来源=https://b05ml.no-mad-sub.one/[已隐藏] | 尝试=2次 | 失败分类=network | 原因=连接超时（可能端口被墙 / 节点不可达）

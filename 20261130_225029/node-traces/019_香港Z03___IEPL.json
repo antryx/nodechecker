@@ -1,0 +1,116 @@
+{
+  "index": 19,
+  "name": "香港Z03 | IEPL",
+  "type": "ss",
+  "server": "2.8.g.y.u.r.v.8.d.hk03-ae5.entry.v51124-4.qpon:762",
+  "source": "https://b05ml.no-mad-sub.one/[已隐藏]",
+  "attempts": 1,
+  "stages": [
+    {
+      "name": "第 1 次尝试 · 内核节点解析",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "protocol=ss server=2.8.g.y.u.r.v.8.d.hk03-ae5.entry.v51124-4.qpon:762"
+    },
+    {
+      "name": "阶段1 延迟采样（TTFB / P95）",
+      "elapsed_ms": 3798,
+      "ok": true
+    },
+    {
+      "name": "阶段2 落地 IP / 地区识别",
+      "elapsed_ms": 70.2,
+      "ok": true,
+      "detail": "ip=103.151.172.25 loc=HK"
+    },
+    {
+      "name": "阶段3 流媒体 / AI 解锁检测",
+      "elapsed_ms": 4692.9,
+      "ok": true,
+      "detail": "9 项检测完成"
+    },
+    {
+      "name": "阶段4 下载带宽测速",
+      "elapsed_ms": 18668.3,
+      "ok": true,
+      "detail": "0.85 MB/s"
+    }
+  ],
+  "unlock": [
+    {
+      "platform": "disney",
+      "column": "Disney+",
+      "status": "网络错误",
+      "outcome": "network_error",
+      "error": "Post \"https://disney.api.edge.bamgrid.com/[已隐藏]\": EOF",
+      "elapsed_ms": 150.852
+    },
+    {
+      "platform": "netflix",
+      "column": "Netflix",
+      "status": "未知",
+      "outcome": "unknown",
+      "error": "Netflix 影片页面证据不足 (70143836: Get \"https://www.netflix.com/[已隐藏]\": EOF; 81280792: Get \"https://www.netflix.com/[已隐藏]\": EOF)",
+      "elapsed_ms": 277.147
+    },
+    {
+      "platform": "gemini",
+      "column": "Gemini",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "region": "HKG",
+      "elapsed_ms": 982.918
+    },
+    {
+      "platform": "chatgpt_ios",
+      "column": "ChatGPT_iOS",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 2354.952
+    },
+    {
+      "platform": "chatgpt_web",
+      "column": "ChatGPT网页",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "合规接口返回 Cookie 配置，地区来自服务边缘",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 3135.932
+    },
+    {
+      "platform": "ip_badges",
+      "column": "IP标签",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 3169.142
+    },
+    {
+      "platform": "ip_usage",
+      "column": "接入用途",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 3169.142
+    },
+    {
+      "platform": "ip_native",
+      "column": "核心归属",
+      "status": "已获取",
+      "outcome": "observed",
+      "elapsed_ms": 3169.142
+    },
+    {
+      "platform": "chatgpt_android",
+      "column": "ChatGPT安卓",
+      "status": "解锁",
+      "outcome": "unlocked",
+      "evidence": "移动端状态接口返回成功状态",
+      "region_source": "chatgpt_trace",
+      "region": "JP",
+      "elapsed_ms": 4692.911
+    }
+  ]
+}
