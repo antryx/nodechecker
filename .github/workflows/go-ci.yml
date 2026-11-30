@@ -44,6 +44,9 @@ jobs:
       - name: Run tests
         run: go test ./... 2>&1 | tee "$RUNNER_TEMP/ci-tests.txt"
 
+      - name: Race-check new detector tests
+        run: go test -race ./internal/unlock -run '^TestFirstStage' 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
+
       - name: Run vet
         run: go vet ./... 2>&1 | tee "$RUNNER_TEMP/ci-vet.txt"
 
