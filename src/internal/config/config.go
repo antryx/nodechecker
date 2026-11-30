@@ -1,0 +1,319 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config 定义全局配置结构
+type Config struct {
+	Inputs    InputsConfig    `yaml:"inputs"`
+	Network   NetworkConfig   `yaml:"network"`
+	Latency   LatencyConfig   `yaml:"latency"`
+	SpeedTest SpeedTestConfig `yaml:"speedtest"`
+	Unlock    UnlockConfig    `yaml:"unlock"`
+	Output    OutputConfig    `yaml:"output"`
+	Advanced  AdvancedConfig  `yaml:"advanced"`
+}
+
+// AdvancedConfig 失败重测、崩溃日志与进度条等高级选项
+type AdvancedConfig struct {
+	Retry               RetryConfig       `yaml:"retry"`                  // 失败节点自动重测
+	CrashLog            CrashLogConfig    `yaml:"crash_log"`              // 崩溃 / 异常节点日志
+	ProgressBar         ProgressBarConfig `yaml:"progress_bar"`           // 实时进度条
+	DebugLogMaxPerNode  int               `yaml:"debug_log_max_per_node"` // 单个节点日志最多记录的内核日志行数
+	DebugKeepMihomoLogs bool              `yaml:"debug_keep_mihomo_logs"` // 是否保留（并写入日志）Mihomo 内核自身的日志
+}
+
+// RetryConfig 失败节点自动重测配置
+type RetryConfig struct {
+	Enabled        bool `yaml:"enabled"`          // 是否启用失败自动重测
+	RetryDead      bool `yaml:"retry_dead"`       // 握手失败的节点重测一次（多半是瞬时抖动）
+	RetryZeroSpeed bool `yaml:"retry_zero_speed"` // 延迟正常但带宽测成 0.00 的节点重测一次
+	MaxAttempts    int  `yaml:"max_attempts"`     // 单个节点总尝试次数上限（含首次，建议 2）
+
+	// 已弃用：保留字段仅为兼容旧版本 config.yaml，避免 -validate 报「未知配置项」阻断用户。
+	// 该参数从未被检测逻辑读取（重测结果始终取带宽最大值），因此配置它不会有任何效果。
+	// 新配置请直接删除本行。
+	SpeedRetryDeltaM float64 `yaml:"speed_retry_delta"`
+}
+
+// CrashLogConfig 崩溃日志配置
+type CrashLogConfig struct {
+	Enabled          bool   `yaml:"enabled"`            // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
+	Dir              string `yaml:"dir"`                // 日志目录（默认 crash-logs）
+	CapturePanic     bool   `yaml:"capture_panic"`      // 捕获未预期 panic 并写盘（便于反馈问题）
+	CaptureNodeError bool   `yaml:"capture_node_error"` // 逐个记录失败节点的详细错误链路
+}
+
+// ProgressBarConfig 实时进度条配置
+type ProgressBarConfig struct {
+	Enabled  bool `yaml:"enabled"`   // 是否显示单行实时进度条
+	UseColor bool `yaml:"use_color"` // 是否使用 ANSI 颜色（Windows 10+ / Windows Terminal 支持）
+}
+
+// InputsConfig 节点来源配置（支持远程订阅链接、本地文件、配置内直接粘贴）
+type InputsConfig struct {
+	Subscriptions   []string `yaml:"subscriptions"`    // 远程订阅链接列表（支持 Clash YAML / V2Ray Base64 / Surfboard / Sing-Box / QuanX / SSD 等）
+	LocalFiles      []string `yaml:"local_files"`      // 本地节点文件路径列表（任意格式自动识别）
+	ManualNodes     []string `yaml:"manual_nodes"`     // 直接粘贴的单条节点链接或配置行
+	SubUserAgent    string   `yaml:"sub_user_agent"`   // 拉取远程订阅时的默认 User-Agent
+	SubTimeoutSec   int      `yaml:"sub_timeout_sec"`  // 拉取订阅超时时间（秒）
+	SubProxy        string   `yaml:"sub_proxy"`        // 拉取远程订阅时使用的前置代理（如 http://127.0.0.1:7890，留空直连）
+	ExpandProviders bool     `yaml:"expand_providers"` // 若 Clash 配置含 proxy-providers 远程订阅，是否自动展开拉取
+	// Deduplicate 已弃用：去重会破坏「输入 N 个节点 → 输出 N 行」的严格 1:1 约定，
+	// 且旧实现存在跨来源去重时复用底层数组导致数据错乱的隐患。
+	// 字段仅为兼容旧版 config.yaml 而保留（避免 -validate 的 KnownFields 报错），配置值会被忽略。
+	Deduplicate bool `yaml:"deduplicate"`
+
+	// SourceNames 为每个订阅链接 / 本地文件起一个易读别名，用于控制台展示与拆分导出时的文件名
+	// 例如: {"https://sub.example.com/link?token=xx": "机场A", "nodes.txt": "自建"}
+	SourceNames map[string]string `yaml:"source_names"`
+}
+
+// NetworkConfig 全局并发与底层网络配置
+type NetworkConfig struct {
+	Concurrent      int      `yaml:"concurrent"`       // 同时进行延迟与解锁检测的节点并发数
+	SpeedConcurrent int      `yaml:"speed_concurrent"` // 同时进行下载带宽测速的节点数（避免抢占本地带宽导致测速偏低）
+	EnableIPv6      bool     `yaml:"enable_ipv6"`      // 是否启用 IPv6 解析
+	DNSServers      []string `yaml:"dns_servers"`      // 解析节点服务器域名所用的上游 DNS
+}
+
+// LatencyConfig TTFB 与 P95 延迟检测配置
+type LatencyConfig struct {
+	Enabled          bool   `yaml:"enabled"`            // 是否启用 TTFB / P95 检测
+	ProbeURL         string `yaml:"probe_url"`          // HTTPS 探测地址（首包测 TTFB，复用连接采样 RTT 算 P95）
+	FallbackProbeURL string `yaml:"fallback_probe_url"` // 主探测地址不可达时的备用探测地址
+	PingCount        int    `yaml:"ping_count"`         // 每个节点的延迟采样次数（≥20 时 P95 才有统计意义；默认 30）
+	TimeoutMS        int    `yaml:"timeout_ms"`         // 单次探测超时时间（毫秒）
+}
+
+// SpeedTestConfig 下载带宽测速配置
+type SpeedTestConfig struct {
+	Enabled             bool     `yaml:"enabled"`                // 是否启用下载带宽测速
+	DownloadURL         string   `yaml:"download_url"`           // 主测速文件地址
+	FallbackURLs        []string `yaml:"fallback_urls"`          // 主测速地址不可达时的备用测速 CDN
+	DownloadMB          int      `yaml:"download_mb"`            // 单节点最大测速下载流量上限（MB，防刷爆流量）
+	TimeoutSec          int      `yaml:"timeout_sec"`            // 单节点测速超时时间（秒）
+	Streams             int      `yaml:"streams"`                // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
+	TotalSpeedLimitMBps float64  `yaml:"total_speed_limit_mbps"` // 全局总带宽限速（MB/s，0 表示不限速）
+	SkipIfDead          bool     `yaml:"skip_if_dead"`           // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁为 ×（仍保留输出行，仅省去无效等待）
+}
+
+// UnlockConfig 媒体与 AI 解锁检测配置
+type UnlockConfig struct {
+	Enabled                     bool     `yaml:"enabled"`                       // 是否启用媒体/AI解锁检测
+	EnableAllPlatforms          bool     `yaml:"enable_all_platforms"`          // 是否一键开启内置全部检测平台（数量随版本增长，可用 -list-platforms 查看当前清单）
+	Concurrent                  int      `yaml:"concurrent"`                    // 单个节点内部同时并发检测的平台数
+	TimeoutSec                  int      `yaml:"timeout_sec"`                   // 单个平台检测超时时间（秒）
+	Retries                     int      `yaml:"retries"`                       // 网络瞬时抖动重试次数
+	NetflixDistinguishOriginals bool     `yaml:"netflix_distinguish_originals"` // 已弃用：无法可靠确认仅自制剧
+	Platforms                   []string `yaml:"platforms"`                     // 按顺序启用并输出到 CSV 的平台 ID 列表
+}
+
+// OutputConfig 结果输出与 CSV 报表格式配置
+type OutputConfig struct {
+	CSVFile             string `yaml:"csv_file"`              // 导出的 CSV 文件路径
+	UTF8BOM             bool   `yaml:"utf8_bom"`              // 写入 UTF-8 BOM 头（确保 Windows Excel 直接双击打开中文及 √/× 不乱码）
+	IncludeTypeColumn   bool   `yaml:"include_type_column"`   // 是否输出“类型”列（如 vless, anytls, hysteria2, ss）
+	IncludeServerColumn bool   `yaml:"include_server_column"` // 是否输出“入口地址”列（server:port）
+	IncludeIPColumn     bool   `yaml:"include_ip_column"`     // 是否输出“落地IP”列
+	IncludeStatusColumn bool   `yaml:"include_status_column"` // 是否在末尾输出“状态/备注”列（便于排查握手/解析错误）
+	UnlockedSymbol      string `yaml:"unlocked_symbol"`       // 解锁成功前缀符号（默认 "√"）
+	LockedSymbol        string `yaml:"locked_symbol"`         // 未解锁/不可用符号（默认 "×"）
+
+	// SplitBySource 每个来源独立导出；旧配置 false 已弃用并会被忽略
+	SplitBySource bool `yaml:"split_by_source"`
+	// SplitSubdir 拆分导出时的子目录名（为空表示与总报表同目录）
+	SplitSubdir string `yaml:"split_subdir"`
+
+	// ── 以下两项已废弃，仅为兼容旧配置文件保留（读取时被忽略，-validate 会给弃用提示）──
+	// PrintTable 旧版「终端汇总简表」开关，功能已移除
+	PrintTable bool `yaml:"print_table"`
+	// SplitWriteMerged 旧版「拆分时额外写合并总报表」开关，功能已移除
+	SplitWriteMerged bool `yaml:"split_write_merged"`
+}
+
+// DefaultConfig 返回默认配置
+func DefaultConfig() *Config {
+	return &Config{
+		Inputs: InputsConfig{
+			Subscriptions:   []string{},
+			LocalFiles:      []string{},
+			ManualNodes:     []string{},
+			SubUserAgent:    "clash.meta/v1.19.34",
+			SubTimeoutSec:   25,
+			SubProxy:        "",
+			ExpandProviders: true,
+			Deduplicate:     false,
+			SourceNames:     map[string]string{},
+		},
+		Network: NetworkConfig{
+			Concurrent:      12,
+			SpeedConcurrent: 4,
+			EnableIPv6:      false,
+			DNSServers: []string{
+				"223.5.5.5",
+				"119.29.29.29",
+				"1.1.1.1",
+				"8.8.8.8",
+			},
+		},
+		Latency: LatencyConfig{
+			Enabled:          true,
+			ProbeURL:         "https://cp.cloudflare.com/generate_204",
+			FallbackProbeURL: "https://www.gstatic.com/generate_204",
+			PingCount:        30,
+			TimeoutMS:        5000,
+		},
+		SpeedTest: SpeedTestConfig{
+			Enabled:     true,
+			DownloadURL: "https://speed.cloudflare.com/__down?bytes=20971520",
+			FallbackURLs: []string{
+				"https://cachefly.cachefly.net/100mb.test",
+				"https://ash-speed.hetzner.com/100MB.bin",
+				"https://proof.ovh.net/files/100Mb.dat",
+			},
+			DownloadMB:          20,
+			TimeoutSec:          10,
+			Streams:             1,
+			TotalSpeedLimitMBps: 0,
+			SkipIfDead:          true,
+		},
+		Unlock: UnlockConfig{
+			Enabled:                     true,
+			EnableAllPlatforms:          false,
+			Concurrent:                  8,
+			TimeoutSec:                  10,
+			Retries:                     2,
+			NetflixDistinguishOriginals: false,
+			Platforms: []string{
+				"ip_native", "ip_usage", "ip_badges",
+				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
+				"gemini", "netflix", "disney",
+			},
+		},
+		Advanced: AdvancedConfig{
+			Retry: RetryConfig{
+				Enabled:        true,
+				RetryDead:      true,
+				RetryZeroSpeed: true,
+				MaxAttempts:    2,
+			},
+			CrashLog: CrashLogConfig{
+				Enabled:          false,
+				Dir:              "crash-logs",
+				CapturePanic:     true,
+				CaptureNodeError: true,
+			},
+			ProgressBar: ProgressBarConfig{
+				Enabled:  true,
+				UseColor: true,
+			},
+			DebugLogMaxPerNode:  200,
+			DebugKeepMihomoLogs: false,
+		},
+		Output: OutputConfig{
+			CSVFile:             "output/result.csv",
+			UTF8BOM:             true,
+			IncludeTypeColumn:   true,
+			IncludeServerColumn: false,
+			IncludeIPColumn:     false,
+			IncludeStatusColumn: true,
+			UnlockedSymbol:      "√",
+			LockedSymbol:        "×",
+			SplitBySource:       true,
+			SplitSubdir:         "",
+		},
+	}
+}
+
+// Load 从 YAML 文件读取配置并合并默认值
+func Load(path string) (*Config, error) {
+	cfg := DefaultConfig()
+	if path == "" {
+		return cfg, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取配置文件 %s 失败: %w", path, err)
+	}
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return nil, fmt.Errorf("解析配置文件 %s 失败: %w", path, err)
+	}
+	cfg.Normalize()
+	return cfg, nil
+}
+
+// Normalize 修正边界值
+func (c *Config) Normalize() {
+	if c.Network.Concurrent <= 0 {
+		c.Network.Concurrent = 12
+	}
+	if c.Network.SpeedConcurrent <= 0 {
+		c.Network.SpeedConcurrent = 4
+	}
+	if c.Inputs.SubTimeoutSec <= 0 {
+		c.Inputs.SubTimeoutSec = 25
+	}
+	if strings.TrimSpace(c.Inputs.SubUserAgent) == "" {
+		c.Inputs.SubUserAgent = "clash.meta/v1.19.34"
+	}
+	if strings.TrimSpace(c.Latency.ProbeURL) == "" {
+		c.Latency.ProbeURL = "https://cp.cloudflare.com/generate_204"
+	}
+	if strings.TrimSpace(c.Latency.FallbackProbeURL) == "" {
+		c.Latency.FallbackProbeURL = "https://www.gstatic.com/generate_204"
+	}
+	if c.Latency.PingCount <= 0 {
+		c.Latency.PingCount = 30
+	}
+	if c.Latency.TimeoutMS <= 0 {
+		c.Latency.TimeoutMS = 5000
+	}
+	if c.SpeedTest.DownloadMB <= 0 {
+		c.SpeedTest.DownloadMB = 20
+	}
+	if c.SpeedTest.TimeoutSec <= 0 {
+		c.SpeedTest.TimeoutSec = 10
+	}
+	if c.SpeedTest.Streams <= 0 {
+		c.SpeedTest.Streams = 1
+	}
+	if c.Unlock.Concurrent <= 0 {
+		c.Unlock.Concurrent = 8
+	}
+	if c.Unlock.TimeoutSec <= 0 {
+		c.Unlock.TimeoutSec = 10
+	}
+	if c.Unlock.Retries < 0 {
+		c.Unlock.Retries = 0
+	}
+	if strings.TrimSpace(c.Output.CSVFile) == "" {
+		c.Output.CSVFile = "output/result.csv"
+	}
+	if c.Inputs.SourceNames == nil {
+		c.Inputs.SourceNames = map[string]string{}
+	}
+	if c.Advanced.Retry.MaxAttempts <= 0 {
+		c.Advanced.Retry.MaxAttempts = 2
+	}
+	if c.Advanced.Retry.MaxAttempts > 3 {
+		c.Advanced.Retry.MaxAttempts = 3
+	}
+	if strings.TrimSpace(c.Advanced.CrashLog.Dir) == "" {
+		c.Advanced.CrashLog.Dir = "crash-logs"
+	}
+	if c.Advanced.DebugLogMaxPerNode <= 0 {
+		c.Advanced.DebugLogMaxPerNode = 200
+	}
+	if c.Output.UnlockedSymbol == "" {
+		c.Output.UnlockedSymbol = "√"
+	}
+	if c.Output.LockedSymbol == "" {
+		c.Output.LockedSymbol = "×"
+	}
+}

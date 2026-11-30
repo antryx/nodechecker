@@ -1,0 +1,111 @@
+package parser
+
+import (
+	"encoding/base64"
+	"testing"
+)
+
+func TestAuditStructuredInvalidSlotsAndMixedArray(t *testing.T) {
+	cases := []struct {
+		name, data string
+		names      []string
+		errors     []bool
+	}{
+		{"singbox", `{"outbounds":[{"type":"shadowsocks","tag":"first","server":"example.com","server_port":443,"method":"aes-128-gcm","password":"a"},{"type":"shadowsocks","tag":"broken","server":"example.com","server_port":0,"method":"aes-128-gcm","password":"a"},{"type":"direct","tag":"direct"},{"type":"shadowsocks","tag":"last","server":"example.com","server_port":443,"method":"aes-128-gcm","password":"a"}]}`, []string{"first", "broken", "last"}, []bool{false, true, false}},
+		{"mixed", `["http://user:pass@example.com:1234#first", {"name":"second","type":"ss","server":"example.com","port":1234,"cipher":"aes-128-gcm","password":"x"}]`, []string{"first", "second"}, []bool{false, false}},
+		{"xray", `{"outbounds":[{"protocol":"freedom"},{"protocol":"vless","tag":"bad","settings":{}},{"protocol":"trojan","tag":"last","settings":{"servers":[{"address":"example.com","port":443,"password":"x"}]}}]}`, []string{"bad", "last"}, []bool{true, false}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entries, err := ParseContentOrderPreserving([]byte(tc.data), "test", false, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != len(tc.names) {
+				t.Fatalf("got %d entries, want %d: %+v", len(entries), len(tc.names), entries)
+			}
+			for i, e := range entries {
+				if e.Name != tc.names[i] || (e.ParseError != "") != tc.errors[i] {
+					t.Fatalf("entry %d: %+v", i, e)
+				}
+			}
+		})
+	}
+}
+
+func TestAuditSIP008InvalidElementAndHostPort(t *testing.T) {
+	cases := []struct {
+		data   string
+		n      int
+		broken int
+	}{
+		{`{"servers":[{"server":"example.com","server_port":443,"method":"aes-128-gcm","password":"a"},null,{"server":"example.org","server_port":443,"method":"aes-128-gcm","password":"a"}]}`, 3, 1},
+		{"http://a.example:80#first\nexample.org:8080\nhttp://b.example:80#last", 3, 1},
+	}
+	for _, c := range cases {
+		entries, err := ParseContentOrderPreserving([]byte(c.data), "test", false, nil)
+		if err != nil || len(entries) != c.n {
+			t.Fatalf("count=%d err=%v", len(entries), err)
+		}
+		if entries[c.broken].ParseError == "" {
+			t.Fatalf("missing parse error: %+v", entries[c.broken])
+		}
+	}
+}
+
+func TestUnknownProtocolAndLegacyLineEndingsPreserveSlots(t *testing.T) {
+	a := "http://example.com:8080#first"
+	b := "unknownproxy://example.net:443#unsupported"
+	c := "http://example.org:8081#last"
+	for _, sep := range []string{"\n", "\r\n", "\r"} {
+		entries, err := ParseContentOrderPreserving([]byte(a+sep+b+sep+c), "test", false, nil)
+		if err != nil || len(entries) != 3 {
+			t.Fatalf("sep=%q got=%d error=%v", sep, len(entries), err)
+		}
+		if entries[0].Name != "first" || entries[1].Name != "unsupported" || entries[2].Name != "last" || entries[1].ParseError == "" {
+			t.Fatalf("sep=%q unexpected entries: %+v", sep, entries)
+		}
+	}
+}
+
+func TestEncodedLegacyCRPreservesSlots(t *testing.T) {
+	raw := "http://example.com:8080#first\rhttp://example.org:8081#last"
+	entries, err := ParseContentOrderPreserving([]byte(base64.RawURLEncoding.EncodeToString([]byte(raw))), "test", false, nil)
+	if err != nil || len(entries) != 2 || entries[0].Name != "first" || entries[1].Name != "last" {
+		t.Fatalf("entries=%+v error=%v", entries, err)
+	}
+}
+
+func TestECHPreservesCaseSensitiveCredentials(t *testing.T) {
+	for _, tc := range []struct{ link, password string }{
+		{"hysteria2://secret@example.com:443?ech=true#node", "secret"},
+		{"hysteria2://AbCd@example.com:443?ech=true#node", "AbCd"},
+		{"hysteria2://abc%40xyz@example.com:443?ech=true#node", "abc@xyz"},
+		{"hysteria2://Ab%40X%3AY@example.com:443?ech=true#node", "Ab@X:Y"},
+	} {
+		t.Run(tc.password, func(t *testing.T) {
+			n := map[string]any{"type": "hysteria2", "server": "example.com", "port": 443, "password": tc.password}
+			patchMihomoNodesFromLinks([]map[string]any{n}, []string{tc.link})
+			if _, ok := n["ech-opts"]; !ok {
+				t.Fatalf("patch missed credential")
+			}
+			if n["password"] != tc.password {
+				t.Fatal("password changed")
+			}
+			e, err := ParseContentOrderPreserving([]byte(tc.link), "test", false, nil)
+			if err != nil || len(e) != 1 || e[0].RawConfig == nil {
+				t.Fatalf("parse failed %v", err)
+			}
+			if _, ok := e[0].RawConfig["ech-opts"]; !ok {
+				t.Fatalf("full parse lost ECH; fake credential stored=%q", e[0].RawConfig["password"])
+			}
+		})
+	}
+	// Same endpoint with credentials differing only by case must never share patches.
+	a := map[string]any{"type": "hysteria2", "server": "example.com", "port": 443, "password": "ABC"}
+	b := map[string]any{"type": "hysteria2", "server": "example.com", "port": 443, "password": "abc"}
+	patchMihomoNodesFromLinks([]map[string]any{a, b}, []string{"hysteria2://ABC@example.com:443?ech=upper", "hysteria2://abc@example.com:443?ech=lower"})
+	if a["ech-opts"].(map[string]any)["config"] != "upper" || b["ech-opts"].(map[string]any)["config"] != "lower" {
+		t.Fatal("case-sensitive credentials confused")
+	}
+}

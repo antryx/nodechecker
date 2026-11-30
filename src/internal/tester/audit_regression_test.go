@@ -1,0 +1,95 @@
+package tester
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/user/node-checker/internal/config"
+	"github.com/user/node-checker/internal/proxyclient"
+)
+
+func TestAuditSpeedRejectHTMLAndFallBack(t *testing.T) {
+	var fallback atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<!DOCTYPE html><html>Access denied", strings.Repeat("x", 70000), "</html>")
+			return
+		}
+		fallback.Add(1)
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprint(w, strings.Repeat("test data", 8000))
+	}))
+	defer srv.Close()
+	cfg := config.DefaultConfig()
+	cfg.SpeedTest.DownloadURL = srv.URL + "/bad"
+	cfg.SpeedTest.FallbackURLs = []string{srv.URL + "/good"}
+	cfg.SpeedTest.Streams = 1
+	cfg.SpeedTest.TimeoutSec = 5
+	pc := &proxyclient.Client{Transport: &http.Transport{}}
+	defer pc.Transport.CloseIdleConnections()
+	got := (&Runner{cfg: cfg}).measureDownloadSpeed(context.Background(), pc)
+	if got <= 0 || fallback.Load() != 1 {
+		t.Fatalf("fallback=%d speed=%.2f", fallback.Load(), got)
+	}
+}
+func TestAuditP95Requires20ActualSamples(t *testing.T) {
+	for _, n := range []int{0, 1, 19, 20, 30} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				k := int(requests.Add(1))
+				if k == 1 || k <= n+1 {
+					w.WriteHeader(http.StatusNoContent)
+				} else {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			defer srv.Close()
+			cfg := config.DefaultConfig()
+			cfg.Latency.ProbeURL = srv.URL
+			cfg.Latency.FallbackProbeURL = srv.URL
+			cfg.Latency.PingCount = 30
+			cfg.Latency.TimeoutMS = 500
+			pc := &proxyclient.Client{Transport: &http.Transport{}}
+			defer pc.Transport.CloseIdleConnections()
+			rep := NodeReport{}
+			(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), pc, &rep)
+			if !rep.Alive || rep.P95Samples != n {
+				t.Fatalf("report %+v", rep)
+			}
+			if n < 20 && rep.P95Ms != 0 {
+				t.Fatalf("insufficient P95 %+v", rep)
+			}
+		})
+	}
+}
+func TestAuditGeoKeepsIPAndCountryTogether(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Host {
+		case "cp.cloudflare.com":
+			fmt.Fprint(w, "ip=203.0.113.1\nloc=XX\n")
+		case "www.cloudflare.com":
+			fmt.Fprint(w, "ip=203.0.113.2\nloc=US\n")
+		default:
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
+	}}
+	defer tr.CloseIdleConnections()
+	ip, country := (&Runner{}).detectLandingGeo(context.Background(), &proxyclient.Client{Transport: tr})
+	if ip != "203.0.113.2" || country != "US" {
+		t.Fatalf("got %s %s", ip, country)
+	}
+}

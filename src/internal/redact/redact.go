@@ -1,0 +1,107 @@
+// Package redact removes common credentials from diagnostic text.
+package redact
+
+import (
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+	"sync/atomic"
+)
+
+var urls = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
+var headerSecrets = regexp.MustCompile(`(?im)\b(authorization|cookie|set-cookie)\s*:\s*[^\r\n]+`)
+var structuredSecrets = regexp.MustCompile(`(?i)(["']?(?:token|access_token|api_key|apikey|secret|password|passwd|authorization|cookie|uuid|private[_-]?key)["']?\s*:\s*["']?)([^\s,}"']+)`)
+var secrets = regexp.MustCompile(`(?i)\b(token|access_token|api_key|apikey|key|secret|password|passwd|auth|authorization|uuid|sign)=([^\s&"']+)`)
+
+// subscriptionMasker is replaced atomically before requests start; it is used
+// only for diagnostics, never to mutate source data or exported node names.
+var subscriptionMasker atomic.Pointer[strings.Replacer]
+
+// SetSubscriptionSecrets adds known query values and long path segments to
+// diagnostic redaction. Short/common fragments are deliberately excluded to
+// limit accidental masking; this is best effort, not a security boundary.
+func SetSubscriptionSecrets(rawURLs []string) {
+	unique := make(map[string]bool)
+	add := func(s string, minLen int) {
+		if len(s) < minLen {
+			return
+		}
+		unique[s] = true
+		unique[url.QueryEscape(s)] = true
+		unique[url.PathEscape(s)] = true
+	}
+	for _, raw := range rawURLs {
+		if !strings.Contains(raw, "://") {
+			raw = "https://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		for _, values := range u.Query() {
+			for _, value := range values {
+				add(value, 8)
+			}
+		}
+		for _, part := range strings.Split(u.Path, "/") {
+			add(part, 16)
+		}
+		if u.User != nil {
+			if p, ok := u.User.Password(); ok {
+				add(p, 8)
+			}
+		}
+	}
+	keys := make([]string, 0, len(unique))
+	for key := range unique {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	pairs := make([]string, 0, 2*len(keys))
+	for _, key := range keys {
+		pairs = append(pairs, key, "[已隐藏]")
+	}
+	subscriptionMasker.Store(strings.NewReplacer(pairs...))
+}
+
+// URL retains only scheme and host; paths, userinfo, query and fragment are secret.
+func URL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "[链接已隐藏]"
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return scheme + "://[链接已隐藏]"
+	}
+	return scheme + "://" + u.Host + "/[已隐藏]"
+}
+
+func Text(s string) string {
+	s = urls.ReplaceAllStringFunc(s, URL)
+	s = headerSecrets.ReplaceAllString(s, "$1: [已隐藏]")
+	s = secrets.ReplaceAllString(s, "$1=[已隐藏]")
+	s = structuredSecrets.ReplaceAllString(s, "$1[已隐藏]")
+	if masker := subscriptionMasker.Load(); masker != nil {
+		s = masker.Replace(s)
+	}
+	return s
+}
+
+// Source hides local directory components as well as remote credentials.
+func Source(s string) string {
+	if strings.Contains(s, "://") {
+		return Text(s)
+	}
+	p := strings.ReplaceAll(s, `\`, "/")
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		p = p[i+1:]
+	}
+	return Text(p)
+}

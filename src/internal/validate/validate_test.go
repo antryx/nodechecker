@@ -1,0 +1,387 @@
+package validate
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/user/node-checker/internal/config"
+)
+
+func writeTemp(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatalf("write temp config: %v", err)
+	}
+	return p
+}
+
+func findIssue(issues []Issue, field string) *Issue {
+	for i := range issues {
+		if strings.Contains(issues[i].Field, field) {
+			return &issues[i]
+		}
+	}
+	return nil
+}
+
+func TestValidateGoodConfig(t *testing.T) {
+	path := writeTemp(t, `
+inputs:
+  manual_nodes:
+    - "vless://uuid@example.com:443?security=tls&sni=example.com#US美国01"
+network:
+  concurrent: 12
+  speed_concurrent: 4
+  dns_servers: ["223.5.5.5", "8.8.8.8"]
+latency:
+  enabled: true
+  probe_url: "https://cp.cloudflare.com/generate_204"
+  fallback_probe_url: "https://www.gstatic.com/generate_204"
+  ping_count: 30
+  timeout_ms: 5000
+speedtest:
+  enabled: true
+  download_url: "https://speed.cloudflare.com/__down?bytes=20971520"
+  fallback_urls: ["https://cachefly.cachefly.net/100mb.test"]
+  download_mb: 20
+  timeout_sec: 10
+  streams: 1
+unlock:
+  enabled: true
+  platforms: ["ip_usage", "chatgpt_web", "netflix"]
+output:
+  csv_file: "result.csv"
+  utf8_bom: true
+  unlocked_symbol: "√"
+  locked_symbol: "×"
+advanced:
+  retry:
+    enabled: true
+    retry_dead: true
+    retry_zero_speed: true
+    max_attempts: 2
+  crash_log:
+    enabled: false
+`)
+	res := Config(path)
+	if !res.OK() {
+		t.Fatalf("expected healthy config, got errors: %+v", res.Issues)
+	}
+	for _, is := range res.Issues {
+		if is.Level == LevelError || is.Level == LevelWarn {
+			t.Errorf("不应对健康配置报出 %s: %s - %s", is.Level, is.Field, is.Problem)
+		}
+	}
+	if len(res.Summary) == 0 {
+		t.Fatal("expected summary lines")
+	}
+}
+
+func TestValidateCatchesProblems(t *testing.T) {
+	path := writeTemp(t, `
+inputs:
+  subscriptions:
+    - "ftp://example.com/sub"
+    - "not a url with space"
+  local_files:
+    - "definitely-missing-nodes.txt"
+  deduplicate: true
+network:
+  concurrent: 80
+  speed_concurrent: 12
+  dns_servers: ["999.1.1.1"]
+latency:
+  enabled: false
+  probe_url: "cp.cloudflare.com/generate_204"
+  fallback_probe_url: "https://www.gstatic.com/generate_204"
+  ping_count: 2
+  timeout_ms: 200
+speedtest:
+  enabled: true
+  download_url: "speed.cloudflare.com/down"
+  download_mb: 500
+  timeout_sec: 120
+  streams: 8
+unlock:
+  enabled: true
+  platforms: ["chatgpt", "netflx", "netflix", "netflix", ""]
+  concurrent: 32
+output:
+  csv_file: "res:ult*.csv"
+  utf8_bom: false
+  unlocked_symbol: "√"
+  locked_symbol: "√"
+advanced:
+  retry:
+    enabled: true
+    retry_dead: false
+    retry_zero_speed: false
+  crash_log:
+    enabled: true
+    dir: "bad*dir"
+  debug_log_max_per_node: 5000
+`)
+	res := Config(path)
+	if res.OK() {
+		t.Fatalf("expected errors, got none: %+v", res.Issues)
+	}
+
+	checks := []struct {
+		field string
+		level Level
+	}{
+		{"inputs.subscriptions[0]", LevelWarn},  // ftp 协议
+		{"inputs.subscriptions[1]", LevelError}, // 含空格
+		{"inputs.local_files[0]", LevelWarn},    // 文件不存在
+		{"inputs.deduplicate", LevelWarn},       // 已弃用 → 警告
+		{"network.concurrent", LevelWarn},
+		{"network.speed_concurrent", LevelWarn},
+		{"network.dns_servers[0]", LevelWarn},
+		{"latency.enabled", LevelInfo},
+		{"latency.probe_url", LevelError}, // 缺协议头
+		{"speedtest.download_url", LevelError},
+		{"speedtest.download_mb", LevelWarn},
+		{`unlock.platforms["1"]`, LevelError}, // netflx 拼错 → 给出建议
+		{`unlock.platforms["3"]`, LevelWarn},  // netflix 重复
+		{"output.csv_file", LevelError},       // 非法字符
+		{"output.utf8_bom", LevelWarn},
+		{"output.unlocked_symbol", LevelError}, // 两符号相同
+		{"advanced.retry.enabled", LevelWarn},
+		{"advanced.crash_log.dir", LevelError}, // Windows 非法字符
+		{"advanced.debug_log_max_per_node", LevelWarn},
+	}
+	for _, c := range checks {
+		is := findIssue(res.Issues, c.field)
+		if is == nil {
+			t.Errorf("缺少针对 %s 的校验项", c.field)
+			continue
+		}
+		if is.Level != c.level {
+			t.Errorf("%s 级别 = %s, want %s（%s）", c.field, is.Level, c.level, is.Problem)
+		}
+	}
+
+	// chatgpt 属于内置别名，应被自动纠正为 chatgpt_web，不应报错
+	if is := findIssue(res.Issues, `unlock.platforms["0"]`); is != nil {
+		t.Errorf("平台别名 chatgpt 应被识别，却报了 %s: %s", is.Level, is.Problem)
+	}
+
+	// 拼写错误应给出修正建议
+	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is != nil && !strings.Contains(is.Suggestion, "chatgpt_web") && !strings.Contains(is.Suggestion, "netflix") {
+		t.Errorf("建议中应包含最接近的正确 ID, got %q", is.Suggestion)
+	}
+	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is != nil && !strings.Contains(is.Suggestion, "netflix") {
+		t.Errorf("建议中应包含 netflix, got %q", is.Suggestion)
+	}
+}
+
+func TestValidateUnknownField(t *testing.T) {
+	path := writeTemp(t, `
+inputs:
+  subscription: ["https://example.com/sub"]
+`)
+	res := Config(path)
+	if res.OK() {
+		t.Fatalf("拼写错误的字段应报错, got %+v", res.Issues)
+	}
+	if is := findIssue(res.Issues, "config"); is == nil || is.Level != LevelError {
+		t.Fatalf("expected config-level error, got %+v", res.Issues)
+	}
+}
+
+func TestValidateMissingFile(t *testing.T) {
+	res := Config(filepath.Join(t.TempDir(), "nope.yaml"))
+	if res.OK() {
+		t.Fatal("missing config file should be an error")
+	}
+}
+
+// TestDeprecatedSpeedRetryDelta 回归测试：
+// speed_retry_delta 已弃用（该功能从未实现），但必须保留字段以兼容旧配置——
+// 否则 -validate 会因 KnownFields(true) 报「未知配置项」阻断用户运行。
+// 正确行为：不报错，只给一条明确的弃用警告。
+func TestDeprecatedSpeedRetryDelta(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	content := `
+inputs:
+  subscriptions: []
+advanced:
+  retry:
+    enabled: true
+    max_attempts: 2
+    speed_retry_delta: 2.0
+`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res := Config(path)
+
+	// 不允许出现阻断性错误（兼容旧配置的关键）
+	if errs, _, _ := res.Counts(); errs > 0 {
+		for _, is := range res.Issues {
+			if is.Level == LevelError {
+				t.Errorf("弃用字段不应产生错误，实际: %s — %s", is.Field, is.Problem)
+			}
+		}
+	}
+
+	// 必须给出弃用警告，避免用户误以为配置生效
+	found := false
+	for _, is := range res.Issues {
+		if strings.Contains(is.Field, "speed_retry_delta") {
+			found = true
+			if is.Level != LevelWarn {
+				t.Errorf("期望 LevelWarn，实际 %v", is.Level)
+			}
+			if !strings.Contains(is.Problem, "已弃用") {
+				t.Errorf("警告文案应说明已弃用，实际: %s", is.Problem)
+			}
+		}
+	}
+	if !found {
+		t.Error("应输出 speed_retry_delta 的弃用警告")
+	}
+}
+
+// P95 需要足够样本量：ping_count < 20 时必须给出警告（否则该列每次运行都会大幅跳动）
+func TestValidatePingCountTooLowForP95(t *testing.T) {
+	body := func(pingCount int) string {
+		return `
+inputs:
+  manual_nodes:
+    - "vless://uuid@example.com:443?security=tls&sni=example.com#N1"
+latency:
+  enabled: true
+  probe_url: "https://cp.cloudflare.com/generate_204"
+  ping_count: ` + strconv.Itoa(pingCount) + `
+  timeout_ms: 5000
+output:
+  csv_file: "result.csv"
+`
+	}
+
+	// ping_count=10 → 必须报「采样次数偏少」
+	res := Config(writeTemp(t, body(10)))
+	is := findIssue(res.Issues, "latency.ping_count")
+	if is == nil {
+		t.Fatalf("ping_count=10 应报 P95 样本不足，实际无相关 issue：%+v", res.Issues)
+	}
+	if is.Level != LevelWarn {
+		t.Errorf("应为 LevelWarn，got %s", is.Level)
+	}
+	if !strings.Contains(is.Suggestion, "P95") {
+		t.Errorf("建议里应说明 P95 的样本量要求，got %q", is.Suggestion)
+	}
+
+	// ping_count=30 → 不应再报任何 ping_count 问题
+	res = Config(writeTemp(t, body(30)))
+	if is := findIssue(res.Issues, "latency.ping_count"); is != nil {
+		t.Errorf("ping_count=30 不应报问题，got %s: %s", is.Level, is.Problem)
+	}
+}
+func TestEmptyYAMLNotSyntaxErrorAndNoValidationDirectoryCreation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "empty.yaml")
+	if e := os.WriteFile(p, []byte("# empty\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	for _, issue := range Config(p).Issues {
+		if issue.Field == "config" && strings.Contains(issue.Problem, "YAML 语法") {
+			t.Fatalf("empty YAML marked syntax error: %+v", issue)
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "no-create")
+	cfg := config.DefaultConfig()
+	cfg.Advanced.CrashLog.Enabled = true
+	cfg.Advanced.CrashLog.Dir = dir
+	res := &Result{}
+	checkAdvanced(res, cfg)
+	if _, e := os.Stat(dir); !os.IsNotExist(e) {
+		t.Fatalf("validation created directory: %v", e)
+	}
+}
+func TestSuggestAliasBeforeFuzzy(t *testing.T) {
+	if got := suggestPlatform("gpt"); !strings.Contains(got, "chatgpt_web") {
+		t.Fatal(got)
+	}
+	if got := suggestPlatform("ip"); !strings.Contains(got, "ip_usage") {
+		t.Fatal(got)
+	}
+}
+
+func TestAuditValidHTTPURL(t *testing.T) {
+	for _, v := range []string{"http-invalid", "http://", "https://:443/a", "https://example.com:bad/", "ftp://example.com", "https://u:p@example.com"} {
+		if validHTTPURL(v) {
+			t.Errorf("accepted %q", v)
+		}
+	}
+	for _, v := range []string{"https://example.com/path", "http://127.0.0.1:8080"} {
+		if !validHTTPURL(v) {
+			t.Errorf("rejected %q", v)
+		}
+	}
+}
+
+func TestReviewWarningsUseOriginalConfig(t *testing.T) {
+	p := writeTemp(t, `inputs:
+  subscriptions: ["https://example.com/a b"]
+latency:
+  ping_count: 2
+advanced:
+  retry:
+    enabled: true
+    max_attempts: 5
+output:
+  unlocked_symbol: "yes"
+  locked_symbol: "×"
+`)
+	r := Config(p)
+	space, ping, retry, symbol := 0, 0, 0, 0
+	for _, i := range r.Issues {
+		if strings.Contains(i.Problem, "订阅链接包含空格") {
+			space++
+		}
+		if i.Field == "latency.ping_count" {
+			ping++
+			if !strings.Contains(i.Suggestion, "20") {
+				t.Fatal("P95 lower bound omitted")
+			}
+		}
+		if i.Field == "advanced.retry.max_attempts" {
+			retry++
+			if i.Level != LevelWarn || !strings.Contains(i.Suggestion, "3") {
+				t.Fatal("incorrect clamp warning")
+			}
+		}
+		if strings.Contains(i.Problem, "自定义解锁符号") {
+			symbol++
+		}
+	}
+	if space != 1 || ping != 1 || retry != 1 || symbol != 1 {
+		t.Fatalf("space=%d ping=%d retry=%d symbol=%d", space, ping, retry, symbol)
+	}
+}
+
+func TestNetflixOriginalsDeprecatedWarnOnly(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Unlock.NetflixDistinguishOriginals = true
+	result := &Result{}
+	checkUnlock(result, cfg)
+	found := false
+	for _, issue := range result.Issues {
+		if issue.Field == "unlock.netflix_distinguish_originals" {
+			found = true
+			if issue.Level != LevelWarn {
+				t.Fatalf("弃用配置应只警告: %+v", issue)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("缺少 Netflix 旧配置弃用警告")
+	}
+}

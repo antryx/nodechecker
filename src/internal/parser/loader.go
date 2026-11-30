@@ -1,0 +1,1027 @@
+package parser
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/goccy/go-json"
+	"github.com/goccy/go-yaml"
+	"github.com/metacubex/mihomo/common/convert"
+	"github.com/user/node-checker/internal/config"
+	"github.com/user/node-checker/internal/redact"
+)
+
+// NodeEntry 表示解析后的单条节点记录（严格保留原始顺序与数量）
+type NodeEntry struct {
+	Index      int            // 原始序号（从 1 开始）
+	Source     string         // 节点来源（订阅URL / 文件路径 / manual）
+	Name       string         // 节点原始名称
+	Type       string         // 节点协议类型（如 vless, anytls, hysteria2, vmess, ss 等）
+	Server     string         // 入口地址 host:port
+	RawConfig  map[string]any // 供 Mihomo adapter.ParseProxy 使用的标准化配置
+	ParseError string         // 若节点格式损坏无法构建配置，记录原因并保留该行输出
+}
+
+// SourceGroup 单个输入来源（一个订阅链接 / 一个本地文件 / 手动粘贴）解析出的节点集合。
+// 组与组之间的顺序、组内节点的顺序都严格保持与配置中书写顺序一致。
+type SourceGroup struct {
+	Kind    string      // subscription / file / manual
+	Source  string      // 订阅 URL、本地文件路径，或 "manual_nodes"
+	Alias   string      // 输出文件名中使用的别名（为空则由 Source 推导）
+	Entries []NodeEntry // 该来源解析出的节点（顺序原样保留，绝不去重/过滤）
+	Err     string      // 该来源整体解析失败时的原因（此时 Entries 为空）
+}
+
+// Label 返回该来源的展示名
+func (g SourceGroup) Label() string {
+	if strings.TrimSpace(g.Alias) != "" {
+		return strings.TrimSpace(g.Alias)
+	}
+	switch g.Kind {
+	case "manual":
+		return "手动节点"
+	case "file":
+		return filepath.Base(g.Source)
+	default:
+		return g.Source
+	}
+}
+
+// ParseSources 按「每个订阅链接 / 每个本地文件 / 手动节点」分别解析，保留分组信息，
+// 便于把每个来源单独导出为一份 CSV。返回的分组顺序与配置书写顺序一致。
+func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
+	var groups []SourceGroup
+	var warnings []string
+
+	fetcher := func(subURL string) ([]byte, error) {
+		return fetchProvider(subURL, cfg)
+	}
+
+	// 1. 远程订阅链接（每条链接一个分组）
+	for _, rawURL := range cfg.Subscriptions {
+		u := CleanURL(rawURL)
+		if u == "" {
+			continue
+		}
+		u = EnsureScheme(u)
+		g := SourceGroup{Kind: "subscription", Source: u}
+		if alias, ok := cfg.SourceNames[u]; ok {
+			g.Alias = alias
+		} else if alias, ok := cfg.SourceNames[rawURL]; ok {
+			g.Alias = alias
+		}
+		entries, err := loadFromRemoteURL(u, cfg, fetcher)
+		if err != nil {
+			g.Err = err.Error()
+			warnings = append(warnings, fmt.Sprintf("订阅 [%s] 拉取/解析异常: %v", u, err))
+			groups = append(groups, g)
+			continue
+		}
+		g.Entries = entries
+		groups = append(groups, g)
+	}
+
+	// 2. 本地节点文件（每个文件一个分组）
+	for _, path := range cfg.LocalFiles {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		g := SourceGroup{Kind: "file", Source: path}
+		if alias, ok := cfg.SourceNames[path]; ok {
+			g.Alias = alias
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			g.Err = err.Error()
+			warnings = append(warnings, fmt.Sprintf("读取本地文件 [%s] 失败: %v", path, err))
+			groups = append(groups, g)
+			continue
+		}
+		entries, err := ParseContentOrderPreserving(data, path, cfg.ExpandProviders, fetcher)
+		if err != nil {
+			g.Err = err.Error()
+			warnings = append(warnings, fmt.Sprintf("解析本地文件 [%s] 异常: %v", path, err))
+			groups = append(groups, g)
+			continue
+		}
+		g.Entries = entries
+		groups = append(groups, g)
+	}
+
+	// 3. 配置文件中手动填写的单行节点（合并为一个分组）
+	if len(cfg.ManualNodes) > 0 {
+		joined := strings.Join(cfg.ManualNodes, "\n")
+		g := SourceGroup{Kind: "manual", Source: "manual_nodes", Alias: cfg.SourceNames["manual_nodes"]}
+		entries, err := ParseContentOrderPreserving([]byte(joined), "manual_nodes", cfg.ExpandProviders, fetcher)
+		if err != nil {
+			g.Err = err.Error()
+			warnings = append(warnings, fmt.Sprintf("解析 manual_nodes 异常: %v", err))
+		} else {
+			g.Entries = entries
+		}
+		groups = append(groups, g)
+	}
+
+	// 统一编排 1..N 序号
+	seq := 0
+	for gi := range groups {
+		for i := range groups[gi].Entries {
+			seq++
+			groups[gi].Entries[i].Index = seq
+		}
+	}
+	return groups, warnings
+}
+
+func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
+	uaCandidates := []string{
+		cfg.SubUserAgent,
+		"clash.meta/v1.19.34",
+		"v2rayN/7.16.2",
+		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+	}
+
+	seenUA := make(map[string]bool)
+	var lastErr error
+
+	for _, ua := range uaCandidates {
+		ua = strings.TrimSpace(ua)
+		if ua == "" || seenUA[ua] {
+			continue
+		}
+		seenUA[ua] = true
+
+		data, err := fetchWithUA(subURL, ua, cfg.SubTimeoutSec, cfg.SubProxy)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
+		if parseErr == nil && len(entries) > 0 {
+			return entries, nil
+		}
+		if parseErr != nil {
+			lastErr = parseErr
+		}
+	}
+
+	// 若原始 URL 未带 flag=meta 且未解析出节点，尝试追加 flag=meta（兼容部分机场面板）
+	if !strings.Contains(subURL, "flag=") {
+		sep := "?"
+		if strings.Contains(subURL, "?") {
+			sep = "&"
+		}
+		metaURL := subURL + sep + "flag=meta"
+		if data, err := fetchWithUA(metaURL, "clash.meta/v1.19.34", cfg.SubTimeoutSec, cfg.SubProxy); err == nil {
+			if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
+				return entries, nil
+			}
+		}
+	}
+
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, fmt.Errorf("未从订阅中解析到任何节点")
+}
+
+func fetchProvider(subURL string, cfg config.InputsConfig) ([]byte, error) {
+	if strings.TrimSpace(cfg.SubProxy) != "" {
+		return nil, fmt.Errorf("自动展开 provider 不支持前置代理：无法验证最终拨号地址")
+	}
+	return fetchWithPolicy(subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, "", true)
+}
+
+func fetchWithUA(subURL, ua string, timeoutSec int, proxyStr string) ([]byte, error) {
+	return fetchWithPolicy(subURL, ua, timeoutSec, proxyStr, false)
+}
+
+func fetchWithPolicy(subURL, ua string, timeoutSec int, proxyStr string, provider bool) ([]byte, error) {
+	if err := validateFetchURL(subURL); err != nil {
+		return nil, err
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = 25
+	}
+	transport := &http.Transport{Proxy: nil}
+	if provider {
+		transport.DialContext = dialPublicProvider
+	}
+	if strings.TrimSpace(proxyStr) != "" {
+		pURL, err := url.Parse(strings.TrimSpace(proxyStr))
+		if err != nil {
+			return nil, fmt.Errorf("sub_proxy 地址不合法: %w", err)
+		}
+		transport.Proxy = http.ProxyURL(pURL)
+	}
+
+	client := &http.Client{
+		Timeout:   time.Duration(timeoutSec) * time.Second,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("订阅重定向次数过多")
+			}
+			return validateFetchURL(req.URL.String())
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Accept", "*/*")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP 状态码 %d", resp.StatusCode)
+	}
+
+	// 限制最大 64MB 防止异常响应耗尽内存
+	const maxSubscriptionBytes = 64 * 1024 * 1024
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSubscriptionBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSubscriptionBytes {
+		return nil, fmt.Errorf("订阅内容超过 64 MiB 上限")
+	}
+	return data, nil
+}
+
+func validateFetchURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("仅支持 HTTP(S) 订阅地址")
+	}
+	return nil
+}
+
+func isPublicProviderIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsMulticast() && !ip.IsUnspecified() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && !netip.MustParsePrefix("198.18.0.0/15").Contains(ip)
+}
+func dialPublicProvider(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("provider 地址无可用 IP")
+	}
+	for _, ip := range ips {
+		if !isPublicProviderIP(ip) {
+			return nil, fmt.Errorf("provider 地址含非公网 IP，已拒绝")
+		}
+	}
+	var dialer net.Dialer
+	var last error
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		last = err
+	}
+	return nil, last
+}
+
+// ParseContentOrderPreserving 解析任意格式的订阅或本地文件内容，严格保持节点顺序与原始数量（绝不静默去重）
+func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
+	// 剥离 Windows 记事本常见的 UTF-8 BOM 头
+	data := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	data = normalizeLineEndings(data)
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return nil, nil
+	}
+
+	// 0. 检查整段 ssd:// (ShadowsocksD) 订阅格式
+	if bytes.HasPrefix(bytes.ToLower(data), []byte("ssd://")) && !bytes.Contains(data, []byte("\n")) {
+		if ssdNodes := parseSSDURI(string(data), source); len(ssdNodes) > 0 {
+			return ssdNodes, nil
+		}
+	}
+
+	// 1. 自动剥离最多 3 层整体 Base64 编码
+	data = normalizeLineEndings(unwrapBase64Layers(data, 3))
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	data = bytes.TrimSpace(data)
+
+	if bytes.HasPrefix(bytes.ToLower(data), []byte("ssd://")) && !bytes.Contains(data, []byte("\n")) {
+		if ssdNodes := parseSSDURI(string(data), source); len(ssdNodes) > 0 {
+			return ssdNodes, nil
+		}
+	}
+
+	// 2. 尝试带注释的 Sing-Box / Xray JSON 配置
+	if sbNodes := ParseSingBoxWithMetadata(data); len(sbNodes) > 0 {
+		return mapsToEntries(sbNodes, source), nil
+	}
+
+	// 3. 尝试结构化 YAML / JSON（Clash YAML、Sing-Box JSON、Xray JSON、SIP008 JSON 等）
+	var generic any
+	if looksStructured(data) && yaml.Unmarshal(data, &generic) == nil {
+		switch val := generic.(type) {
+		case map[string]any:
+			var entries []NodeEntry
+
+			// 3a. Clash / Mihomo / Stash 格式: proxies: [...]
+			if proxies, ok := val["proxies"].([]any); ok {
+				entries = append(entries, parseClashProxySliceOrderPreserving(proxies, source)...)
+			}
+
+			// 3b. Clash proxy-providers 自动展开
+			if expandProviders && fetcher != nil {
+				for _, provURL := range ExtractClashProviderURLs(val) {
+					provData, err := fetcher(provURL)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "[警告] provider %s 拉取失败: %s\n", redact.URL(provURL), redact.Text(err.Error()))
+						continue
+					}
+					subEntries, err := ParseContentOrderPreserving(provData, provURL, false, nil)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "[警告] provider %s 解析失败: %s\n", redact.URL(provURL), redact.Text(err.Error()))
+						continue
+					}
+					entries = append(entries, subEntries...)
+				}
+			}
+			if len(entries) > 0 {
+				return entries, nil
+			}
+
+			// 3c. SIP008 Shadowsocks 标准 JSON 格式: {"servers": [...]}
+			if servers, ok := val["servers"].([]any); ok {
+				if sipEntries := parseSIP008Servers(servers, source); len(sipEntries) > 0 {
+					return sipEntries, nil
+				}
+			}
+
+			// 3d. Sing-Box / Xray outbounds & endpoints
+			var sbNodes []map[string]any
+			if outbounds, ok := val["outbounds"].([]any); ok {
+				if isXrayOutbounds(outbounds) {
+					return mapsToEntries(ConvertXrayOutbounds(outbounds), source), nil
+				}
+				sbNodes = ConvertSingBoxOutbounds(outbounds)
+			}
+			if endpoints, ok := val["endpoints"].([]any); ok {
+				sbNodes = append(sbNodes, ConvertSingBoxOutbounds(endpoints)...)
+			}
+			if len(sbNodes) > 0 {
+				return mapsToEntries(sbNodes, source), nil
+			}
+
+			// 3e. 单条 Xray Outbound JSON 对象
+			if _, hasProto := val["protocol"]; hasProto {
+				if node := convertXrayOutbound(val); node != nil {
+					return mapsToEntries([]map[string]any{node}, source), nil
+				}
+			}
+
+			// 3f. 单条 Clash 节点 YAML/JSON 对象（含 type 与 server）
+			if _, hasType := val["type"]; hasType {
+				if _, hasSrv := val["server"]; hasSrv {
+					return parseClashProxySliceOrderPreserving([]any{val}, source), nil
+				}
+			}
+
+			// 3g. 非标准协议字典 {"vless": [...], "hysteria2": [...]}
+			if protoNodes := ConvertProtocolMap(val); len(protoNodes) > 0 {
+				return mapsToEntries(protoNodes, source), nil
+			}
+
+		case []any:
+			if len(val) == 0 {
+				return nil, nil
+			}
+			var entries []NodeEntry
+			for i, item := range val {
+				switch v := item.(type) {
+				case string:
+					parsed, _ := parseLinesOrderPreserving([]byte(v), source)
+					if len(parsed) == 0 {
+						parsed = []NodeEntry{{Source: source, Name: fmt.Sprintf("未命名节点-%d", i+1), Type: "unknown", ParseError: "节点配置格式不合法"}}
+					}
+					entries = append(entries, parsed...)
+				case map[string]any:
+					if _, ok := v["type"]; ok {
+						entries = append(entries, parseClashProxySliceOrderPreserving([]any{v}, source)...)
+						continue
+					}
+					if _, ok := v["protocol"]; ok {
+						entries = append(entries, mapsToEntries(ConvertXrayOutbounds([]any{v}), source)...)
+						continue
+					}
+					if nodes := ConvertGeneralJSONArray([]any{v}); len(nodes) > 0 {
+						entries = append(entries, mapsToEntries(nodes, source)...)
+						continue
+					}
+					entries = append(entries, NodeEntry{Source: source, Name: fmt.Sprintf("未命名节点-%d", i+1), Type: "unknown", ParseError: "节点配置格式不合法"})
+				default:
+					entries = append(entries, NodeEntry{Source: source, Name: fmt.Sprintf("未命名节点-%d", i+1), Type: "unknown", ParseError: "节点配置格式不合法"})
+				}
+			}
+			return entries, nil
+		}
+	}
+
+	// 4. 处理局部带缩进的 Clash proxies: 块（例如含损坏片段的多段 YAML）
+	if bytes.Contains(data, []byte("proxies:")) {
+		if multi := ExtractAndParseProxies(data); len(multi) > 0 {
+			return mapsToEntries(multi, source), nil
+		}
+	}
+
+	// 5. 行级混合解析（严格逐行保序，兼容：V2Ray/AnyTLS/Hy2/SS/SSR/WG/SSD 分享链接、Surfboard/Surge/Loon [Proxy]、QuanX [server_local]、单行 YAML Flow、单行 Xray JSON、内联 Base64 块）
+	entries, err := parseLinesOrderPreserving(data, source)
+	if err == nil && len(entries) > 0 {
+		return entries, nil
+	}
+
+	// 6. 最终兜底：从 HTML / Markdown 富文本中正则提取代理链接
+	if fb := FallbackExtractV2Ray(data, source); len(fb) > 0 {
+		return mapsToEntries(fb, source), nil
+	}
+
+	return nil, fmt.Errorf("未能识别订阅内容格式")
+}
+
+// parseClashProxySliceOrderPreserving 逐项转换 Clash proxies 列表，保留重复 IP 节点及格式错误节点的行位
+func parseClashProxySliceOrderPreserving(proxies []any, source string) []NodeEntry {
+	out := make([]NodeEntry, 0, len(proxies))
+	for idx, item := range proxies {
+		m, ok := item.(map[string]any)
+		if !ok || m == nil {
+			out = append(out, NodeEntry{Source: source, Name: fmt.Sprintf("未命名节点-%d", idx+1), Type: "unknown", ParseError: "节点配置格式不合法"})
+			continue
+		}
+		cloned := maps.Clone(m)
+		origName := strings.TrimSpace(toString(cloned["name"]))
+		origType := strings.ToLower(strings.TrimSpace(toString(cloned["type"])))
+
+		// 跳过策略组或路由动作（select/url-test/direct/reject 等）
+		if _, isPolicy := nonProxyTypes[origType]; isPolicy {
+			continue
+		}
+
+		if NormalizeNode(cloned) {
+			out = append(out, mapToEntry(cloned, origName, source))
+		} else {
+			if origName == "" {
+				origName = fmt.Sprintf("未命名节点-%d", idx+1)
+			}
+			if origType == "" {
+				origType = "unknown"
+			}
+			srv := formatHostPort(toString(m["server"]), toString(m["port"]))
+			out = append(out, NodeEntry{
+				Source:     source,
+				Name:       origName,
+				Type:       origType,
+				Server:     srv,
+				ParseError: "节点配置字段缺失或不合法",
+			})
+		}
+	}
+	return out
+}
+
+// parseLinesOrderPreserving 逐行保序解析所有行级订阅格式（绝不去重）
+func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) {
+	var entries []NodeEntry
+	currentSection := ""
+
+	var processLine func(rawLine []byte, depth int)
+	processLine = func(rawLine []byte, depth int) {
+		lineBytes := bytes.TrimSpace(rawLine)
+		if len(lineBytes) == 0 {
+			return
+		}
+		// 跳过注释行
+		if lineBytes[0] == '#' || lineBytes[0] == ';' ||
+			(len(lineBytes) >= 2 && lineBytes[0] == '/' && lineBytes[1] == '/') {
+			return
+		}
+
+		// INI Section 跟踪（如 Surfboard/Surge 的 [General], [Proxy], [Proxy Group], [Rule], QuanX 的 [server_local]）
+		if lineBytes[0] == '[' && lineBytes[len(lineBytes)-1] == ']' {
+			currentSection = strings.ToLower(strings.TrimSpace(string(lineBytes[1 : len(lineBytes)-1])))
+			return
+		}
+
+		// 若处于 Surfboard/Surge/QuanX 的非代理段（如 [Rule]、[Proxy Group]、[General]、[Host]），直接跳过
+		if currentSection != "" && !isBracketProxySection(currentSection) {
+			return
+		}
+
+		// 剥离 YAML 列表前缀 "- "
+		trimmed := lineBytes
+		if bytes.HasPrefix(trimmed, []byte("- ")) {
+			trimmed = bytes.TrimSpace(trimmed[2:])
+			if len(trimmed) == 0 {
+				return
+			}
+		}
+
+		// A. 内联 Base64 块递归展开（最多 2 层）
+		if depth < 2 && len(trimmed) >= 16 && !bytes.Contains(trimmed, []byte("://")) &&
+			bytes.IndexByte(trimmed, ':') < 0 &&
+			trimmed[0] != '{' && looksLikeBase64(trimmed) {
+			if dec, err := decodeBase64Bytes(trimmed); err == nil && isPrintableText(dec) &&
+				(bytes.Contains(dec, []byte("://")) || bytes.Contains(dec, []byte("="))) {
+				forEachLine(dec, func(dl []byte) bool {
+					processLine(dl, depth+1)
+					return true
+				})
+				return
+			}
+		}
+
+		lineStr := string(trimmed)
+
+		// B. ssd:// 单行链接
+		if strings.HasPrefix(strings.ToLower(lineStr), "ssd://") {
+			if ssdEntries := parseSSDURI(lineStr, source); len(ssdEntries) > 0 {
+				entries = append(entries, ssdEntries...)
+				return
+			}
+		}
+
+		// C. 标准或扩展代理 URI（vless://, anytls://, vmess://, ss://, ssr://, hy2://, hysteria2://, trojan://, tuic://, wg://, mieru://, snell://, socks5://, http:// 等）
+		if schemeIdx := strings.Index(lineStr, "://"); schemeIdx > 0 && isValidSchemePrefix(lineStr[:schemeIdx]) {
+			scheme := strings.ToLower(lineStr[:schemeIdx])
+			if _, known := protocolSchemes[scheme]; known || scheme == "mierus" {
+				entries = append(entries, parseSingleURIOrderPreserving(lineStr, scheme, source)...)
+				return
+			}
+			// 这是类似节点链接但未知的协议，保留原槽位，不猜测连接方式。
+			entries = append(entries, brokenURIEntry(lineStr, extractURIFragmentName(lineStr), scheme, source, "不支持的代理协议"))
+			return
+		}
+
+		// 无协议的 host:port 无法确定代理类型，保留为错误行而非猜测。
+		if host, port, err := net.SplitHostPort(lineStr); err == nil && host != "" && ToIntPort(port) > 0 {
+			entries = append(entries, NodeEntry{Source: source, Name: lineStr, Type: "unknown", Server: lineStr, ParseError: "缺少代理协议"})
+			return
+		}
+
+		// D. 单行 JSON / YAML Flow 对象（如 `{name: ..., type: vless, ...}` 或 Xray 单行 outbound JSON）
+		if trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+			var obj map[string]any
+			if yaml.Unmarshal(trimmed, &obj) == nil && len(obj) > 0 {
+				if _, hasProto := obj["protocol"]; hasProto {
+					if node := convertXrayOutbound(obj); node != nil {
+						entries = append(entries, mapToEntry(node, "", source))
+						return
+					}
+				}
+				if _, hasType := obj["type"]; hasType {
+					entries = append(entries, parseClashProxySliceOrderPreserving([]any{obj}, source)...)
+					return
+				}
+			}
+		}
+
+		// E. Surfboard / Surge / Loon / Shadowrocket / Quantumult X 键值配置行
+		if strings.Contains(lineStr, "=") && !strings.Contains(lineStr, "://") {
+			if kvNodes := ParseBracketKVProxies(trimmed); len(kvNodes) > 0 {
+				entries = append(entries, mapsToEntries(kvNodes, source)...)
+				return
+			}
+		}
+	}
+
+	forEachLine(data, func(rawLine []byte) bool {
+		processLine(rawLine, 0)
+		return true
+	})
+
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("未识别到有效行级节点")
+	}
+	return entries, nil
+}
+
+// parseSingleURIOrderPreserving 单条解析分享链接（绝不合并重复 IP/UUID，解析失败也保留该行填报错误）
+func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
+	cleaned, meta := stripInlineTrailingMeta(rawLink)
+	if meta != "" && !strings.Contains(cleaned, "#") {
+		if tag, _, _ := strings.Cut(meta, "|"); strings.TrimSpace(tag) != "" {
+			cleaned += "#" + strings.TrimSpace(tag)
+		}
+	}
+
+	// 提取 # 后的显式节点名（若有），避免底层转换器篡改同名后缀
+	explicitName := extractURIFragmentName(cleaned)
+
+	switch scheme {
+	case "wireguard", "wg":
+		if node := ParseWireGuardURI(cleaned); node != nil && NormalizeNode(node) {
+			return []NodeEntry{mapToEntry(node, explicitName, source)}
+		}
+		return []NodeEntry{brokenURIEntry(cleaned, explicitName, "wireguard", source, "WireGuard 链接缺少密钥或参数错误")}
+
+	case "ssr":
+		if node := ParseSSRURI(cleaned); node != nil && NormalizeNode(node) {
+			return []NodeEntry{mapToEntry(node, explicitName, source)}
+		}
+		return []NodeEntry{brokenURIEntry(cleaned, explicitName, "ssr", source, "SSR 链接解码失败")}
+	}
+
+	fixed := FixupProxyLink(cleaned)
+	fixedBytes := []byte(fixed)
+
+	// 1. 先检查是否需要走 ConvertsV2RayExtra（如明文 user:pass@ 的 http/socks5、snell://、mieru://）
+	needExtraFirst := false
+	switch scheme {
+	case "snell", "mieru":
+		needExtraFirst = true
+	case "http", "https", "socks", "socks5", "socks5h":
+		rest := cleaned[len(scheme)+3:]
+		if pathIdx := strings.IndexAny(rest, "/?#"); pathIdx >= 0 {
+			rest = rest[:pathIdx]
+		}
+		if atIdx := strings.IndexByte(rest, '@'); atIdx > 0 && strings.IndexByte(rest[:atIdx], ':') >= 0 {
+			needExtraFirst = true
+		}
+	}
+
+	if needExtraFirst {
+		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
+			var res []NodeEntry
+			for _, n := range extraNodes {
+				if NormalizeNode(n) {
+					nameOverride := ""
+					if len(extraNodes) == 1 {
+						nameOverride = explicitName
+					}
+					res = append(res, mapToEntry(n, nameOverride, source))
+				}
+			}
+			if len(res) > 0 {
+				return res
+			}
+		}
+	}
+
+	// 2. 标准 Mihomo V2Ray/通用 URI 解析（支持 ss, vmess, vless, anytls, trojan, hysteria, hysteria2, tuic, wireguard, mierus, masque, trusttunnel 等）
+	if stdNodes, err := convert.ConvertsV2Ray(fixedBytes); err == nil && len(stdNodes) > 0 {
+		if needsMihomoLinkPatchStr(fixed) {
+			patchMihomoNodesFromLinks(stdNodes, []string{fixed})
+		}
+		var res []NodeEntry
+		for _, n := range stdNodes {
+			if NormalizeNode(n) {
+				nameOverride := ""
+				if len(stdNodes) == 1 {
+					nameOverride = explicitName
+				}
+				res = append(res, mapToEntry(n, nameOverride, source))
+			}
+		}
+		if len(res) > 0 {
+			return res
+		}
+	}
+
+	// 3. 扩展转换兜底
+	if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
+		var res []NodeEntry
+		for _, n := range extraNodes {
+			if NormalizeNode(n) {
+				nameOverride := ""
+				if len(extraNodes) == 1 {
+					nameOverride = explicitName
+				}
+				res = append(res, mapToEntry(n, nameOverride, source))
+			}
+		}
+		if len(res) > 0 {
+			return res
+		}
+	}
+
+	return []NodeEntry{brokenURIEntry(cleaned, explicitName, scheme, source, "节点链接格式解析失败")}
+}
+
+// parseSIP008Servers 解析 SIP008 标准 Shadowsocks JSON 格式
+func parseSIP008Servers(servers []any, source string) []NodeEntry {
+	var out []NodeEntry
+	for idx, item := range servers {
+		m, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, NodeEntry{Source: source, Name: fmt.Sprintf("SIP008 第 %d 项", idx+1), Type: "ss", ParseError: "SIP008 节点不是对象"})
+			continue
+		}
+		srv := strings.TrimSpace(toString(m["server"]))
+		port := ToIntPort(m["server_port"])
+		if port == 0 {
+			port = ToIntPort(m["port"])
+		}
+		cipher := strings.TrimSpace(toString(m["method"]))
+		if cipher == "" {
+			cipher = strings.TrimSpace(toString(m["encryption"]))
+		}
+		password := toString(m["password"])
+		name := strings.TrimSpace(toString(m["remarks"]))
+		if name == "" {
+			name = strings.TrimSpace(toString(m["name"]))
+		}
+		if name == "" {
+			name = fmt.Sprintf("SS-%s:%d", srv, port)
+		}
+
+		node := map[string]any{
+			"name":     name,
+			"type":     "ss",
+			"server":   srv,
+			"port":     port,
+			"cipher":   cipher,
+			"password": password,
+			"udp":      true,
+		}
+		if plugin := strings.TrimSpace(toString(m["plugin"])); plugin != "" {
+			applySIP008Plugin(node, plugin, toString(m["plugin_opts"]))
+		}
+		if NormalizeNode(node) {
+			out = append(out, mapToEntry(node, name, source))
+		} else {
+			out = append(out, NodeEntry{
+				Source:     source,
+				Name:       name,
+				Type:       "ss",
+				Server:     formatHostPort(srv, fmt.Sprint(port)),
+				ParseError: fmt.Sprintf("SIP008 第 %d 项参数不完整", idx+1),
+			})
+		}
+	}
+	return out
+}
+
+func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
+	pLower := strings.ToLower(plugin)
+	opts := make(map[string]any)
+	for _, part := range strings.Split(optsStr, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if k, v, ok := strings.Cut(part, "="); ok {
+			opts[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		} else if part == "tls" {
+			opts["tls"] = true
+		}
+	}
+
+	switch {
+	case strings.Contains(pLower, "obfs"):
+		node["plugin"] = "obfs"
+		pOpts := make(map[string]any)
+		if m, ok := opts["obfs"]; ok {
+			pOpts["mode"] = m
+		}
+		if h, ok := opts["obfs-host"]; ok {
+			pOpts["host"] = h
+		}
+		node["plugin-opts"] = pOpts
+	case strings.Contains(pLower, "v2ray"):
+		node["plugin"] = "v2ray-plugin"
+		pOpts := map[string]any{"mode": "websocket"}
+		if m, ok := opts["mode"]; ok {
+			pOpts["mode"] = m
+		}
+		if _, ok := opts["tls"]; ok {
+			pOpts["tls"] = true
+		}
+		if h, ok := opts["host"]; ok {
+			pOpts["host"] = h
+		}
+		if p, ok := opts["path"]; ok {
+			pOpts["path"] = p
+		}
+		node["plugin-opts"] = pOpts
+	}
+}
+
+// parseSSDURI 解析 ssd:// (ShadowsocksD) 订阅
+func parseSSDURI(raw, source string) []NodeEntry {
+	payload := strings.TrimSpace(raw[6:])
+	dec, err := decodeBase64Bytes([]byte(payload))
+	if err != nil {
+		return nil
+	}
+	var ssd struct {
+		Airport    string           `json:"airport"`
+		Port       int              `json:"port"`
+		Encryption string           `json:"encryption"`
+		Password   string           `json:"password"`
+		Plugin     string           `json:"plugin"`
+		PluginOpts string           `json:"plugin_options"`
+		Servers    []map[string]any `json:"servers"`
+	}
+	if err := json.Unmarshal(dec, &ssd); err != nil || len(ssd.Servers) == 0 {
+		return nil
+	}
+
+	var out []NodeEntry
+	for _, s := range ssd.Servers {
+		srv := strings.TrimSpace(toString(s["server"]))
+		port := ToIntPort(s["port"])
+		if port == 0 {
+			port = ssd.Port
+		}
+		cipher := strings.TrimSpace(toString(s["encryption"]))
+		if cipher == "" {
+			cipher = ssd.Encryption
+		}
+		pwd := toString(s["password"])
+		if pwd == "" {
+			pwd = ssd.Password
+		}
+		plugin := strings.TrimSpace(toString(s["plugin"]))
+		if plugin == "" {
+			plugin = ssd.Plugin
+		}
+		pluginOpts := toString(s["plugin_options"])
+		if pluginOpts == "" {
+			pluginOpts = ssd.PluginOpts
+		}
+		name := strings.TrimSpace(toString(s["remarks"]))
+		if name == "" {
+			name = fmt.Sprintf("%s-%s:%d", ssd.Airport, srv, port)
+		}
+
+		node := map[string]any{
+			"name":     name,
+			"type":     "ss",
+			"server":   srv,
+			"port":     port,
+			"cipher":   cipher,
+			"password": pwd,
+			"udp":      true,
+		}
+		if plugin != "" {
+			applySIP008Plugin(node, plugin, pluginOpts)
+		}
+		if NormalizeNode(node) {
+			out = append(out, mapToEntry(node, name, source))
+		} else {
+			out = append(out, NodeEntry{
+				Source:     source,
+				Name:       name,
+				Type:       "ss",
+				Server:     formatHostPort(srv, fmt.Sprint(port)),
+				ParseError: "SSD 节点参数不完整",
+			})
+		}
+	}
+	return out
+}
+
+func extractURIFragmentName(link string) string {
+	// vmess://base64 的名称在 JSON ps 字段中，若无 # 则返回空
+	idx := strings.LastIndexByte(link, '#')
+	if idx < 0 || idx == len(link)-1 {
+		return ""
+	}
+	frag := strings.TrimSpace(link[idx+1:])
+	if unesc, err := url.PathUnescape(frag); err == nil && strings.TrimSpace(unesc) != "" {
+		return strings.TrimSpace(unesc)
+	}
+	return frag
+}
+
+func mapsToEntries(nodes []map[string]any, source string) []NodeEntry {
+	out := make([]NodeEntry, 0, len(nodes))
+	for _, n := range nodes {
+		if n == nil {
+			continue
+		}
+		out = append(out, mapToEntry(n, "", source))
+	}
+	return out
+}
+
+func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {
+	if reason, ok := n["_node_checker_parse_error"].(string); ok && reason != "" {
+		return NodeEntry{Source: source, Name: toString(n["name"]), Type: toString(n["type"]), ParseError: reason}
+	}
+	name := strings.TrimSpace(explicitName)
+	if name != "" {
+		n["name"] = name
+	} else {
+		name = strings.TrimSpace(toString(n["name"]))
+	}
+	typ := strings.ToLower(strings.TrimSpace(toString(n["type"])))
+	srv := formatHostPort(toString(n["server"]), toString(n["port"]))
+	if name == "" {
+		name = fmt.Sprintf("%s-%s", typ, srv)
+		n["name"] = name
+	}
+	return NodeEntry{
+		Source:    source,
+		Name:      name,
+		Type:      typ,
+		Server:    srv,
+		RawConfig: n,
+	}
+}
+
+func brokenURIEntry(rawLink, explicitName, scheme, source, reason string) NodeEntry {
+	name := explicitName
+	if name == "" {
+		name = fmt.Sprintf("无名称的%s节点（解析失败）", scheme)
+	}
+	return NodeEntry{
+		Source:     source,
+		Name:       name,
+		Type:       scheme,
+		ParseError: reason,
+	}
+}
+
+func formatHostPort(host, port string) string {
+	host = strings.TrimSpace(host)
+	port = strings.TrimSpace(port)
+	if host == "" {
+		return ""
+	}
+	if port == "" || port == "0" || port == "<nil>" {
+		return host
+	}
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		return fmt.Sprintf("[%s]:%s", host, port)
+	}
+	return fmt.Sprintf("%s:%s", host, port)
+}
+
+// ExtractClashProviderURLs 从 Clash 配置的 proxy-providers 字段提取远程订阅地址
+func ExtractClashProviderURLs(root map[string]any) []string {
+	provMap, ok := root["proxy-providers"].(map[string]any)
+	if !ok || len(provMap) == 0 {
+		return nil
+	}
+	var urls []string
+	for _, rawProv := range provMap {
+		pm, ok := rawProv.(map[string]any)
+		if !ok {
+			continue
+		}
+		if u := CleanURL(toString(pm["url"])); u != "" && !IsIgnoredURL(u) {
+			urls = append(urls, EnsureScheme(u))
+		}
+	}
+	return urls
+}
+
+var reFallbackProxyLinks = regexp.MustCompile(`(?i)(?:vmess|vless|ss|ssr|trojan|hysteria2|hy2|hysteria|tuic|anytls|wireguard|wg|mieru|snell|socks5|socks5h|socks)://[^\s"'<>` + "`" + `\x00-\x1f]+`)
+
+// FallbackExtractV2Ray 从 HTML/Markdown 混排文本中正则提取代理分享链接（不去重、保序）
+func FallbackExtractV2Ray(data []byte, _ string) []map[string]any {
+	matches := reFallbackProxyLinks.FindAllString(string(data), -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var out []map[string]any
+	for _, link := range matches {
+		link = strings.TrimRight(link, ".,;)]}>\"'")
+		parsed, err := convert.ConvertsV2Ray([]byte(link))
+		if err != nil {
+			continue
+		}
+		for _, p := range parsed {
+			if NormalizeNode(p) {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
