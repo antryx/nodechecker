@@ -3,7 +3,7 @@ chcp 65001 >nul 2>&1
 setlocal EnableExtensions DisableDelayedExpansion
 title node-checker 节点测速与解锁检测
 cd /d "%~dp0"
-set "EXE=node-checker-windows-amd64.exe"
+set "EXE=release\node-checker-windows-amd64.exe"
 set "CFG=config.yaml"
 set "ARGS="
 if not exist "%EXE%" goto missing_exe
