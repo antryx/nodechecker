@@ -1,9 +1,15 @@
 name: Node Checker Run
 
 # 手动触发的云端测速：在 GitHub Runner（完整公网）上编译 Linux 版并运行 node-checker。
-# 订阅链接通过仓库 Secrets 中的 SUBSCRIPTION_URL 注入，不写入代码或配置文件。
+# 订阅链接优先取仓库 Secrets 中的 SUBSCRIPTION_URL；未设置时可通过手动触发参数传入。
+# 注意：触发参数会出现在运行记录中，请勿在公开仓库使用；本仓库为私有仓库。
 on:
   workflow_dispatch:
+    inputs:
+      subscription_url:
+        description: "订阅链接（留空则使用 Secrets 中的 SUBSCRIPTION_URL）"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -26,12 +32,13 @@ jobs:
       - name: Check subscription secret
         env:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
+          INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
         run: |
-          if [ -z "$SUBSCRIPTION_URL" ]; then
-            echo "::error::仓库 Secrets 中未设置 SUBSCRIPTION_URL，请先添加订阅链接。"
+          if [ -z "$SUBSCRIPTION_URL" ] && [ -z "$INPUT_SUBSCRIPTION_URL" ]; then
+            echo "::error::未提供订阅链接：请设置 Secrets 中的 SUBSCRIPTION_URL，或在触发时填写 subscription_url 参数。"
             exit 1
           fi
-          echo "订阅链接已设置（内容已隐藏）。"
+          echo "订阅链接已提供（内容已隐藏）。"
 
       - name: Build Linux executable
         working-directory: src
@@ -46,8 +53,10 @@ jobs:
         shell: bash -o pipefail {0}
         env:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
+          INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
         run: |
-          ./node-checker-linux-amd64 -u "$SUBSCRIPTION_URL" -c config.yaml -o output/result.csv --no-progress --no-color 2>&1 | tee checker.log
+          EFFECTIVE_SUB_URL="${SUBSCRIPTION_URL:-$INPUT_SUBSCRIPTION_URL}"
+          ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv --no-progress --no-color 2>&1 | tee checker.log
           echo "--- output 目录 ---"
           ls -R output || true
 
