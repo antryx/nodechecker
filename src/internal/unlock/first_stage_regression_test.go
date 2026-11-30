@@ -2,6 +2,7 @@ package unlock
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -117,6 +118,7 @@ func TestFirstStageChatGPTRegionConflict(t *testing.T) {
 	}))
 	defer srv.Close()
 	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // Test server handles multiple simulated hostnames.
 	tr.DialContext = redirectToLocalServer(srv)
 	defer tr.CloseIdleConnections()
 	got := detectChatGPTWeb(context.Background(), &SharedEnv{BaseTransport: tr})
@@ -136,6 +138,7 @@ func TestFirstStageChatGPTSharedTraceRetriesAfterFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // Test server handles multiple simulated hostnames.
 	tr.DialContext = redirectToLocalServer(srv)
 	defer tr.CloseIdleConnections()
 	env := &SharedEnv{BaseTransport: tr}
