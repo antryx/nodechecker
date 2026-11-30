@@ -108,7 +108,7 @@ jobs:
 
           # Only aggregate predefined diagnostic categories; never publish raw
           # traces, node names, endpoints, or arbitrary error strings here.
-          import collections, json
+          import collections, json, re
           groups = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
               data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
@@ -136,6 +136,12 @@ jobs:
                       ("遇到验证", "challenge_or_forbidden"),
                       ("HTTP 429", "rate_limited"),
                   ] if fragment in error), "other")
+                  if reason == "status_other":
+                      match = re.search(r"hash=([0-9a-f]{12})", error)
+                      reason += "_" + (match.group(1) if match else "none")
+                  if reason == "shape_other":
+                      match = re.search(r"keyhashes=([0-9a-f,]*)", error)
+                      reason += "_" + (match.group(1) if match else "none")
                   groups[(platform, item.get("outcome", "unknown"), reason)] += 1
           if groups:
               parts += ["### ChatGPT 诊断类别汇总", "", "```text"]

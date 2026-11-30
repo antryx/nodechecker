@@ -2,9 +2,11 @@ package unlock
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -126,7 +128,16 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 				}
 			}
 		}
-		return fmtErr(fmt.Errorf("ChatGPT 合规响应缺少有效国家信息 (shape=%s)", kind))
+		keys := make([]string, 0, len(shape))
+		for key := range shape {
+			if len(keys) >= 20 {
+				break
+			}
+			sum := sha256.Sum256([]byte(key))
+			keys = append(keys, fmt.Sprintf("%x", sum[:6]))
+		}
+		slices.Sort(keys)
+		return fmtErr(fmt.Errorf("ChatGPT 合规响应缺少有效国家信息 (shape=%s, keyhashes=%s)", kind, strings.Join(keys, ",")))
 	}
 	region := strings.ToUpper(parsed.Country)
 	traceRegion := env.GetChatGPTTraceLoc(ctx)
@@ -187,7 +198,8 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 				break
 			}
 		}
-		r := fmtErr(fmt.Errorf("ChatGPT 移动端状态不明确 (status=%s)", category))
+		fingerprint := sha256.Sum256([]byte(status))
+		r := fmtErr(fmt.Errorf("ChatGPT 移动端状态不明确 (status=%s, hash=%x)", category, fingerprint[:6]))
 		return &r
 	}
 	return nil
