@@ -180,7 +180,7 @@ func TestRegisteredSecretsAreRedactedInDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = sink.WriteNodeTrace(&NodeTrace{Index: 1, Name: "node " + secret, Stages: []Stage{{Detail: "bare " + secret}}, Kernel: []string{"credential " + secret}}); err != nil {
+	if err = sink.WriteNodeTrace(&NodeTrace{Index: 1, Name: "node " + secret, Stages: []Stage{{Detail: "bare " + secret}}, Unlock: []UnlockTraceLine{{Evidence: secret, RegionSource: secret}}, Kernel: []string{"credential " + secret}}); err != nil {
 		t.Fatal(err)
 	}
 	if err = sink.AppendFailed([]string{"bare " + secret}); err != nil {

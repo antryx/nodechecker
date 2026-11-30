@@ -279,6 +279,8 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				switch res.Outcome() {
 				case "unlocked":
 					statusText = "解锁"
+				case "observed":
+					statusText = "已获取"
 				case "restricted":
 					statusText = "锁定"
 				case "network_error":

@@ -66,6 +66,12 @@ func (r Result) FormatCell(unlockedSym, lockedSym string) string {
 
 // Outcome distinguishes unknown evidence from transport failures and cancellation.
 func (r Result) Outcome() string {
+	if r.RawValue != "" {
+		if r.RawValue == "-" || r.RawValue == "未知" {
+			return "unknown"
+		}
+		return "observed"
+	}
 	switch r.Status {
 	case StatusUnlocked:
 		return "unlocked"
