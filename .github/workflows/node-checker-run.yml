@@ -18,7 +18,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
   issues: write
 
 jobs:
@@ -121,6 +121,8 @@ jobs:
 
   package:
     if: ${{ inputs.build_package }}
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Check out selected branch
