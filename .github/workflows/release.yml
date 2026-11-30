@@ -1,0 +1,43 @@
+name: Release
+
+# 打 tag（v1.5.0 之类）时自动编译 Windows / Linux 可执行文件并发布到 Release，
+# 避免把 49MB 的 exe 直接提交进仓库。
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+
+      - name: Run tests
+        working-directory: src
+        run: go test ./...
+
+      - name: Build binaries
+        working-directory: src
+        run: |
+          mkdir -p ../dist
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ../dist/node-checker-windows-amd64.exe .
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ../dist/node-checker-linux-amd64 .
+          cd .. && cp config.yaml run.bat dist/ && zip -j dist/node-checker-windows.zip dist/node-checker-windows-amd64.exe dist/config.yaml dist/run.bat
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --title "node-checker $GITHUB_REF_NAME"

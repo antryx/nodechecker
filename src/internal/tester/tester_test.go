@@ -112,6 +112,59 @@ func TestRunAllReportsCancelledQueuedNodesToProgress(t *testing.T) {
 	}
 }
 
+func TestPlaceholderNodesSkippedWithoutNetwork(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Inputs.SkipPlaceholderNodes = true
+	cfg.Network.Concurrent = 2
+	runner := &Runner{cfg: cfg}
+
+	entries := []parser.NodeEntry{
+		{Index: 1, Name: "剩余流量：72.04 GB"},
+		{Index: 2, Name: "【6x】透传专线|美国一🇺🇸"},
+		{Index: 3, Name: "套餐到期：2026-12-01"},
+	}
+	var progressed atomic.Int32
+	reports := runner.RunAll(context.Background(), entries, func(done, total int, report NodeReport) {
+		progressed.Add(1)
+	})
+
+	if len(reports) != len(entries) || int(progressed.Load()) != len(entries) {
+		t.Fatalf("严格 1:1 被破坏: reports=%d progress=%d want=%d", len(reports), progressed.Load(), len(entries))
+	}
+	for _, i := range []int{0, 2} {
+		if reports[i].FailureKind != "placeholder" {
+			t.Errorf("第 %d 行应标记为 placeholder，实际 %+v", i+1, reports[i])
+		}
+		if reports[i].Alive {
+			t.Errorf("第 %d 行不应被判为可用", i+1)
+		}
+	}
+	// 真实节点没有 RawConfig，应当走到解析失败，而不是被当成信息行跳过
+	if reports[1].FailureKind != "parse" {
+		t.Errorf("真实节点不应被跳过，FailureKind=%q", reports[1].FailureKind)
+	}
+}
+
+func TestPlaceholderSkippingDisabledByDefault(t *testing.T) {
+	cfg := config.DefaultConfig()
+	if cfg.Inputs.SkipPlaceholderNodes {
+		t.Fatal("默认配置不应开启信息行跳过")
+	}
+}
+
+func TestSpeedCappedDetection(t *testing.T) {
+	// 预算耗尽且早于超时 → 触顶；跑满超时 → 不算触顶
+	if !speedBudgetExhausted(1000, 1000, 3*time.Second, 10*time.Second) {
+		t.Error("跑满预算且早于超时，应判定为触顶")
+	}
+	if speedBudgetExhausted(1000, 200, 3*time.Second, 10*time.Second) {
+		t.Error("只下到 20% 预算，不应判定为触顶")
+	}
+	if speedBudgetExhausted(1000, 1000, 9*time.Second, 10*time.Second) {
+		t.Error("接近超时才跑满预算，说明是链路慢而不是预算截断")
+	}
+}
+
 func TestEndToEndRunnerStrictCountAndMetrics(t *testing.T) {
 	// 1. 启动本地模拟探测目标与 4MB 测速载荷服务
 	payload := bytes.Repeat([]byte("A"), 4*1024*1024)

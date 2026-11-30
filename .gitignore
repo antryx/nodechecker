@@ -1,0 +1,12 @@
+# 运行产物
+output/
+crash-logs/
+*.log
+
+# 编译产物（发布走 .github/workflows/release.yml，不再入库）
+/dist/
+src/release/
+*.exe
+
+# 本地订阅凭据
+verify_*.yaml

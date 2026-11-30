@@ -268,3 +268,79 @@ func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 		}
 	}
 }
+
+func TestSpeedNoteColumn(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cases := []struct {
+		name string
+		rep  tester.NodeReport
+		want string
+	}{
+		{"信息行", tester.NodeReport{FailureKind: "placeholder"}, "未测速（订阅信息行）"},
+		{"死节点", tester.NodeReport{Alive: false}, "-"},
+		{"触顶", tester.NodeReport{Alive: true, BandwidthMBps: 20.7, SpeedCapped: true}, "触顶（已用满下载预算）"},
+		{"正常", tester.NodeReport{Alive: true, BandwidthMBps: 6.1}, "正常"},
+		{"无速率", tester.NodeReport{Alive: true}, "无速率"},
+	}
+	for _, tc := range cases {
+		if got := speedNote(cfg, tc.rep); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
+		}
+	}
+	off := config.DefaultConfig()
+	off.SpeedTest.Enabled = false
+	if got := speedNote(off, tester.NodeReport{Alive: true, BandwidthMBps: 3}); got != "未测速" {
+		t.Errorf("关闭测速时应输出未测速，got %q", got)
+	}
+}
+
+func TestCSVSpeedNoteColumn(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "out.csv")
+	cfg.Unlock.Enabled = false
+	reports := []tester.NodeReport{
+		{Name: "capped", Type: "vless", Alive: true, Region: "US", BandwidthMBps: 20.7, SpeedCapped: true},
+		{Name: "normal", Type: "vless", Alive: true, Region: "JP", BandwidthMBps: 6.1},
+		{Name: "剩余流量：72.04 GB", Type: "vless", Alive: false, FailureKind: "placeholder", ErrorMsg: "订阅信息行（未测速）"},
+		{Name: "dead", Type: "vless", Alive: false, ErrorMsg: "连接超时"},
+	}
+	path, err := WriteCSVToPath(cfg, reports, cfg.Output.CSVFile)
+	if err != nil {
+		t.Fatalf("WriteCSVToPath failed: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatalf("csv parse failed: %v", err)
+	}
+	idx := -1
+	for i, h := range rows[0] {
+		if h == "测速说明" {
+			idx = i
+		}
+	}
+	if idx < 0 {
+		t.Fatal("缺少「测速说明」列")
+	}
+	want := []string{"触顶（已用满下载预算）", "正常", "未测速（订阅信息行）", "-"}
+	for i, w := range want {
+		if rows[i+1][idx] != w {
+			t.Errorf("第 %d 行测速说明 = %q，want %q", i+1, rows[i+1][idx], w)
+		}
+	}
+
+	// 关掉该列后不应再出现
+	cfg.Output.IncludeSpeedNoteColumn = false
+	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "out2.csv")
+	p2, err := WriteCSVToPath(cfg, reports, cfg.Output.CSVFile)
+	if err != nil {
+		t.Fatalf("WriteCSVToPath failed: %v", err)
+	}
+	raw2, _ := os.ReadFile(p2)
+	if strings.Contains(string(raw2), "测速说明") {
+		t.Error("关闭 include_speed_note_column 后仍输出了该列")
+	}
+}

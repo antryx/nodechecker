@@ -1,0 +1,64 @@
+name: CI Feedback
+
+# 临时辅助工作流：把 gofmt / go vet / go test 的结果写成 Issue，方便在没有本地 Go 工具链的
+# 环境里读取（GitHub 的 job 日志域名有时不可达）。发布前会移除。
+
+on:
+  push:
+    paths:
+      - 'src/**'
+      - '.github/workflows/ci-feedback.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  feedback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+
+      - name: Run checks and collect output
+        working-directory: src
+        run: |
+          set +e
+          exec > >(tee /tmp/report.txt) 2>&1
+          echo "### gofmt -l"
+          gofmt -l .
+          echo "### gofmt -d"
+          gofmt -d .
+          echo "### go build"
+          go build ./... ; echo "build_exit=$?"
+          echo "### go vet"
+          go vet ./... ; echo "vet_exit=$?"
+          echo "### go test"
+          go test ./... ; echo "test_exit=$?"
+          echo "### go test -race (selected packages)"
+          go test -race ./internal/parser/... ./internal/exporter/... ; echo "race_exit=$?"
+          exit 0
+
+      - name: Publish report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          text = pathlib.Path('/tmp/report.txt').read_text(errors='replace')
+          if len(text) > 60000:
+              text = text[:20000] + "\n\n...[中间省略]...\n\n" + text[-38000:]
+          pathlib.Path('/tmp/body.md').write_text(
+              f"commit: `${{ github.sha }}`\n\n```text\n{text}\n```\n", encoding='utf-8')
+          PY
+          gh issue create --title "CI feedback ${GITHUB_SHA::7}" --body-file /tmp/body.md

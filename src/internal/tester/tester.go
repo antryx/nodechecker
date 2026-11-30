@@ -47,7 +47,12 @@ type NodeReport struct {
 	Retried     bool   // 是否发生过自动重测
 	RetryReason string // 触发重测的原因
 
-	FailureKind string // 失败分类：""（成功）/ network（网络不可达）/ parse（配置无法解析）/ cancelled（手动取消）
+	FailureKind string // 失败分类：""（成功）/ network（网络不可达）/ parse（配置无法解析）/ cancelled（手动取消）/ placeholder（订阅信息行）
+
+	// 测速预算诊断：识别被 download_mb 上限截断的读数。
+	// 没有这两个字段时，19~20MB/s 到底是节点瓶颈还是本地预算用完，报表上无从分辨。
+	SpeedCapped bool
+	SpeedBytes  int64
 }
 
 // ProgressFunc 节点完成进度回调
@@ -134,12 +139,12 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 		go func() {
 			defer wg.Done()
 			for idx := range jobCh {
-				if ctx.Err() != nil {
-					rep := deadReportKind(entries[idx], "任务已取消", "cancelled")
-					reports[idx] = rep
+				// 早退分支：任务已取消，或该行是订阅塞进来的「信息行」（不测速但保留行）
+				if early, skip := r.earlyReport(ctx, entries[idx]); skip {
+					reports[idx] = early
 					cur := int(doneCount.Add(1))
 					if onProgress != nil {
-						onProgress(cur, total, rep)
+						onProgress(cur, total, early)
 					}
 					continue
 				}
@@ -155,6 +160,18 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 
 	wg.Wait()
 	return reports
+}
+
+// earlyReport 判断某行是否可以不做任何网络请求就定稿：
+// 任务已取消，或（按配置启用时）机场塞进订阅的信息行。
+func (r *Runner) earlyReport(ctx context.Context, entry parser.NodeEntry) (NodeReport, bool) {
+	if ctx.Err() != nil {
+		return deadReportKind(entry, "任务已取消", "cancelled"), true
+	}
+	if r.cfg.Inputs.SkipPlaceholderNodes && parser.IsPlaceholderNode(entry.Name) {
+		return deadReportKind(entry, "订阅信息行（未测速）", "placeholder"), true
+	}
+	return NodeReport{}, false
 }
 
 func deadReportKind(entry parser.NodeEntry, reason string, kind string) NodeReport {
@@ -246,6 +263,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			LandingIP:                   rep.LandingIP,
 			LandingCountry:              country,
 			DistinguishNetflixOriginals: r.cfg.Unlock.NetflixDistinguishOriginals,
+			AllowInsecureGeoIP:          r.cfg.Unlock.AllowInsecureGeoIP,
 		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(
@@ -287,14 +305,15 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		speedStart := time.Now()
 		select {
 		case r.speedSem <- struct{}{}:
-			rep.BandwidthMBps = r.measureDownloadSpeed(ctx, pClient)
+			rep.BandwidthMBps, rep.SpeedBytes, rep.SpeedCapped = r.measureDownloadSpeed(ctx, pClient)
 			<-r.speedSem
 		case <-ctx.Done():
 		}
 		if !r.cfg.Latency.Enabled && rep.BandwidthMBps > 0 {
 			rep.Alive = true
 		}
-		addStage(tr, "阶段4 下载带宽测速", speedStart, rep.BandwidthMBps > 0, fmt.Sprintf("%.2f MB/s", rep.BandwidthMBps))
+		addStage(tr, "阶段4 下载带宽测速", speedStart, rep.BandwidthMBps > 0,
+			fmt.Sprintf("%.2f MB/s（%d 字节%s）", rep.BandwidthMBps, rep.SpeedBytes, cappedNote(rep.SpeedCapped)))
 	}
 
 	if !rep.Alive && rep.ErrorMsg == "" {
@@ -660,8 +679,27 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 	return ip, country
 }
 
-// measureDownloadSpeed 下载定量数据流并按底层网卡实际字节读取速率计算 MB/s（支持单流/多流及备用 CDN 自动回退）
-func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.Client) float64 {
+// cappedNote 生成测速结论后缀，供诊断链路与 CSV 使用
+func cappedNote(capped bool) string {
+	if capped {
+		return "，已用满下载预算，读数可能被截断"
+	}
+	return ""
+}
+
+// speedBudgetExhausted 判断一次下载是否「跑满预算且明显早于超时」。
+// 只有这种情况才说明读数是 download_mb 截断出来的下界；如果最后才跑满预算，
+// 说明是链路本身慢，读数就是真实水平。
+func speedBudgetExhausted(bodyBytes, budget int64, elapsed, timeout time.Duration) bool {
+	if budget <= 0 || timeout <= 0 {
+		return false
+	}
+	return bodyBytes >= budget*95/100 && elapsed < timeout*9/10
+}
+
+// measureDownloadSpeed 下载定量数据流并按底层网卡实际字节读取速率计算 MB/s（支持单流/多流及备用 CDN 自动回退）。
+// 返回 (带宽, 实际响应体字节, 是否被下载预算截断)。
+func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.Client) (float64, int64, bool) {
 	maxBytes := int64(r.cfg.SpeedTest.DownloadMB) * 1024 * 1024
 	if maxBytes <= 0 {
 		maxBytes = 20 * 1024 * 1024
@@ -683,15 +721,15 @@ func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.
 	streams, perStreamBytes := downloadStreamBudget(maxBytes, streams)
 	for _, dlURL := range urls {
 		if ctx.Err() != nil {
-			return 0
+			return 0, 0, false
 		}
 		adjusted := adjustCloudflareBytesParam(dlURL, perStreamBytes)
-		mbps, ok := r.tryDownloadStreams(ctx, pClient, adjusted, perStreamBytes, streams, timeout)
+		mbps, bodyBytes, capped, ok := r.tryDownloadStreams(ctx, pClient, adjusted, perStreamBytes, streams, timeout)
 		if ok {
-			return math.Round(mbps*100) / 100
+			return math.Round(mbps*100) / 100, bodyBytes, capped
 		}
 	}
-	return 0
+	return 0, 0, false
 }
 
 // downloadStreamBudget bounds response body bytes per attempt, excluding protocol overhead.
@@ -725,7 +763,7 @@ func (r *Runner) tryDownloadStreams(
 	perStreamBytes int64,
 	streams int,
 	timeout time.Duration,
-) (float64, bool) {
+) (float64, int64, bool, bool) {
 	dlCtx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
@@ -775,7 +813,7 @@ func (r *Runner) tryDownloadStreams(
 	afterBytes := pClient.BytesRead.Load()
 
 	if okCount.Load() == 0 || elapsed <= 0 {
-		return 0, false
+		return 0, 0, false, false
 	}
 
 	var totalBytes uint64
@@ -787,10 +825,14 @@ func (r *Runner) tryDownloadStreams(
 	// 以实际响应体字节判断有效下载，不能让 TLS / HTTP 头部构成假成功。
 	// 速度数值仍保留原有底层字节口径，以免改变既有结果含义。
 	const minUsefulBytes = 32 * 1024
-	if copiedTotal.Load() < minUsefulBytes {
-		return 0, false
+	bodyBytes := copiedTotal.Load()
+	if bodyBytes < minUsefulBytes {
+		return 0, 0, false, false
 	}
 
+	budget := perStreamBytes * int64(streams)
+	capped := speedBudgetExhausted(bodyBytes, budget, elapsed, timeout)
+
 	mbPerSec := float64(totalBytes) / elapsed.Seconds() / (1024.0 * 1024.0)
-	return mbPerSec, true
+	return mbPerSec, bodyBytes, capped, true
 }

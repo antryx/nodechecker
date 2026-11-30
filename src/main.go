@@ -23,7 +23,7 @@ import (
 	"github.com/user/node-checker/internal/validate"
 )
 
-const AppVersion = "v1.4.2 (Mihomo v1.19.34 Core)"
+const AppVersion = "v1.5.0 (Mihomo " + config.CoreVersion + " Core)"
 
 func main() {
 	var (
@@ -309,8 +309,12 @@ func main() {
 			if reason == "" {
 				reason = "不可达"
 			}
-			line := fmt.Sprintf("[%3d/%3d] × %-24s (%-8s) | 0.00 MB/s   | %s%s",
-				done, total,
+			mark := "×"
+			if rep.FailureKind == "placeholder" {
+				mark = "·" // 订阅信息行：不是失败，只是没测
+			}
+			line := fmt.Sprintf("[%3d/%3d] %s %-24s (%-8s) | 0.00 MB/s   | %s%s",
+				done, total, mark,
 				truncateConsoleName(redact.Text(rep.Name), 24),
 				rep.Type,
 				reason,
@@ -320,6 +324,16 @@ func main() {
 		}
 	})
 	bar.Finish()
+
+	placeholders := 0
+	for _, r := range reports {
+		if r.FailureKind == "placeholder" {
+			placeholders++
+		}
+	}
+	if placeholders > 0 {
+		fmt.Printf("[跳过] %d 行为订阅里的信息行，只保留报表不测速（inputs.skip_placeholder_nodes）\n", placeholders)
+	}
 
 	// 大量失败节点时集中落盘一份明细，方便反馈与自查
 	if sink.Enabled() && cfg.Advanced.CrashLog.CaptureNodeError {

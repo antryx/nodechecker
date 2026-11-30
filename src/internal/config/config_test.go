@@ -43,3 +43,34 @@ func TestBundledAndFallbackDefaultsMatch(t *testing.T) {
 		t.Fatalf("bundled and fallback defaults differ")
 	}
 }
+
+func TestNewDefaultsAreConservative(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Inputs.SkipPlaceholderNodes {
+		t.Error("skip_placeholder_nodes 默认应为 false（避免误判真实节点名）")
+	}
+	if cfg.Unlock.AllowInsecureGeoIP {
+		t.Error("allow_insecure_geoip 默认应为 false（默认只用 HTTPS 源）")
+	}
+	if !cfg.Output.IncludeSpeedNoteColumn {
+		t.Error("include_speed_note_column 默认应为 true")
+	}
+	if want := "clash.meta/" + CoreVersion; cfg.Inputs.SubUserAgent != want {
+		t.Errorf("sub_user_agent = %q want %q", cfg.Inputs.SubUserAgent, want)
+	}
+}
+
+func TestNewOptionsParsedFromYAML(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.yaml")
+	content := "inputs:\n  skip_placeholder_nodes: true\nunlock:\n  allow_insecure_geoip: true\noutput:\n  include_speed_note_column: false\n"
+	if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Inputs.SkipPlaceholderNodes || !cfg.Unlock.AllowInsecureGeoIP || cfg.Output.IncludeSpeedNoteColumn {
+		t.Fatalf("新配置项未生效: %+v / %+v / %+v", cfg.Inputs.SkipPlaceholderNodes, cfg.Unlock.AllowInsecureGeoIP, cfg.Output.IncludeSpeedNoteColumn)
+	}
+}

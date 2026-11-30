@@ -63,7 +63,8 @@ type IPProfile struct {
 
 	// 原始探测源成功标记与信号
 	HasIPPure    bool
-	HasIPAPI     bool
+	HasIPAPI     bool // 明文 HTTP 的 ip-api.com（默认关闭，需 unlock.allow_insecure_geoip）
+	HasIPAPIIs   bool // HTTPS 的 api.ipapi.is
 	HasWHOIS     bool
 	RawRes       bool // ippure isResidential
 	RawMobile    bool // ip-api mobile
@@ -77,6 +78,11 @@ type IPProfile struct {
 	Attribution string   // 原生 IP | 广播 IP | CDN | 公共 DNS | 未知
 	PrimaryType string   // 住宅 IP | 移动网络 IP | 机房 IP | 企业 IP | 教育 IP | 政府 IP | CDN | 公共 DNS
 	Badges      []string // IP 标签：住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / Tor / 代理 / Bogon / 高危滥用
+}
+
+// hasAnyGeoSource 是否至少有一个 IP 归属数据源给出了结果
+func (p *IPProfile) hasAnyGeoSource() bool {
+	return p.HasIPPure || p.HasIPAPI || p.HasIPAPIIs || p.HasWHOIS
 }
 
 type cachedIPProfile struct {
@@ -259,7 +265,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 			entry.profile = e.buildIPProfile(ctx)
 		})
 		if entry.profile != nil {
-			if !entry.profile.HasIPPure && !entry.profile.HasIPAPI && !entry.profile.HasWHOIS && entry.profile.FraudScore < 0 {
+			if !entry.profile.hasAnyGeoSource() && entry.profile.FraudScore < 0 {
 				// 一次超时或无数据不能永久污染其他节点，后续调用可重试。
 				ipProfileCache.CompareAndDelete(cacheKey, entry)
 			}
@@ -350,10 +356,105 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 	}()
 
-	// 数据源 2：ip-api.com（含 reverse 反向域名 PTR、isp、org、mobile、proxy、hosting）
+	// 数据源 2：api.ipapi.is（HTTPS，含 datacenter / proxy / vpn / tor / mobile 标记与 ASN、组织信息）
+	// 这是原来 ip-api.com 明文源的替代品：同样是走节点出口自查，但不会被链路篡改。
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://api.ipapi.is/", map[string]string{
+			"Accept": "application/json",
+		}, nil, 32*1024)
+		if err != nil || code != http.StatusOK {
+			return
+		}
+		var res struct {
+			IP           string `json:"ip"`
+			IsMobile     *bool  `json:"is_mobile"`
+			IsDatacenter *bool  `json:"is_datacenter"`
+			IsProxy      *bool  `json:"is_proxy"`
+			IsVPN        *bool  `json:"is_vpn"`
+			IsTor        *bool  `json:"is_tor"`
+			ASN          struct {
+				ASN     int    `json:"asn"`
+				Org     string `json:"org"`
+				Descr   string `json:"descr"`
+				Country string `json:"country"`
+				Type    string `json:"type"`
+			} `json:"asn"`
+			Company struct {
+				Name string `json:"name"`
+				Type string `json:"type"`
+			} `json:"company"`
+			Location struct {
+				CountryCode string `json:"country_code"`
+			} `json:"location"`
+		}
+		if json.Unmarshal(body, &res) != nil {
+			return
+		}
+		asnType := strings.ToLower(strings.TrimSpace(res.ASN.Type))
+		companyType := strings.ToLower(strings.TrimSpace(res.Company.Type))
+		mu.Lock()
+		defer mu.Unlock()
+		if !acceptProfileSourceIP(p.IP, res.IP) {
+			return
+		}
+		p.HasIPAPIIs = true
+		if p.IP == "" && res.IP != "" {
+			p.IP = res.IP
+		}
+		if p.LandingCountry == "" && res.Location.CountryCode != "" {
+			p.LandingCountry = strings.ToUpper(res.Location.CountryCode)
+		}
+		if p.ASN == 0 && res.ASN.ASN > 0 {
+			p.ASN = res.ASN.ASN
+		}
+		if p.ASOrg == "" {
+			switch {
+			case res.ASN.Org != "":
+				p.ASOrg = res.ASN.Org
+			case res.ASN.Descr != "":
+				p.ASOrg = res.ASN.Descr
+			}
+		}
+		if p.ISPName == "" && res.Company.Name != "" {
+			p.ISPName = res.Company.Name
+		}
+		if p.OrgName == "" && res.Company.Name != "" {
+			p.OrgName = res.Company.Name
+		}
+		if res.IsDatacenter != nil && *res.IsDatacenter {
+			p.RawHosting = true
+		}
+		if asnType == "hosting" || companyType == "hosting" {
+			p.RawHosting = true
+		}
+		if res.IsProxy != nil && *res.IsProxy {
+			p.RawProxy = true
+		}
+		if res.IsVPN != nil && *res.IsVPN {
+			p.RawProxy = true
+		}
+		if res.IsTor != nil && *res.IsTor {
+			p.RawProxy = true
+		}
+		if res.IsMobile != nil && *res.IsMobile {
+			p.RawMobile = true
+		}
+		if asnType == "mobile" {
+			p.RawMobile = true
+		}
+	}()
+
+	// 数据源 3（可选，默认关闭）：明文 HTTP 的 ip-api.com。
+	// 能补 PTR 反查与 proxy/hosting 标记，但请求与响应未加密、可被链路篡改，
+	// 需要用户在 config.yaml 显式开启 unlock.allow_insecure_geoip。
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if !e.AllowInsecureGeoIP {
+			return
+		}
 		apiURL := "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
 		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, apiURL, map[string]string{
 			"Accept": "application/json",
@@ -461,7 +562,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 	}
 
-	if !p.HasIPPure && !p.HasIPAPI && !p.HasWHOIS && p.FraudScore < 0 && !publicDNSIPs[p.IP] {
+	if !p.hasAnyGeoSource() && p.FraudScore < 0 && !publicDNSIPs[p.IP] {
 		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
 		p.Attribution = "-"
 		p.PrimaryType = "-"
@@ -624,7 +725,7 @@ func EvaluateCleanIPModel(p *IPProfile) {
 			p.Badges = appendUnique(p.Badges, "代理商网段")
 		}
 
-	case p.HasIPAPI && !p.RawHosting && (p.OrgName != "" || p.ASOrg != ""):
+	case (p.HasIPAPI || p.HasIPAPIIs) && !p.RawHosting && (p.OrgName != "" || p.ASOrg != ""):
 		p.PrimaryType = TypeBusiness
 
 	default:

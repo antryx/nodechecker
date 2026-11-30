@@ -108,6 +108,9 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	if cfg.Output.IncludeStatusColumn {
 		headers = append(headers, "状态备注")
 	}
+	if cfg.Output.IncludeSpeedNoteColumn {
+		headers = append(headers, "测速说明")
+	}
 
 	w := csv.NewWriter(f)
 	if err := w.Write(headers); err != nil {
@@ -157,6 +160,9 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 				row = append(row, safeCSVText(emptyDash(rep.ErrorMsg)))
 			}
 		}
+		if cfg.Output.IncludeSpeedNoteColumn {
+			row = append(row, speedNote(cfg, rep))
+		}
 
 		if err := w.Write(row); err != nil {
 			return "", fmt.Errorf("写入节点记录失败: %w", err)
@@ -174,6 +180,25 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		return "", fmt.Errorf("替换 CSV 文件失败: %w", err)
 	}
 	return outPath, nil
+}
+
+// speedNote 说明「带宽」这一列的可信度：
+// 触顶代表已用满 download_mb 预算，读数只是下界，不能当作节点上限。
+func speedNote(cfg *config.Config, rep tester.NodeReport) string {
+	switch {
+	case rep.FailureKind == "placeholder":
+		return "未测速（订阅信息行）"
+	case !rep.Alive:
+		return "-"
+	case !cfg.SpeedTest.Enabled:
+		return "未测速"
+	case rep.SpeedCapped:
+		return "触顶（已用满下载预算）"
+	case rep.BandwidthMBps <= 0:
+		return "无速率"
+	default:
+		return "正常"
+	}
 }
 
 // 防止外部输入在 Excel/WPS 中被当成公式；单独的占位符不改变。

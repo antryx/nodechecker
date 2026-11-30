@@ -164,6 +164,9 @@ type SharedEnv struct {
 	LandingIP                   string
 	LandingCountry              string
 	DistinguishNetflixOriginals bool
+	// AllowInsecureGeoIP 允许调用明文 HTTP 的 ip-api.com 补充 PTR / proxy / hosting 信号。
+	// 默认 false：只用 HTTPS 源，避免结果被链路篡改。
+	AllowInsecureGeoIP bool
 
 	googleOnce    sync.Once
 	googleCountry string

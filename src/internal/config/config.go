@@ -8,6 +8,9 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// CoreVersion 内置 Mihomo 内核版本（升级内核时只需要改这一处）
+const CoreVersion = "v1.19.34"
+
 // Config 定义全局配置结构
 type Config struct {
 	Inputs    InputsConfig    `yaml:"inputs"`
@@ -69,6 +72,11 @@ type InputsConfig struct {
 	// 字段仅为兼容旧版 config.yaml 而保留（避免 -validate 的 KnownFields 报错），配置值会被忽略。
 	Deduplicate bool `yaml:"deduplicate"`
 
+	// SkipPlaceholderNodes 跳过机场塞进订阅的「信息节点」（如「剩余流量：xx GB」「套餐到期：xx」）。
+	// 这些条目不是真实节点，但按严格 1:1 约定仍需出现在报表里；开启后只标记为未测速，
+	// 不再为其消耗延迟采样与 20MB 下载流量。默认关闭，避免误判真实节点名。
+	SkipPlaceholderNodes bool `yaml:"skip_placeholder_nodes"`
+
 	// SourceNames 为每个订阅链接 / 本地文件起一个易读别名，用于控制台展示与拆分导出时的文件名
 	// 例如: {"https://sub.example.com/link?token=xx": "机场A", "nodes.txt": "自建"}
 	SourceNames map[string]string `yaml:"source_names"`
@@ -112,6 +120,11 @@ type UnlockConfig struct {
 	Retries                     int      `yaml:"retries"`                       // 网络瞬时抖动重试次数
 	NetflixDistinguishOriginals bool     `yaml:"netflix_distinguish_originals"` // 已弃用：无法可靠确认仅自制剧
 	Platforms                   []string `yaml:"platforms"`                     // 按顺序启用并输出到 CSV 的平台 ID 列表
+
+	// AllowInsecureGeoIP 允许使用明文 HTTP 的 ip-api.com 作为 IP 归属补充源
+	// （可获得 PTR 反查、proxy/hosting 标记，但请求与响应可被链路篡改）。
+	// 默认关闭：默认只用 HTTPS 源（ippure / ipapi.is / RIPEstat WHOIS）。
+	AllowInsecureGeoIP bool `yaml:"allow_insecure_geoip"`
 }
 
 // OutputConfig 结果输出与 CSV 报表格式配置
@@ -124,6 +137,9 @@ type OutputConfig struct {
 	IncludeStatusColumn bool   `yaml:"include_status_column"` // 是否在末尾输出“状态/备注”列（便于排查握手/解析错误）
 	UnlockedSymbol      string `yaml:"unlocked_symbol"`       // 解锁成功前缀符号（默认 "√"）
 	LockedSymbol        string `yaml:"locked_symbol"`         // 未解锁/不可用符号（默认 "×"）
+
+	// IncludeSpeedNoteColumn 是否输出「测速说明」列：正常 / 触顶 / 无速率 / 未测速
+	IncludeSpeedNoteColumn bool `yaml:"include_speed_note_column"`
 
 	// SplitBySource 每个来源独立导出；旧配置 false 已弃用并会被忽略
 	SplitBySource bool `yaml:"split_by_source"`
@@ -144,12 +160,14 @@ func DefaultConfig() *Config {
 			Subscriptions:   []string{},
 			LocalFiles:      []string{},
 			ManualNodes:     []string{},
-			SubUserAgent:    "clash.meta/v1.19.34",
+			SubUserAgent:    "clash.meta/" + CoreVersion,
 			SubTimeoutSec:   25,
 			SubProxy:        "",
 			ExpandProviders: true,
 			Deduplicate:     false,
 			SourceNames:     map[string]string{},
+
+			SkipPlaceholderNodes: false,
 		},
 		Network: NetworkConfig{
 			Concurrent:      12,
@@ -190,6 +208,7 @@ func DefaultConfig() *Config {
 			TimeoutSec:                  10,
 			Retries:                     2,
 			NetflixDistinguishOriginals: false,
+			AllowInsecureGeoIP:          false,
 			Platforms: []string{
 				"ip_native", "ip_usage", "ip_badges",
 				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
@@ -227,6 +246,8 @@ func DefaultConfig() *Config {
 			LockedSymbol:        "×",
 			SplitBySource:       true,
 			SplitSubdir:         "",
+
+			IncludeSpeedNoteColumn: true,
 		},
 	}
 }
@@ -260,7 +281,7 @@ func (c *Config) Normalize() {
 		c.Inputs.SubTimeoutSec = 25
 	}
 	if strings.TrimSpace(c.Inputs.SubUserAgent) == "" {
-		c.Inputs.SubUserAgent = "clash.meta/v1.19.34"
+		c.Inputs.SubUserAgent = "clash.meta/" + CoreVersion
 	}
 	if strings.TrimSpace(c.Latency.ProbeURL) == "" {
 		c.Latency.ProbeURL = "https://cp.cloudflare.com/generate_204"

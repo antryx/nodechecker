@@ -41,6 +41,9 @@ jobs:
       - name: Run tests
         run: go test ./...
 
+      - name: Run tests with race detector
+        run: go test -race ./internal/parser/... ./internal/exporter/... ./internal/tester/... ./internal/unlock/...
+
       - name: Run vet
         run: go vet ./...
 

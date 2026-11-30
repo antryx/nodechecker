@@ -39,6 +39,12 @@ inputs:
   # 填写 true 也不会生效，程序会在 -validate 时给出警告
   deduplicate: false
 
+  # 跳过订阅里夹带的「信息行」（如「剩余流量：72 GB」「套餐到期：2026-12-01」「官网防失联发布页」）。
+  # 这些条目不是真实节点：开启后只在报表里标记为「订阅信息行（未测速）」，不消耗
+  # 30 次延迟采样与单节点 20MB 的下载流量；行数仍严格 1:1，不会被删。
+  # 判定很保守：节点名同时带地区/线路（香港、专线、中转…）时不会被跳过。
+  skip_placeholder_nodes: true
+
   # 给每个订阅链接 / 本地文件起一个易读别名（可选）
   # 作用：① 控制台按来源展示节点数；② 拆分导出时直接用它做文件名（比长域名清爽）
   source_names:
@@ -122,6 +128,11 @@ unlock:
   # 遇到瞬时网络超时/连接重置时的自动重试次数（明确锁区 HTTP 响应不会重复浪费请求）
   retries: 2
   # 旧配置 netflix_distinguish_originals 已弃用：页面探针无法可靠证明“仅自制”。
+
+  # 允许用明文 HTTP 的 ip-api.com 补充 IP 归属信号（PTR 反查、proxy/hosting 标记）。
+  # 默认 false：只用 HTTPS 源（ippure、ipapi.is、RIPEstat WHOIS）。
+  # 启用后请求与响应不加密，链路中间人可篡改「机房 IP / 代理」这类结论，请自行权衡。
+  allow_insecure_geoip: false
 
   # 按顺序启用并输出到 CSV 表头的检测平台 ID（想测哪些就保留/取消注释哪些）：
   platforms:
@@ -231,6 +242,10 @@ output:
   include_ip_column: false
   # 是否在最右侧附加“状态备注”列（用于排查握手错误原因）
   include_status_column: true
+  # 是否在“状态备注”右侧附加“测速说明”列：
+  #   正常 / 触顶（已用满下载预算）/ 无速率 / 未测速 / -
+  # 「触顶」表示这一行的 MB/s 是 download_mb 预算的下界，不能当成节点带宽上限来比较。
+  include_speed_note_column: true
 
   # —— 多订阅批量测速时的导出方式 ——
   # 每个订阅链接 / 本地文件各自单独导出一份 CSV，不生成合并总表。
