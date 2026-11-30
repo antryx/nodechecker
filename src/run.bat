@@ -10,8 +10,8 @@ if not exist "%EXE%" goto missing_exe
 
 :collect_args
 if "%~1"=="" goto check_cfg
-if /i "%~x1"==".yaml" goto set_config
-if /i "%~x1"==".yml" goto set_config
+if /i "%~nx1"=="config.yaml" goto set_config
+if /i "%~nx1"=="config.yml" goto set_config
 if not exist "%~1" goto missing_input
 set "ARGS=%ARGS% -f "%~f1""
 echo [节点] 已加入文件: %~nx1
@@ -19,6 +19,7 @@ shift
 goto collect_args
 
 :set_config
+if not exist "%~1" goto missing_input
 set "CFG=%~f1"
 echo [配置] 使用拖入的配置文件: %~nx1
 shift

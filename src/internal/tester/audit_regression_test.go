@@ -93,3 +93,44 @@ func TestAuditGeoKeepsIPAndCountryTogether(t *testing.T) {
 		t.Fatalf("got %s %s", ip, country)
 	}
 }
+
+func TestAuditLatencyStopsAfterThreeConsecutiveFailures(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		if n <= 2 {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+	cfg := config.DefaultConfig()
+	cfg.Latency.ProbeURL = srv.URL
+	cfg.Latency.PingCount = 30
+	pc := &proxyclient.Client{Transport: &http.Transport{}}
+	defer pc.Transport.CloseIdleConnections()
+	var rep NodeReport
+	(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), pc, &rep)
+	if got := requests.Load(); got != 5 || rep.P95Samples != 1 {
+		t.Fatalf("requests=%d samples=%d", got, rep.P95Samples)
+	}
+}
+
+func TestAuditCloudflareByteParameterPreservesOtherParameters(t *testing.T) {
+	got := adjustCloudflareBytesParam("https://speed.cloudflare.com/__down?bytes=100&foo=bar#frag", 42)
+	if got != "https://speed.cloudflare.com/__down?bytes=42&foo=bar#frag" {
+		t.Fatalf("got %q", got)
+	}
+	other := "https://speed.cloudflare.com.example/__down?bytes=100"
+	if got := adjustCloudflareBytesParam(other, 42); got != other {
+		t.Fatalf("unexpected change: %q", got)
+	}
+}
+
+func TestAuditQUICCertificateFailureClassification(t *testing.T) {
+	got := classifyRequestError(fmt.Errorf("CRYPTO_ERROR 0x12a certificate fingerprints do not match"))
+	if !strings.Contains(got, "证书") {
+		t.Fatalf("unexpected classification: %s", got)
+	}
+}

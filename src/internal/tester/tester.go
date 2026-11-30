@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -143,7 +144,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 					}
 					continue
 				}
-				rep := r.testSingleNode(ctx, entries[idx])
+				rep := r.testSingleNodeSafely(ctx, entries[idx])
 				reports[idx] = rep
 				cur := int(doneCount.Add(1))
 				if onProgress != nil {
@@ -155,6 +156,17 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 
 	wg.Wait()
 	return reports
+}
+
+// testSingleNodeSafely confines a detector panic to the affected input row.
+func (r *Runner) testSingleNodeSafely(ctx context.Context, entry parser.NodeEntry) (rep NodeReport) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			r.sink.WritePanic(recovered)
+			rep = deadReportKind(entry, "检测时发生内部异常，请查看崩溃日志", "internal")
+		}
+	}()
+	return r.testSingleNode(ctx, entry)
 }
 
 func deadReportKind(entry parser.NodeEntry, reason string, kind string) NodeReport {
@@ -461,16 +473,19 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 
 	// 在已建立的 Keep-Alive 连接上执行 PingCount 轮 RTT 采样。
 	// 连续 3 轮全失败则提前跳出，避免死节点空耗超时。
-	for i := range totalCount {
+	consecutiveFailures := 0
+	for range totalCount {
 		if ctx.Err() != nil {
 			break
 		}
 		rtt, pingOK := probeHTTPOnce(ctx, httpCli, targetURL, pingTimeout, false)
 		if pingOK {
 			samples = append(samples, rtt)
+			consecutiveFailures = 0
 			continue
 		}
-		if len(samples) == 0 && i >= 2 {
+		consecutiveFailures++
+		if consecutiveFailures >= 3 {
 			break
 		}
 	}
@@ -553,8 +568,10 @@ func classifyRequestError(err error) string {
 		return "连接被重置（可能被中间设备阻断）"
 	case strings.Contains(lower, "no such host"):
 		return "域名解析失败（DNS 无结果）"
-	case strings.Contains(lower, "tls"), strings.Contains(lower, "x509"), strings.Contains(lower, "handshake"):
+	case strings.Contains(lower, "tls"), strings.Contains(lower, "x509"), strings.Contains(lower, "handshake"), strings.Contains(lower, "certificate"), strings.Contains(lower, "fingerprint"), strings.Contains(lower, "crypto_error"):
 		return "TLS/握手失败（证书或 SNI 不匹配）"
+	case strings.Contains(lower, "quic"), strings.Contains(lower, "no recent network activity"):
+		return "QUIC 连接失败或超时（可能 UDP 被阻断）"
 	case strings.Contains(lower, "unexpected eof"), strings.Contains(lower, "eof"):
 		return "连接被对端提前关闭（协议或密码不匹配）"
 	case strings.Contains(lower, "authentication"), strings.Contains(lower, "unauthorized"), strings.Contains(lower, "invalid password"):
@@ -710,12 +727,17 @@ func looksLikeHTMLResponse(prefix []byte) bool {
 }
 
 func adjustCloudflareBytesParam(rawURL string, maxBytes int64) string {
-	if strings.Contains(rawURL, "speed.cloudflare.com/__down") && strings.Contains(rawURL, "bytes=") {
-		idx := strings.Index(rawURL, "bytes=")
-		prefix := rawURL[:idx]
-		return fmt.Sprintf("%sbytes=%d", prefix, maxBytes)
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Hostname(), "speed.cloudflare.com") || u.Path != "/__down" {
+		return rawURL
 	}
-	return rawURL
+	query := u.Query()
+	if !query.Has("bytes") {
+		return rawURL
+	}
+	query.Set("bytes", fmt.Sprint(maxBytes))
+	u.RawQuery = query.Encode()
+	return u.String()
 }
 
 func (r *Runner) tryDownloadStreams(

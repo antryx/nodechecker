@@ -261,7 +261,7 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			defer func() { <-sem }()
 
 			started := time.Now()
-			res := detectWithRetry(ctx, d, env, time.Duration(timeoutSec)*time.Second, retries)
+			res := detectSafely(ctx, d, env, time.Duration(timeoutSec)*time.Second, retries)
 			elapsed := time.Since(started)
 			res.PlatformID = d.ID
 			res.ColumnName = d.ColumnName
@@ -282,6 +282,16 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 
 	wg.Wait()
 	return results
+}
+
+// A single faulty detector must not terminate the entire run.
+func detectSafely(ctx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) (result Result) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			result = fmtErr(fmt.Errorf("解锁检测内部异常: %v", recovered))
+		}
+	}()
+	return detectWithRetry(ctx, def, env, timeout, retries)
 }
 
 func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) Result {
@@ -312,6 +322,9 @@ func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv,
 
 func isTransientNetError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {

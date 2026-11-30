@@ -258,3 +258,24 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditAmbiguousHTTPStatusIsNotLocked(t *testing.T) {
+	for _, detect := range []func(context.Context, *SharedEnv) Result{
+		detectBilibiliCN, detectYouTube, detectYouTubeCDN, detectGooglePlay,
+	} {
+		env, close := localEnv(t, 429, "rate limited")
+		got := detect(context.Background(), env)
+		close()
+		if got.Status != StatusError {
+			t.Fatalf("429 reported as %+v", got)
+		}
+	}
+}
+
+func TestAuditDetectorPanicIsContained(t *testing.T) {
+	def := PlatformDef{Detect: func(context.Context, *SharedEnv) Result { panic("test panic") }}
+	got := detectSafely(context.Background(), def, nil, time.Second, 0)
+	if got.Status != StatusError || got.Err == nil {
+		t.Fatalf("panic reported as %+v", got)
+	}
+}

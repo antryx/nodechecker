@@ -23,7 +23,7 @@ import (
 	"github.com/user/node-checker/internal/validate"
 )
 
-const AppVersion = "v1.4.2 (Mihomo v1.19.34 Core)"
+const AppVersion = "v1.4.3 (Mihomo v1.19.34 Core)"
 
 func main() {
 	var (

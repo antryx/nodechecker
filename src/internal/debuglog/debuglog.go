@@ -130,7 +130,7 @@ func (s *Sink) Close(summary Summary) error {
 		"",
 		"- `env.txt`：运行环境（系统、CPU、命令行）",
 		"- `failed-nodes.log`：失败节点明细（含逐阶段错误原因）",
-		"- `node-traces/`：每个节点的执行链路（仅 `-debug` 生成）；其中 kernel_logs 是进程级日志，可能混入其他节点。",
+		"- `node-traces/`：每个节点的执行链路（启用诊断日志时生成）；其中 kernel_logs 是进程级日志，可能混入其他节点。",
 		"- `panic.txt`：仅在程序崩溃时生成",
 		"",
 		"## 反馈问题时",

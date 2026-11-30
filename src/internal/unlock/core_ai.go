@@ -278,7 +278,7 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 	if botDetected {
 		gCountry := env.GetGoogleCountry(ctx)
 		if gCountry == "" {
-			return fmtLocked()
+			return fmtErr(fmt.Errorf("Gemini 验证页且无法识别地区"))
 		}
 		a3 := alpha2ToAlpha3(gCountry)
 		if geminiBlockedAlpha3[a3] {
@@ -288,7 +288,7 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 	}
 
 	if code != http.StatusOK {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("Gemini HTTP %d，无法判断地区限制", code))
 	}
 
 	m := reGeminiRegion.FindSubmatch(body)

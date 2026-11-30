@@ -537,8 +537,8 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 func checkCloudflareEnv(res *Result) {
 	for _, env := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
-			res.add(LevelInfo, "env."+env, fmt.Sprintf("检测到系统代理环境变量 %s=%s（程序连接节点时会忽略它，但订阅拉取会受影响）", env, "[已隐藏]"),
-				"如果订阅链接拉取失败或走了不该走的代理，可临时清掉该变量，或用 inputs.sub_proxy 精确指定")
+			res.add(LevelInfo, "env."+env, fmt.Sprintf("检测到系统代理环境变量 %s=%s（程序连接节点和直接拉取订阅时均忽略它）", env, "[已隐藏]"),
+				"如需通过代理拉取订阅，请用 inputs.sub_proxy 精确指定")
 			break
 		}
 	}

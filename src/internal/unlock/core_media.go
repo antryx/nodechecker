@@ -255,7 +255,7 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	if code != http.StatusOK {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("YouTube HTTP %d，无法判断地区限制", code))
 	}
 
 	bodyStr := string(body)
@@ -432,7 +432,7 @@ func detectYouTubeCDN(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	if code != http.StatusOK {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("YouTube CDN HTTP %d，无法判断地区限制", code))
 	}
 	if m := reYTCdnIATA.FindSubmatch(body); len(m) > 1 {
 		return fmtUnlocked(string(m[1]))
@@ -455,7 +455,7 @@ func detectGooglePlay(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	if code != http.StatusOK {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("Google Play HTTP %d，无法判断地区限制", code))
 	}
 	if m := reGooglePlayCountry.FindSubmatch(body); len(m) > 1 {
 		reg := string(m[1])

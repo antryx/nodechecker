@@ -825,7 +825,7 @@ func stripInlineTrailingMeta(link string) (cleaned, meta string) {
 // 能够同时处理 WireGuard, SSR (手动解析) 和 V2Ray/Clash 支持的标准协议 (调用 Mihomo)
 // subURL 用于在猜测协议时提供上下文 (例如文件名包含 socks5)
 //
-// 返回值：(去重后的节点列表, 批次级别去重掉的节点数量)
+// 返回值：(按输入顺序保留的节点列表, 保留兼容的计数值)
 func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any, int) {
 	// 对有明确协议的链接逐条处理，避免标准与扩展解析器重复派发，也保留次序。
 	allExplicit := true
