@@ -2,11 +2,9 @@ package unlock
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -114,40 +112,30 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 	}
 
 	var parsed struct {
-		Country string `json:"country"`
+		Country               string `json:"country"`
+		CookieConsentRequired *bool  `json:"cookie_consent_required"`
 	}
-	if json.Unmarshal(body, &parsed) != nil || !validOpenAIRegion(parsed.Country) {
-		var shape map[string]json.RawMessage
-		kind := "non_object"
-		if json.Unmarshal(body, &shape) == nil && shape != nil {
-			kind = "object_other"
-			for _, key := range []string{"country", "country_code", "is_eu", "status", "error"} {
-				if _, ok := shape[key]; ok {
-					kind = "object_" + key
-					break
-				}
-			}
-		}
-		keys := make([]string, 0, len(shape))
-		for key := range shape {
-			if len(keys) >= 20 {
-				break
-			}
-			sum := sha256.Sum256([]byte(key))
-			keys = append(keys, fmt.Sprintf("%x", sum[:6]))
-		}
-		slices.Sort(keys)
-		return fmtErr(fmt.Errorf("ChatGPT 合规响应缺少有效国家信息 (shape=%s, keyhashes=%s)", kind, strings.Join(keys, ",")))
+	if json.Unmarshal(body, &parsed) != nil {
+		return fmtErr(fmt.Errorf("ChatGPT 合规响应无法解析"))
 	}
-	region := strings.ToUpper(parsed.Country)
 	traceRegion := env.GetChatGPTTraceLoc(ctx)
-	if validOpenAIRegion(traceRegion) && traceRegion != region {
+	region := strings.ToUpper(parsed.Country)
+	source := "openai_compliance"
+	evidence := "合规接口返回国家信息"
+	if !validOpenAIRegion(region) {
+		if parsed.CookieConsentRequired == nil || !validOpenAIRegion(traceRegion) {
+			return fmtErr(fmt.Errorf("ChatGPT 合规响应缺少有效国家信息或地区证据"))
+		}
+		region = traceRegion
+		source = "chatgpt_trace"
+		evidence = "合规接口返回 Cookie 配置，地区来自服务边缘"
+	} else if validOpenAIRegion(traceRegion) && traceRegion != region {
 		return fmtErr(fmt.Errorf("ChatGPT 地区证据不一致：合规接口 %s，服务边缘 %s", region, traceRegion))
 	}
 	if openAIBlockedCountries[region] {
 		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
 	}
-	return Result{Status: StatusUnlocked, Region: region, Evidence: "合规接口返回国家信息", RegionSource: "openai_compliance"}
+	return Result{Status: StatusUnlocked, Region: region, Evidence: evidence, RegionSource: source}
 }
 
 func validOpenAIRegion(region string) bool {
@@ -190,16 +178,8 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 		return &r
 	}
 	status := strings.ToLower(strings.TrimSpace(parsed.Status))
-	if (parsed.OK != nil && !*parsed.OK) || (status != "" && status != "ok" && status != "healthy" && status != "operational") {
-		category := "other"
-		for _, known := range []string{"up", "down", "available", "unavailable", "success", "online", "active", "degraded", "error", "maintenance", "true", "false", "200"} {
-			if status == known {
-				category = known
-				break
-			}
-		}
-		fingerprint := sha256.Sum256([]byte(status))
-		r := fmtErr(fmt.Errorf("ChatGPT 移动端状态不明确 (status=%s, hash=%x)", category, fingerprint[:6]))
+	if (parsed.OK != nil && !*parsed.OK) || (status != "" && status != "ok" && status != "normal" && status != "healthy" && status != "operational") {
+		r := fmtErr(fmt.Errorf("ChatGPT 移动端状态不明确"))
 		return &r
 	}
 	return nil

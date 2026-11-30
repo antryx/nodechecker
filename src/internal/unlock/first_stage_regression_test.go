@@ -95,6 +95,7 @@ func TestFirstStageChatGPTMobileStatusEvidence(t *testing.T) {
 		want bool
 	}{
 		{`{"status":"ok"}`, true},
+		{`{"status":"normal"}`, true},
 		{`{"ok":true}`, true},
 		{`{"ok":false}`, false},
 		{`{"status":"error"}`, false},
@@ -104,6 +105,37 @@ func TestFirstStageChatGPTMobileStatusEvidence(t *testing.T) {
 		got := chatGPTMobileEvidence(http.StatusOK, []byte(tc.body))
 		if (got == nil) != tc.want {
 			t.Errorf("body %s: %+v", tc.body, got)
+		}
+	}
+}
+
+func TestFirstStageChatGPTWebCookieResponseUsesServiceRegion(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want Status
+	}{
+		{`{"cookie_consent_required":false}`, StatusUnlocked},
+		{`{"cookie_consent_required":true}`, StatusUnlocked},
+		{`{}`, StatusError},
+	} {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.Contains(r.URL.Path, "cdn-cgi/trace") {
+				io.WriteString(w, "loc=JP\n")
+			} else {
+				io.WriteString(w, tc.body)
+			}
+		}))
+		tr := srv.Client().Transport.(*http.Transport).Clone()
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tr.DialContext = redirectToLocalServer(srv)
+		got := detectChatGPTWeb(context.Background(), &SharedEnv{BaseTransport: tr})
+		tr.CloseIdleConnections()
+		srv.Close()
+		if got.Status != tc.want {
+			t.Errorf("%s: %+v", tc.body, got)
+		}
+		if tc.want == StatusUnlocked && (got.Region != "JP" || got.RegionSource != "chatgpt_trace") {
+			t.Errorf("missing trace provenance: %+v", got)
 		}
 	}
 }
