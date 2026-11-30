@@ -51,7 +51,7 @@ func TestChatGPTMobileEvidence(t *testing.T) {
 		body string
 		want Status
 	}{
-		{"incidental vpn", 200, `{"notice":"vpn settings are available"}`, StatusUnlocked},
+		{"incidental vpn", 200, `{"notice":"vpn settings are available"}`, StatusError},
 		{"explicit vpn", 403, `{"error":"vpn_detected"}`, StatusLocked},
 		{"unsupported country", 403, `{"error":"unsupported_country"}`, StatusLocked},
 		{"isp restriction", 403, `{"error":"disallowed_isp"}`, StatusLocked},
@@ -154,7 +154,7 @@ func TestTikTokEvidenceAndChallenge(t *testing.T) {
 		{"no region", 200, `<html>no region</html>`, StatusError},
 		{"challenge region", 200, `Just a moment cf_chl {"region":"US"}`, StatusError},
 		{"forbidden", 403, "Forbidden", StatusError},
-		{"policy region", 200, `{"region":"HK"}`, StatusLocked},
+		{"policy region", 200, `{"region":"HK"}`, StatusError},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

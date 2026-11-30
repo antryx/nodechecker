@@ -267,26 +267,37 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			r.cfg.Unlock.Concurrent,
 			r.cfg.Unlock.TimeoutSec,
 			r.cfg.Unlock.Retries,
-			func(platformID, columnName string, status unlock.Status, regionCode, note, errMsg string, elapsed time.Duration) {
+			func(res unlock.Result, elapsed time.Duration) {
 				if tr == nil {
 					return
 				}
-				statusText := "锁定"
-				switch status {
-				case unlock.StatusUnlocked:
+				errMsg := ""
+				if res.Err != nil {
+					errMsg = res.Err.Error()
+				}
+				statusText := "未知"
+				switch res.Outcome() {
+				case "unlocked":
 					statusText = "解锁"
-				case unlock.StatusError:
-					statusText = "错误"
+				case "restricted":
+					statusText = "锁定"
+				case "network_error":
+					statusText = "网络错误"
+				case "skipped":
+					statusText = "未检测"
 				}
 				traceMu.Lock()
 				tr.Unlock = append(tr.Unlock, debuglog.UnlockTraceLine{
-					Platform:  platformID,
-					Column:    columnName,
-					Status:    statusText,
-					Region:    regionCode,
-					Note:      note,
-					Error:     errMsg,
-					ElapsedMs: msSince(time.Now().Add(-elapsed)),
+					Platform:     res.PlatformID,
+					Column:       res.ColumnName,
+					Status:       statusText,
+					Outcome:      res.Outcome(),
+					Evidence:     res.Evidence,
+					RegionSource: res.RegionSource,
+					Region:       res.Region,
+					Note:         res.Note,
+					Error:        errMsg,
+					ElapsedMs:    float64(elapsed.Microseconds()) / 1000,
 				})
 				traceMu.Unlock()
 			},

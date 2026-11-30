@@ -8,7 +8,7 @@ func TestParseNetflixRegionURLNoFabrication(t *testing.T) {
 		{"http://www.netflix.com/de-en/title/70143836", "DE"},
 		{"https://www.netflix.com/it-en/title/70143836", "IT"},
 		{"https://www.netflix.com/ee/title/70143836", "EE"},
-		{"https://www.netflix.com/title/70143836", "US"},
+		{"https://www.netflix.com/title/70143836", ""},
 		{"https://www.netflix.com/browse", ""},
 		{"", ""},
 	}

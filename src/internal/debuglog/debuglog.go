@@ -184,13 +184,16 @@ type Stage struct {
 
 // UnlockTraceLine 单个解锁平台的检测结果
 type UnlockTraceLine struct {
-	Platform  string  `json:"platform"`
-	Column    string  `json:"column"`
-	Status    string  `json:"status"`
-	Region    string  `json:"region,omitempty"`
-	Note      string  `json:"note,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	ElapsedMs float64 `json:"elapsed_ms"`
+	Platform     string  `json:"platform"`
+	Column       string  `json:"column"`
+	Status       string  `json:"status"`
+	Outcome      string  `json:"outcome,omitempty"`
+	Evidence     string  `json:"evidence,omitempty"`
+	RegionSource string  `json:"region_source,omitempty"`
+	Region       string  `json:"region,omitempty"`
+	Note         string  `json:"note,omitempty"`
+	Error        string  `json:"error,omitempty"`
+	ElapsedMs    float64 `json:"elapsed_ms"`
 }
 
 var reUnsafeFileChars = strings.NewReplacer(
@@ -219,6 +222,8 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	for i := range clean.Unlock {
 		clean.Unlock[i].Error = redact.Text(clean.Unlock[i].Error)
 		clean.Unlock[i].Note = redact.Text(clean.Unlock[i].Note)
+		clean.Unlock[i].Evidence = redact.Text(clean.Unlock[i].Evidence)
+		clean.Unlock[i].RegionSource = redact.Text(clean.Unlock[i].RegionSource)
 	}
 	clean.Kernel = append([]string(nil), tr.Kernel...)
 	if len(clean.Kernel) > s.opts.MaxLogLines {

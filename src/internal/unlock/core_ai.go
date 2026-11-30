@@ -107,30 +107,33 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
 	}
 
-	if code < 200 || code >= 400 {
+	if code < 200 || code >= 300 {
 		return fmtErr(fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", code))
 	}
 
-	var parsed map[string]any
-	region := ""
-	if json.Unmarshal(body, &parsed) == nil {
-		if c, ok := parsed["country"].(string); ok && c != "" {
-			region = strings.ToUpper(c)
-		}
+	var parsed struct {
+		Country string `json:"country"`
 	}
-	if region == "" {
-		region = env.GetChatGPTTraceLoc(ctx)
+	if json.Unmarshal(body, &parsed) != nil || !validOpenAIRegion(parsed.Country) {
+		return fmtErr(fmt.Errorf("ChatGPT 合规响应缺少有效国家信息"))
 	}
-	if region == "" {
-		region = env.LandingCountry
+	region := strings.ToUpper(parsed.Country)
+	traceRegion := env.GetChatGPTTraceLoc(ctx)
+	if validOpenAIRegion(traceRegion) && traceRegion != region {
+		return fmtErr(fmt.Errorf("ChatGPT 地区证据不一致：合规接口 %s，服务边缘 %s", region, traceRegion))
 	}
 	if openAIBlockedCountries[region] {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
 	}
-	if code >= 200 && code < 400 {
-		return fmtUnlocked(region)
+	return Result{Status: StatusUnlocked, Region: region, Evidence: "合规接口返回国家信息", RegionSource: "openai_compliance"}
+}
+
+func validOpenAIRegion(region string) bool {
+	if len(region) != 2 {
+		return false
 	}
-	return fmtLocked()
+	region = strings.ToUpper(region)
+	return region[0] >= 'A' && region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z'
 }
 
 // chatGPTMobileRestriction 仅识别明确限制标记；普通文本中的 vpn 不构成证据。
@@ -152,8 +155,21 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 		r := fmtErr(fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
 		return &r
 	}
-	if code < 200 || code >= 400 {
+	if code < 200 || code >= 300 {
 		r := fmtErr(fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", code))
+		return &r
+	}
+	var parsed struct {
+		Status string `json:"status"`
+		OK     *bool  `json:"ok"`
+	}
+	if json.Unmarshal(body, &parsed) != nil || (parsed.OK == nil && parsed.Status == "") {
+		r := fmtErr(fmt.Errorf("ChatGPT 移动端响应缺少可用性证据"))
+		return &r
+	}
+	status := strings.ToLower(strings.TrimSpace(parsed.Status))
+	if (parsed.OK != nil && !*parsed.OK) || (status != "" && status != "ok" && status != "healthy" && status != "operational") {
+		r := fmtErr(fmt.Errorf("ChatGPT 移动端状态不明确"))
 		return &r
 	}
 	return nil
@@ -189,20 +205,15 @@ func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
 		return *result
 	}
 
-	region := fetchCFTraceLoc(ctx, cli, "https://android.chat.openai.com/cdn-cgi/trace")
-	if region == "" {
-		region = env.GetChatGPTTraceLoc(ctx)
-	}
-	if region == "" {
-		region = env.LandingCountry
-	}
+	region := env.GetChatGPTTraceLoc(ctx)
 	if openAIBlockedCountries[region] {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
 	}
-	if code >= 200 && code < 500 {
-		return fmtUnlocked(region)
+	source := ""
+	if region != "" {
+		source = "chatgpt_trace"
 	}
-	return fmtLocked()
+	return Result{Status: StatusUnlocked, Region: region, Evidence: "移动端状态接口返回成功状态", RegionSource: source}
 }
 
 // detectChatGPTIOS 模拟官方 ChatGPT iOS 客户端检测原生 App 可用性（复用并增强 subs-check-pro 逻辑）
@@ -236,20 +247,15 @@ func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
 		return *result
 	}
 
-	region := fetchCFTraceLoc(ctx, cli, "https://ios.chat.openai.com/cdn-cgi/trace")
-	if region == "" {
-		region = env.GetChatGPTTraceLoc(ctx)
-	}
-	if region == "" {
-		region = env.LandingCountry
-	}
+	region := env.GetChatGPTTraceLoc(ctx)
 	if openAIBlockedCountries[region] {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
 	}
-	if code >= 200 && code < 500 {
-		return fmtUnlocked(region)
+	source := ""
+	if region != "" {
+		source = "chatgpt_trace"
 	}
-	return fmtLocked()
+	return Result{Status: StatusUnlocked, Region: region, Evidence: "移动端状态接口返回成功状态", RegionSource: source}
 }
 
 // detectGemini 检测 Google Gemini 可用性与三位地区码（含 /sorry/ 风控自动降级校准）
@@ -274,21 +280,16 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 
-	// 若触发 Google 爬虫验证，降级使用 policies.google.com 国家码判断（参考 subs-check-pro）
 	if botDetected {
-		gCountry := env.GetGoogleCountry(ctx)
-		if gCountry == "" {
-			return fmtErr(fmt.Errorf("Gemini 验证页且无法识别地区"))
-		}
-		a3 := alpha2ToAlpha3(gCountry)
-		if geminiBlockedAlpha3[a3] {
-			return fmtLocked()
-		}
-		return fmtUnlocked(a3)
+		return fmtErr(fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
 	}
 
 	if code != http.StatusOK {
 		return fmtErr(fmt.Errorf("Gemini HTTP %d，无法判断地区限制", code))
+	}
+	lowerBody := strings.ToLower(string(body))
+	if strings.Contains(lowerBody, "cf_chl") || strings.Contains(lowerBody, "just a moment") {
+		return fmtErr(fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
 	}
 
 	m := reGeminiRegion.FindSubmatch(body)
@@ -313,7 +314,7 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 		return fmtUnlocked("")
 	}
 
-	return fmtLocked()
+	return fmtErr(fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
 }
 
 func matchSubTrue(re *regexp.Regexp, body []byte) bool {
@@ -325,10 +326,6 @@ func matchSubTrue(re *regexp.Regexp, body []byte) bool {
 func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(10*time.Second, 5)
 	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
-	if claudeBlockedCountries[loc] {
-		return fmtLocked()
-	}
-
 	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://claude.ai/login", nil, nil, 128*1024)
 	if err != nil {
 		return fmtErr(err)
@@ -346,6 +343,9 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	// 挑战页只能证明受到验证，不能推断已解锁或地区被封。
 	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
 		return fmtErr(fmt.Errorf("Claude 返回验证页，无法确认可用性"))
+	}
+	if claudeBlockedCountries[loc] {
+		return fmtErr(fmt.Errorf("Claude 地区 %s 需进一步确认，静态名单不构成限制证据", loc))
 	}
 	if code == http.StatusOK {
 		return fmtUnlocked(loc)
@@ -373,13 +373,15 @@ func detectCopilot(ctx context.Context, env *SharedEnv) Result {
 	statusCode := resp.StatusCode
 	_ = resp.Body.Close() // 立即关闭流节省流量
 
-	if statusCode >= 400 ||
-		strings.Contains(finalURL, "cn.bing") ||
+	if strings.Contains(finalURL, "cn.bing") ||
 		strings.Contains(finalURL, "blocked") ||
 		strings.Contains(finalURL, "sorry") {
 		return fmtLocked()
 	}
 
+	if statusCode < 200 || statusCode >= 300 {
+		return fmtErr(fmt.Errorf("Copilot HTTP %d，无法确认可用性", statusCode))
+	}
 	apiCode, _, _, apiErr := doRequestRead(ctx, cli, http.MethodGet, "https://copilot.microsoft.com/c/api/user", nil, nil, 16*1024)
 	if apiErr != nil {
 		return fmtErr(apiErr)
@@ -387,7 +389,7 @@ func detectCopilot(ctx context.Context, env *SharedEnv) Result {
 	if apiCode == http.StatusOK || apiCode == http.StatusUnauthorized {
 		return fmtUnlocked(env.LandingCountry)
 	}
-	return Result{Status: StatusUnlocked, Region: env.LandingCountry, Note: "仅网页"}
+	return fmtErr(fmt.Errorf("Copilot API HTTP %d，无法确认可用性", apiCode))
 }
 
 // detectMetaAI 检测 Meta AI 区域可用性
@@ -402,11 +404,13 @@ func detectMetaAI(ctx context.Context, env *SharedEnv) Result {
 	if code == http.StatusForbidden && strings.Contains(lower, "executechallenge") {
 		return Result{Status: StatusError, Err: fmt.Errorf("MetaAI 返回挑战页，无法确认可用性")}
 	}
-	if code >= 400 ||
-		strings.Contains(lower, "not available in your country") ||
+	if strings.Contains(lower, "not available in your country") ||
 		strings.Contains(lower, "meta ai isn't available yet") ||
 		strings.Contains(lower, "geo_blocked") {
 		return fmtLocked()
+	}
+	if code < 200 || code >= 300 {
+		return fmtErr(fmt.Errorf("MetaAI HTTP %d，无法确认可用性", code))
 	}
 	if m := reMetaAILocale.FindSubmatch(body); len(m) > 1 {
 		return fmtUnlocked(string(m[1]))
@@ -414,5 +418,5 @@ func detectMetaAI(ctx context.Context, env *SharedEnv) Result {
 	if strings.Contains(lower, "meta ai") {
 		return fmtUnlocked(env.LandingCountry)
 	}
-	return fmtLocked()
+	return fmtErr(fmt.Errorf("MetaAI 页面缺少可用性证据"))
 }
