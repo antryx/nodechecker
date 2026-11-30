@@ -86,6 +86,32 @@ func startLocalHTTPProxy(t *testing.T) (host string, port int) {
 	return "127.0.0.1", addr.Port
 }
 
+func TestRunAllReportsCancelledQueuedNodesToProgress(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Network.Concurrent = 3
+	runner := &Runner{cfg: cfg}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	entries := []parser.NodeEntry{{Index: 1, Name: "one"}, {Index: 2, Name: "two"}, {Index: 3, Name: "three"}}
+	var progressCount atomic.Int32
+	reports := runner.RunAll(ctx, entries, func(done, total int, report NodeReport) {
+		if done < 1 || done > total || total != len(entries) {
+			t.Errorf("invalid progress = %d/%d", done, total)
+		}
+		progressCount.Add(1)
+	})
+
+	if len(reports) != len(entries) || int(progressCount.Load()) != len(entries) {
+		t.Fatalf("reports=%d progress callbacks=%d, want %d each", len(reports), progressCount.Load(), len(entries))
+	}
+	for i, report := range reports {
+		if report.FailureKind != "cancelled" || report.ErrorMsg != "任务已取消" {
+			t.Errorf("report %d = %+v, want cancelled", i, report)
+		}
+	}
+}
+
 func TestEndToEndRunnerStrictCountAndMetrics(t *testing.T) {
 	// 1. 启动本地模拟探测目标与 4MB 测速载荷服务
 	payload := bytes.Repeat([]byte("A"), 4*1024*1024)

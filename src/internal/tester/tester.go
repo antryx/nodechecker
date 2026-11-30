@@ -135,7 +135,12 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 			defer wg.Done()
 			for idx := range jobCh {
 				if ctx.Err() != nil {
-					reports[idx] = deadReportKind(entries[idx], "任务已取消", "cancelled")
+					rep := deadReportKind(entries[idx], "任务已取消", "cancelled")
+					reports[idx] = rep
+					cur := int(doneCount.Add(1))
+					if onProgress != nil {
+						onProgress(cur, total, rep)
+					}
 					continue
 				}
 				rep := r.testSingleNode(ctx, entries[idx])
