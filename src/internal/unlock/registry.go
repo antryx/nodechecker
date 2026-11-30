@@ -356,6 +356,9 @@ func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv,
 	attempts := max(retries+1, 1)
 
 	for i := range attempts {
+		if err := parentCtx.Err(); err != nil {
+			return Result{Status: StatusSkipped, Err: err}
+		}
 		if i > 0 {
 			backoff := time.Duration(i*250)*time.Millisecond + time.Duration(rand.IntN(250))*time.Millisecond
 			select {
