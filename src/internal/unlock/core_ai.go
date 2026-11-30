@@ -115,7 +115,18 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 		Country string `json:"country"`
 	}
 	if json.Unmarshal(body, &parsed) != nil || !validOpenAIRegion(parsed.Country) {
-		return fmtErr(fmt.Errorf("ChatGPT 合规响应缺少有效国家信息"))
+		var shape map[string]json.RawMessage
+		kind := "non_object"
+		if json.Unmarshal(body, &shape) == nil && shape != nil {
+			kind = "object_other"
+			for _, key := range []string{"country", "country_code", "is_eu", "status", "error"} {
+				if _, ok := shape[key]; ok {
+					kind = "object_" + key
+					break
+				}
+			}
+		}
+		return fmtErr(fmt.Errorf("ChatGPT 合规响应缺少有效国家信息 (shape=%s)", kind))
 	}
 	region := strings.ToUpper(parsed.Country)
 	traceRegion := env.GetChatGPTTraceLoc(ctx)
@@ -169,7 +180,14 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 	}
 	status := strings.ToLower(strings.TrimSpace(parsed.Status))
 	if (parsed.OK != nil && !*parsed.OK) || (status != "" && status != "ok" && status != "healthy" && status != "operational") {
-		r := fmtErr(fmt.Errorf("ChatGPT 移动端状态不明确"))
+		category := "other"
+		for _, known := range []string{"up", "down", "available", "unavailable", "success", "online", "active", "degraded", "error", "maintenance", "true", "false", "200"} {
+			if status == known {
+				category = known
+				break
+			}
+		}
+		r := fmtErr(fmt.Errorf("ChatGPT 移动端状态不明确 (status=%s)", category))
 		return &r
 	}
 	return nil
