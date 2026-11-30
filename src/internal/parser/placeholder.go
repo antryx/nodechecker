@@ -17,11 +17,19 @@ var placeholderHints = []string{
 	"邀请码", "加群", "客服", "续费", "购买套餐", "试用期",
 }
 
-// realNodeHints 真实节点名几乎总带线路/地区标记。只要命中这些词，
-// 即使同时含提示词也按真实节点处理（避免把「香港官网专线」这类误判）。
-// 注意：这里刻意不放「GB」「倍」等流量/倍率词，否则「剩余流量：72.04 GB」会被当成真实节点。
-var realNodeHints = []string{
+// lineHints 真实节点名几乎总带线路标记。命中这些词时按真实节点处理，
+// 避免把「香港官网专线」这类误判。注意这里刻意不放「GB」「倍」等流量/倍率词，
+// 否则「剩余流量：72.04 GB」会被当成真实节点。
+var lineHints = []string{
 	"专线", "中转", "直连", "隧道", "节点", "入口", "家宽", "原生", "落地", "倍率",
+}
+
+// instructionalHints 是「操作指令」类文案，出现即基本可以确定是通知而不是节点名。
+// 优先级高于 lineHints：机场常写「联通移动用中转，全红更新订阅」这种既含线路词
+// 又是通知的句子。
+var instructionalHints = []string{
+	"更新订阅", "订阅地址", "订阅链接", "发布页", "防失联", "官网地址",
+	"邀请码", "加群", "客服",
 }
 
 // regionHints 只收录中文地区名：两位字母缩写（US/HK…）与「GB」等流量单位、
@@ -55,13 +63,19 @@ func IsPlaceholderNode(name string) bool {
 		return false
 	}
 
-	for _, h := range realNodeHints {
-		if strings.Contains(n, h) {
+	// 地区名是最硬的证据：带地区的几乎都是真实节点
+	for _, r := range regionHints {
+		if strings.Contains(n, r) {
 			return false
 		}
 	}
-	for _, r := range regionHints {
-		if strings.Contains(n, r) {
+	for _, h := range instructionalHints {
+		if strings.Contains(n, h) {
+			return true
+		}
+	}
+	for _, h := range lineHints {
+		if strings.Contains(n, h) {
 			return false
 		}
 	}
