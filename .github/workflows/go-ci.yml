@@ -10,13 +10,16 @@ on:
       - 'src/**'
       - '.github/workflows/go-ci.yml'
 
+# 最小权限：顶层只读；仅 test 任务需要向失败报告创建 issue 时，在任务级授予 issues: write
 permissions:
   contents: read
-  issues: write
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     defaults:
       run:
         shell: bash
@@ -31,6 +34,9 @@ jobs:
           go-version-file: src/go.mod
           cache: true
           cache-dependency-path: src/go.sum
+
+      - name: Verify modules
+        run: go mod verify 2>&1 | tee "$RUNNER_TEMP/ci-modverify.txt"
 
       - name: Check formatting
         run: |

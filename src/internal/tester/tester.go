@@ -258,6 +258,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			LandingIP:                   rep.LandingIP,
 			LandingCountry:              country,
 			DistinguishNetflixOriginals: r.cfg.Unlock.NetflixDistinguishOriginals,
+			IPApiURL:                    r.cfg.Unlock.IPApiURL,
 		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(

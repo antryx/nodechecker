@@ -351,10 +351,15 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	}()
 
 	// 数据源 2：ip-api.com（含 reverse 反向域名 PTR、isp、org、mobile、proxy、hosting）
+	// 端点可通过 UnlockConfig.IPApiURL 覆盖（如付费 Pro HTTPS 端点），默认免费明文 HTTP。
+	defaultIPApiURL := "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
+	apiURL := strings.TrimSpace(e.IPApiURL)
+	if apiURL == "" {
+		apiURL = defaultIPApiURL
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		apiURL := "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
 		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, apiURL, map[string]string{
 			"Accept": "application/json",
 		}, nil, 16*1024)

@@ -195,6 +195,8 @@ type SharedEnv struct {
 	LandingIP                   string
 	LandingCountry              string
 	DistinguishNetflixOriginals bool
+	// IPApiURL ip-api.com 兼容端点（为空时回退到免费明文 HTTP 端点）
+	IPApiURL string
 
 	googleOnce    sync.Once
 	googleCountry string

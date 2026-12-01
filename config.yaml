@@ -121,6 +121,10 @@ unlock:
   timeout_sec: 10
   # 遇到瞬时网络超时/连接重置时的自动重试次数（明确锁区 HTTP 响应不会重复浪费请求）
   retries: 2
+  # IP 情报端点（ip-api.com 协议兼容，用于 PTR/isp/org/mobile/proxy/hosting 判定）
+  # 免费版 ip-api.com 仅支持明文 HTTP（HTTPS 需付费 Pro 版），中间人可见/篡改其内容；
+  # 介意时改为 "https://pro.ip-api.com/json/?key=你的KEY&fields=..." 或返回 ip-api 兼容 JSON 的镜像
+  # ip_api_url: "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
   # 旧配置 netflix_distinguish_originals 已弃用：页面探针无法可靠证明“仅自制”。
 
   # 按顺序启用并输出到 CSV 表头的检测平台 ID（想测哪些就保留/取消注释哪些）：
