@@ -1,21 +1,18 @@
 name: Unlock Compare
 
-# 临时实测对比工作流（用完删除）：同一批订阅分别用
+# 临时实测对比工作流（用完删除）：同一订阅分别用
 #   - nodechecker（本仓库，仅 chatgpt_web/android/ios，minimal config）
 #   - MediaUnlockTest（-test ChatGPT）
 #   - oneclickvirt/UnlockTests（-test ChatGPT -json）
 #   - Peters-Pans/streamprobe（openai 子命令）
 #   - AnixOps-speedtest（-sub 直连，-skip-* 跳过其他检测，仅服务可达性）
-#   - NekoSpeed（-tests ai）
-# 订阅链接仅作为触发参数/Secret 传入，绝不写入文件或 issue（输出仅保留「序号 + 代理类型」）。
-# 支持 COMPARE_SUBSCRIPTION_URL 中每行一条订阅（也容忍英文逗号分隔）：
-# 对每条订阅分别跑 nodechecker / anixops / nekospeed / mihomo 桥 + 逐节点桥测试，
-# 最后为每条订阅单独创建一条结果 issue。
+# 订阅链接仅作为触发参数传入，绝不写入文件或 issue。
+# 节点只以「序号 + 代理类型」标识，不含节点名/服务器/密码。
 on:
   workflow_dispatch:
     inputs:
       subscription_url:
-        description: "订阅链接（仅本次运行使用，不会提交；每行一条或以英文逗号分隔多条）"
+        description: "订阅链接（仅本次运行使用，不会提交）"
         required: true
         type: string
   push:
@@ -30,32 +27,23 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Require subscription URL(s)
+      - name: Require subscription URL
         env:
           SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
         run: |
           set -e
-          mkdir -p .scratch-compare output
-          python3 - <<'PY'
-          import os, re
-          raw = os.environ['SUBSCRIPTION_URL']
-          chunks = re.split(r'[\r\n,]+', raw)
-          subs = [c.strip() for c in chunks if c.strip()]
-          if not subs:
-              print('::error::缺少订阅链接：workflow_dispatch 需传 subscription_url，或先设置 COMPARE_SUBSCRIPTION_URL secret')
-              open('.scratch-compare/url_missing', 'w').close()
-              raise SystemExit(1)
-          with open('.scratch-compare/subs.txt', 'w', encoding='utf-8') as f:
-              f.write('\n'.join(subs))
-          with open('.scratch-compare/subs_count', 'w', encoding='utf-8') as f:
-              f.write(str(len(subs)))
-          print('subscriptions detected:', len(subs))
-          PY
+          mkdir -p .scratch-compare
+          if [ -z "${SUBSCRIPTION_URL}" ]; then
+            echo "::error::缺少订阅链接：workflow_dispatch 需传 subscription_url，或先设置 COMPARE_SUBSCRIPTION_URL secret"
+            touch .scratch-compare/url_missing
+            exit 1
+          fi
+          echo "subscription URL OK (length ${#SUBSCRIPTION_URL})"
 
       - name: Install CJK fonts (NekoSpeed PNG rendering)
         run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
@@ -108,30 +96,33 @@ jobs:
           print('minimal config written')
           PY
 
-      - name: Run nodechecker / AnixOps / NekoSpeed (each subscription)
-        run: |
-          COUNT=$(cat .scratch-compare/subs_count)
-          mapfile -t SUBS < .scratch-compare/subs.txt
-          fail=0
-          for i in $(seq 1 "$COUNT"); do
-            SUB="${SUBS[$((i-1))]}"
-            echo "============================="
-            echo "subscription $i/$COUNT"
-            echo "============================="
-            if ./bin/node-checker-linux -u "$SUB" -c .scratch-compare/minimal.yaml -o "output/compare_$i.csv" --no-progress --no-color 2>&1 | tail -8; then
-              ls -lh output/ || true
-            else
-              echo "NODECHECKER_FAILED_$i" | tee .scratch-compare/nodechecker_$i.fail
-              fail=1
-            fi
-            ./bin/anixops -sub "$SUB" -skip-latency -skip-speed -skip-topo -skip-iprisk -skip-dns -skip-ssh -redact -no-ats -no-sign -format json -o ".scratch-compare/anixops_$i.json" -q 2>&1 | tail -3 || touch ".scratch-compare/anixops_$i.fail"
-            ./bin/nekospeed -sub "$SUB" -tests ai -concurrency 4 -o ".scratch-compare/nekospeed_out_$i" -name "cmp$i" 2>&1 | tail -5 || touch ".scratch-compare/nekospeed_$i.fail"
-          done
-          exit $fail
-
-      - name: Per-subscription mihomo bridge + per-node tests (ChatGPT)
-        if: ${{ !cancelled() && hashFiles('.scratch-compare/url_missing') == '' }}
+      - name: Run nodechecker (ChatGPT-only, whole subscription)
         env:
+          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
+        run: |
+          set -e
+          ./bin/node-checker-linux -u "$SUBSCRIPTION_URL" -c .scratch-compare/minimal.yaml -o output/compare.csv --no-progress --no-color 2>&1 | tail -20
+          ls -lh output/
+
+      - name: Run AnixOps-speedtest (availability only)
+        env:
+          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
+        run: |
+          set -e
+          ./bin/anixops -sub "$SUBSCRIPTION_URL" -skip-latency -skip-speed -skip-topo -skip-iprisk -skip-dns -skip-ssh -redact -no-ats -no-sign -format json -o .scratch-compare/anixops.json -q 2>&1 | tail -5 || echo "ANIXOPS_FAILED=1" > .scratch-compare/anixops.fail
+          ls -lh .scratch-compare/ || true
+
+      - name: Run NekoSpeed (AI unlock only)
+        env:
+          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
+        run: |
+          set -e
+          ./bin/nekospeed -sub "$SUBSCRIPTION_URL" -tests ai -concurrency 4 -o .scratch-compare/nekospeed_out -name cmp 2>&1 | tail -8 || echo "NEKO_FAILED=1" > .scratch-compare/nekospeed.fail
+          ls -lh .scratch-compare/nekospeed_out/ || true
+
+      - name: Start mihomo bridge with the subscription
+        env:
+          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
@@ -142,29 +133,20 @@ jobs:
           curl -sSL -o /tmp/mihomo.gz "https://github.com/MetaCubeX/mihomo/releases/download/${TAG}/${ASSET}"
           gunzip -f /tmp/mihomo.gz
           install -m 0755 /tmp/mihomo ./mihomo
-          COUNT=$(cat .scratch-compare/subs_count)
-          mapfile -t SUBS < .scratch-compare/subs.txt
-          for i in $(seq 1 "$COUNT"); do
-            SUB="${SUBS[$((i-1))]}"
-            echo "============================="
-            echo "bridge subscription $i/$COUNT"
-            echo "============================="
-            pkill -x mihomo || true
-            sleep 2
-            SUBID="$i" SUB="$SUB" python3 - <<'PY'
+          python3 - <<'PY'
           import json, os
-          idx = os.environ['SUBID']
-          sub_yaml = json.dumps(os.environ['SUB'])  # JSON 字符串是 YAML 双引号字符串的合法子集
+          sub = os.environ['SUBSCRIPTION_URL']
+          sub_yaml = json.dumps(sub)  # JSON 字符串是 YAML 双引号字符串的合法子集
           cfg = f"""mixed-port: 7890
           mode: rule
           log-level: warning
           allow-lan: false
           external-controller: 127.0.0.1:9090
           proxy-providers:
-            cmp{idx}:
+            cmp:
               type: http
               url: {sub_yaml}
-              path: ./.scratch-compare/provider_{idx}.yaml
+              path: ./.scratch-compare/provider.yaml
               interval: 86400
               health-check:
                 enable: false
@@ -173,106 +155,97 @@ jobs:
           proxy-groups:
             - name: TST
               type: select
-              use: [cmp{idx}]
+              use: [cmp]
           rules:
             - MATCH,TST
           """
           open('mihomo.yaml', 'w', encoding='utf-8').write(cfg)
           PY
-            rm -f ".scratch-compare/provider_$i.yaml"
-            nohup ./mihomo -d . -f mihomo.yaml > ".scratch-compare/mihomo_$i.log" 2>&1 &
-            for j in $(seq 1 60); do curl -s -m 2 http://127.0.0.1:9090/version >/dev/null && break; sleep 1; done
-            curl -s -m 2 http://127.0.0.1:9090/version || { echo "mihomo 未就绪 (subscription $i)"; continue; }
-            for j in $(seq 1 90); do
-              NNODES=$(curl -s -m 2 http://127.0.0.1:9090/proxies | python3 -c "import sys,json;d=json.load(sys.stdin);print(len(d.get('proxies',{}).get('TST',{}).get('all',[])))" 2>/dev/null)
-              echo "provider nodes: ${NNODES:-0}"; [ "${NNODES:-0}" -gt 0 ] && break; sleep 2
-            done
-            SUBID="$i" python3 - <<'PY'
-          import json, os, urllib.request
-          idx = os.environ['SUBID']
+          nohup ./mihomo -d . -f mihomo.yaml > .scratch-compare/mihomo.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -m 2 http://127.0.0.1:9090/version >/dev/null && break; sleep 1; done
+          curl -s -m 2 http://127.0.0.1:9090/version || { echo 'mihomo 未就绪'; exit 1; }
+          for i in $(seq 1 90); do
+            COUNT=$(curl -s -m 2 http://127.0.0.1:9090/proxies | python3 -c "import sys,json;d=json.load(sys.stdin);print(len(d.get('proxies',{}).get('TST',{}).get('all',[])))" 2>/dev/null)
+            echo "provider nodes: $COUNT"; [ "${COUNT:-0}" -gt 0 ] && break; sleep 2
+          done
+          python3 - <<'PY'
+          import json, urllib.request
           d = json.load(urllib.request.urlopen('http://127.0.0.1:9090/proxies'))
           t = d['proxies']['TST']
           try:
-              pdata = json.load(urllib.request.urlopen(f'http://127.0.0.1:9090/providers/proxies/cmp{idx}'))
+              pdata = json.load(urllib.request.urlopen('http://127.0.0.1:9090/providers/proxies/cmp'))
               typemap = {x.get('name'): x.get('type') for x in pdata.get('proxies', [])}
           except Exception as e:
               print('provider type lookup failed:', e)
               typemap = {}
           nodes = []
           for n in t.get('all', []):
-              typ = typemap.get(n) or d['proxies'].get(n, {}).get('type', '?')
-              nodes.append({'name': n, 'type': typ})
-          with open(f'.scratch-compare/nodes_{idx}.json', 'w', encoding='utf-8') as f:
-              f.write(json.dumps(nodes, ensure_ascii=False))
-          print(f'nodes: {len(nodes)} typed: {sum(1 for x in nodes if x["type"] != "?")}')
+            typ = typemap.get(n) or d['proxies'].get(n, {}).get('type', '?')
+            nodes.append({'name': n, 'type': typ})
+          open('.scratch-compare/nodes.json', 'w', encoding='utf-8').write(json.dumps(nodes, ensure_ascii=False))
+          print('nodes:', len(nodes), 'typed:', sum(1 for x in nodes if x['type'] != '?'))
           PY
-            SUBID="$i" python3 - <<'PY'
-          import json, os, subprocess, time, urllib.request
-          idx = os.environ['SUBID']
-          nodes = json.load(open(f'.scratch-compare/nodes_{idx}.json'))
-          out = []
-          for n, node in enumerate(nodes, 1):
-              req = urllib.request.Request('http://127.0.0.1:9090/proxies/TST', method='PUT',
-                                           data=json.dumps({'name': node['name']}).encode(),
-                                           headers={'Content-Type': 'application/json'})
-              try:
-                  urllib.request.urlopen(req, timeout=5).read()
-              except Exception:
-                  out.append((n, node['type'], '[switch-failed]', '', ''))
-                  continue
-              time.sleep(1.5)
-              def run(cmd, timeout):
-                  try:
-                      r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-                      return (r.stdout or '') + (r.stderr or '')
-                  except subprocess.TimeoutExpired:
-                      return '[timeout]'
-              tools = {}
-              tools['mut'] = run(['./bin/unlock-test', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890'], 45)
-              tools['ut']  = run(['./bin/ut', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890', '-json', '-m', '4'], 60)
-              tools['sp']  = run(['./bin/streamprobe', '-p', 'http://127.0.0.1:7890', 'openai', '--json'], 45)
-              out.append((n, node['type'], tools['mut'].strip(), tools['ut'].strip(), tools['sp'].strip()))
-              print(f'node {n}/{len(nodes)} done')
-          with open(f'.scratch-compare/bridge_results_{idx}.json', 'w', encoding='utf-8') as f:
-              json.dump(out, f, ensure_ascii=False)
-          PY
-            pkill -x mihomo || true
-          done
 
-      - name: Publish comparison issues (one per subscription)
+      - name: Per-node bridge tests (ChatGPT)
+        run: |
+          set -e
+          N=$(python3 -c "import json;print(len(json.load(open('.scratch-compare/nodes.json'))))")
+          echo "bridged nodes: $N"
+          python3 - <<'PY'
+          import json, subprocess, time, urllib.request
+          nodes = json.load(open('.scratch-compare/nodes.json'))
+          out = []
+          for i, node in enumerate(nodes, 1):
+            req = urllib.request.Request('http://127.0.0.1:9090/proxies/TST', method='PUT',
+                                         data=json.dumps({'name': node['name']}).encode(),
+                                         headers={'Content-Type': 'application/json'})
+            try:
+                urllib.request.urlopen(req, timeout=5).read()
+            except Exception as e:
+                out.append((i, node['type'], '[switch-failed]', '', ''))
+                continue
+            time.sleep(1.5)
+            tools = {}
+            def run(cmd, timeout):
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+                    return (r.stdout or '') + (r.stderr or '')
+                except subprocess.TimeoutExpired:
+                    return '[timeout]'
+            tools['mut'] = run(['./bin/unlock-test', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890'], 45)
+            tools['ut']  = run(['./bin/ut', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890', '-json', '-m', '4'], 60)
+            tools['sp']  = run(['./bin/streamprobe', '-p', 'http://127.0.0.1:7890', 'openai', '--json'], 45)
+            out.append((i, node['type'], tools['mut'].strip(), tools['ut'].strip(), tools['sp'].strip()))
+            print(f'node {i}/{len(nodes)} done')
+          with open('.scratch-compare/bridge_results.json', 'w', encoding='utf-8') as f:
+            json.dump(out, f, ensure_ascii=False)
+          PY
+
+      - name: Publish comparison to issue
         if: always() && hashFiles('.scratch-compare/url_missing') == ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          RUN_ID: ${{ github.run_id }}
         run: |
-          COUNT=$(cat .scratch-compare/subs_count)
-          for i in $(seq 1 "$COUNT"); do
-            SUBID="$i" python3 - <<'PY'
+          python3 - <<'PY'
           import csv, glob, json, os, pathlib, re
-          idx = os.environ['SUBID']
           ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
           MAX = 60000
-          RUN_URL = os.environ['RUN_URL']
-          RUN_ID = os.environ['RUN_ID']
-          parts = [f"ChatGPT 同订阅实测对比（订阅 {idx}）：{RUN_URL}",
+          parts = [f"ChatGPT 同订阅实测对比：{os.environ['RUN_URL']}",
                    "节点顺序与订阅一致（nodechecker CSV / mihomo 提供者顺序）。节点不含名称/服务器，仅序号+代理类型。",
                    ""]
-          csv_path = f'output/compare_{idx}.csv'
-          if pathlib.Path(csv_path).exists():
-              rows = list(csv.DictReader(open(csv_path, encoding='utf-8-sig')))
+          csv_files = glob.glob('output/*.csv')
+          if csv_files:
+              rows = list(csv.DictReader(open(csv_files[0], encoding='utf-8-sig')))
               parts.append('### nodechecker（本仓库，chatgpt 三列）')
               for j, r in enumerate(rows, 1):
                   parts.append(f"{j}. {r['协议']}: web={r['ChatGPT网页']} android={r['ChatGPT安卓']} ios={r['ChatGPT_iOS']}")
-          else:
-              parts.append(f'### nodechecker：本订阅运行失败（见 Actions 日志；compare_{idx}.csv 未生成）')
-          bridge_path = f'.scratch-compare/bridge_results_{idx}.json'
-          if pathlib.Path(bridge_path).exists():
-              bridge = json.load(open(bridge_path))
+          try:
+              bridge = json.load(open('.scratch-compare/bridge_results.json'))
               parts.append('### MediaUnlockTest / UnlockTests / streamprobe')
-              for n, typ, mut, ut, sp in bridge:
-                  parts.append(f'#### node {n}（{typ}）')
+              for i, typ, mut, ut, sp in bridge:
+                  parts.append(f'#### node {i}（{typ}）')
                   parts.append('MUT: ' + re.sub(r'\s+', ' ', ANSI.sub('', mut))[:400])
                   u = ANSI.sub('', ut)
                   try:
@@ -284,16 +257,16 @@ jobs:
                       ut_s = re.sub(r'\s+', ' ', u)[:200]
                   parts.append('UT : ' + ut_s)
                   s = ANSI.sub('', sp)
-                  k = s.find('[')
-                  if k > 0:
-                      s = s[k:]
+                  i = s.find('[')
+                  if i > 0:
+                      s = s[i:]
                   parts.append('SP : ' + re.sub(r'\s+', ' ', s)[:400])
-          else:
-              parts.append('### 桥接逐节点结果缺失（mihomo 桥未完成或订阅为空）')
-          anix_path = pathlib.Path(f'.scratch-compare/anixops_{idx}.json')
-          if anix_path.exists():
+          except Exception as e:
+              parts.append(f'bridge 结果缺失: {e}')
+          anix = pathlib.Path('.scratch-compare/anixops.json')
+          if anix.exists():
               try:
-                  data = json.loads(anix_path.read_text(encoding='utf-8', errors='replace'))
+                  data = json.loads(anix.read_text(encoding='utf-8', errors='replace'))
                   results = data.get('results', data if isinstance(data, list) else [])
                   clean = [{'index': r.get('index'), 'type': r.get('type'), 'availability': r.get('availability')} for r in results]
                   parts.append('### AnixOps-speedtest（availability-only；已剥离节点名/服务器/端口，仅保留序号+协议+可达性）')
@@ -302,9 +275,9 @@ jobs:
                   parts.append('```')
               except Exception as e:
                   parts.append(f'### AnixOps-speedtest 输出解析失败: {e}')
-          elif pathlib.Path(f'.scratch-compare/anixops_{idx}.fail').exists():
+          elif pathlib.Path('.scratch-compare/anixops.fail').exists():
               parts.append('### AnixOps-speedtest 运行失败（见 Actions 日志）')
-          neko_files = glob.glob(f'.scratch-compare/nekospeed_out_{idx}/*_result.json')
+          neko_files = glob.glob('.scratch-compare/nekospeed_out/*_result.json')
           if neko_files:
               try:
                   data = json.loads(open(neko_files[0], encoding='utf-8').read())
@@ -319,14 +292,13 @@ jobs:
                   parts.append('```')
               except Exception as e:
                   parts.append(f'### NekoSpeed 输出解析失败: {e}')
-          elif pathlib.Path(f'.scratch-compare/nekospeed_{idx}.fail').exists():
+          elif pathlib.Path('.scratch-compare/nekospeed.fail').exists():
               parts.append('### NekoSpeed 运行失败（见 Actions 日志）')
           for name in ('MediaUnlockTest', 'UnlockTests', 'streamprobe', 'AnixOps-speedtest', 'NekoSpeed', 'mihomo'):
               p = pathlib.Path(f'.scratch-compare/{name}.rev')
               if p.exists():
                   parts.append(f'{name} @ {p.read_text().strip()}')
           body = '\n'.join(parts)
-          open(f'/tmp/compare_issue_{idx}.md', 'w', encoding='utf-8').write(body[:MAX])
+          open('/tmp/compare_issue.md', 'w', encoding='utf-8').write(body[:MAX])
           PY
-            gh issue create --title "ChatGPT 解锁实测对比 $RUN_ID s$i" --body-file "/tmp/compare_issue_$i.md"
-          done
+          gh issue create --title "ChatGPT 解锁实测对比 $GITHUB_RUN_ID" --body-file /tmp/compare_issue.md
