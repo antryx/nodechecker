@@ -15,6 +15,10 @@ on:
         description: "订阅链接（仅本次运行使用，不会提交）"
         required: true
         type: string
+  push:
+    branches: ['arena/cfcd4580-nodechecker']
+    paths:
+      - '.github/workflows/unlock-compare.yml'
 
 permissions:
   contents: read
@@ -27,6 +31,19 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Require subscription URL
+        env:
+          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
+        run: |
+          set -e
+          mkdir -p .scratch-compare
+          if [ -z "${SUBSCRIPTION_URL}" ]; then
+            echo "::error::缺少订阅链接：workflow_dispatch 需传 subscription_url，或先设置 COMPARE_SUBSCRIPTION_URL secret"
+            touch .scratch-compare/url_missing
+            exit 1
+          fi
+          echo "subscription URL OK (length ${#SUBSCRIPTION_URL})"
 
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
@@ -76,7 +93,7 @@ jobs:
 
       - name: Run nodechecker (ChatGPT-only, whole subscription)
         env:
-          SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
+          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
         run: |
           set -e
           ./bin/node-checker-linux -u "$SUBSCRIPTION_URL" -c .scratch-compare/minimal.yaml -o output/compare.csv --no-progress --no-color 2>&1 | tail -20
@@ -84,7 +101,7 @@ jobs:
 
       - name: Run AnixOps-speedtest (availability only)
         env:
-          SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
+          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
         run: |
           set -e
           ./bin/anixops -sub "$SUBSCRIPTION_URL" -skip-latency -skip-speed -skip-topo -skip-iprisk -skip-dns -skip-ssh -redact -no-ats -no-sign -format json -o .scratch-compare/anixops.json -q 2>&1 | tail -5 || echo "ANIXOPS_FAILED=1" > .scratch-compare/anixops.fail
@@ -92,7 +109,7 @@ jobs:
 
       - name: Start mihomo bridge with the subscription
         env:
-          SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
+          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
@@ -186,7 +203,7 @@ jobs:
           PY
 
       - name: Publish comparison to issue
-        if: always()
+        if: always() && hashFiles('.scratch-compare/url_missing') == ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
