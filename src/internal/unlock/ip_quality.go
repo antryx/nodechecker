@@ -64,6 +64,7 @@ type IPProfile struct {
 	// 原始探测源成功标记与信号
 	HasIPPure    bool
 	HasIPAPI     bool
+	HasIPInfo    bool // ipinfo.io（免费 HTTPS 伴生源）
 	HasWHOIS     bool
 	RawRes       bool // ippure isResidential
 	RawMobile    bool // ip-api mobile
@@ -259,7 +260,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 			entry.profile = e.buildIPProfile(ctx)
 		})
 		if entry.profile != nil {
-			if !entry.profile.HasIPPure && !entry.profile.HasIPAPI && !entry.profile.HasWHOIS && entry.profile.FraudScore < 0 {
+			if !entry.profile.HasIPPure && !entry.profile.HasIPAPI && !entry.profile.HasIPInfo && !entry.profile.HasWHOIS && entry.profile.FraudScore < 0 {
 				// 一次超时或无数据不能永久污染其他节点，后续调用可重试。
 				ipProfileCache.CompareAndDelete(cacheKey, entry)
 			}
@@ -351,10 +352,15 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	}()
 
 	// 数据源 2：ip-api.com（含 reverse 反向域名 PTR、isp、org、mobile、proxy、hosting）
+	// 端点可通过 UnlockConfig.IPApiURL 覆盖（如付费 Pro HTTPS 端点），默认免费明文 HTTP。
+	defaultIPApiURL := "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
+	apiURL := strings.TrimSpace(e.IPApiURL)
+	if apiURL == "" {
+		apiURL = defaultIPApiURL
+	}
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		apiURL := "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
 		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, apiURL, map[string]string{
 			"Accept": "application/json",
 		}, nil, 16*1024)
@@ -405,6 +411,87 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		p.RawHosting = res.Hosting
 		p.RawProxy = res.Proxy
 	}()
+
+	// 数据源 2b：ipinfo.io（免费 HTTPS 伴生源，约 5 万次/月，无需 key）
+	// 与 ip-api 并发双查，互相印证；响应缺 ip/country/org 视为本源无数据，不影响 ip-api 结果。
+	{
+		url := strings.TrimSpace(e.IPHTTPSURL)
+		enabled := !strings.EqualFold(url, "off") // 显式 off 关闭本源
+		if url == "" || strings.EqualFold(url, "off") {
+			url = "https://ipinfo.io/json"
+		}
+		if initialIP != "" {
+			// 支持在端点模板中显式带 {ip} 占位符（如自定义镜像 https://example.com/api/{ip}）
+			url = strings.ReplaceAll(url, "{ip}", initialIP)
+		}
+		if strings.Contains(url, "{ip}") {
+			// 模板要求已知落地 IP，但本次检测尚未拿到 → 跳过本源（不阻断 ip-api/WHOIS）
+			enabled = false
+		}
+		if enabled {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, url, map[string]string{
+					"Accept": "application/json",
+				}, nil, 16*1024)
+				if err != nil || code != http.StatusOK {
+					return
+				}
+				var res struct {
+					IP       string `json:"ip"`
+					Hostname string `json:"hostname"`
+					City     string `json:"city"`
+					Region   string `json:"region"`
+					Country  string `json:"country"`
+					Org      string `json:"org"` // 形如 "AS15169 Google LLC"
+				}
+				if json.Unmarshal(body, &res) != nil {
+					return
+				}
+				// ipinfo.io 限速/错误时返回 429 状态码的 JSON（{"status":429,...}），该形状没有 ip 字段，这里自然丢弃
+				if strings.TrimSpace(res.IP) == "" {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if !acceptProfileSourceIP(p.IP, res.IP) {
+					return
+				}
+				p.HasIPInfo = true
+				if p.IP == "" && res.IP != "" {
+					p.IP = strings.TrimSpace(res.IP)
+				}
+				if p.LandingCountry == "" && res.Country != "" {
+					p.LandingCountry = strings.ToUpper(strings.TrimSpace(res.Country))
+				}
+				if p.ReverseDNS == "" && res.Hostname != "" {
+					p.ReverseDNS = strings.ToLower(strings.TrimSpace(res.Hostname))
+				}
+				if org := strings.TrimSpace(res.Org); org != "" {
+					if m := reASNNum.FindStringSubmatch(org); len(m) > 1 {
+						if p.ASN == 0 {
+							p.ASN, _ = strconv.Atoi(m[1])
+						}
+					}
+					if idx := strings.IndexByte(org, ' '); idx > 0 {
+						rest := strings.TrimSpace(org[idx+1:])
+						if rest != "" {
+							if p.ASOrg == "" {
+								p.ASOrg = rest
+							}
+							if p.OrgName == "" {
+								p.OrgName = rest
+							}
+							if p.ISPName == "" {
+								p.ISPName = rest
+							}
+						}
+					}
+				}
+			}()
+		}
+	}
 
 	// 数据源 3：RIPEstat 全球 RIR 官方分配资料 WHOIS（若已知 LandingIP，直接并发拉取权威登记国与网段持有机构）
 	if initialIP != "" {

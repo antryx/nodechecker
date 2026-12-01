@@ -97,6 +97,7 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		"带宽(MB/s)",
 		"TTFB(ms)",
 		"P95(ms)",
+		"丢包率(%)",
 		"地区",
 	)
 	if cfg.Output.IncludeIPColumn {
@@ -126,10 +127,16 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		if rep.P95Samples >= 20 {
 			p95 = fmt.Sprintf("%.0f", rep.P95Ms)
 		}
+		loss := "-"
+		if rep.LatencyPlanned > 0 {
+			lost := max(rep.LatencyPlanned-rep.P95Samples, 0)
+			loss = fmt.Sprintf("%.1f%%", float64(lost)/float64(rep.LatencyPlanned)*100)
+		}
 		row = append(row,
 			fmt.Sprintf("%.2f", rep.BandwidthMBps),
 			fmt.Sprintf("%.0f", rep.TTFBMs),
 			p95,
+			loss,
 			safeCSVText(formatRegion(rep.Region)),
 		)
 		if cfg.Output.IncludeIPColumn {

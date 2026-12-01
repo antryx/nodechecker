@@ -45,11 +45,13 @@ func TestAuditUnknownRegionAndP95Export(t *testing.T) {
 func TestAuditPartialFailureAndInputProtection(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
-	cfg.Output.CSVFile = filepath.Join(dir, "out.csv")
-	if err := os.Mkdir(filepath.Join(dir, "bad.csv"), 0700); err != nil {
+	cfg.Output.CSVFile = filepath.Join(dir, "{source}", "result.csv")
+	// 来源别名 bad 的导出目录为 dir/bad；放同名文件使 MkdirAll 失败，注入单来源导出失败
+	// （时间戳文件名修复后，输出与输入同名不可能再自然发生，因此不能再依赖文件名碰撞注入失败）
+	if err := os.WriteFile(filepath.Join(dir, "bad"), []byte("trap"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	groups := []parser.SourceGroup{{Kind: "file", Source: filepath.Join(dir, "bad.csv"), Alias: "bad", Entries: []parser.NodeEntry{{Index: 1}}}, {Kind: "file", Source: "irrelevant", Alias: "good", Entries: []parser.NodeEntry{{Index: 2}}}}
+	groups := []parser.SourceGroup{{Kind: "file", Source: "nodes.txt", Alias: "bad", Entries: []parser.NodeEntry{{Index: 1}}}, {Kind: "file", Source: "irrelevant", Alias: "good", Entries: []parser.NodeEntry{{Index: 2}}}}
 	res, err := WriteSplitBySource(cfg, groups, []tester.NodeReport{{Index: 1, Name: "bad"}, {Index: 2, Name: "good"}})
 	if err == nil || res.TotalFiles != 1 || res.Files[0].Err == nil || res.Files[1].Err != nil {
 		t.Fatalf("err=%v res=%+v", err, res)

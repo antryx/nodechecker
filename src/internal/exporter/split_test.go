@@ -4,6 +4,7 @@ import (
 	"encoding/csv"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -59,23 +60,37 @@ func TestWriteSplitBySource(t *testing.T) {
 	}
 
 	// 每份文件行数 = 该来源节点数 + 1 行表头，且节点顺序原样保留
+	// 分源导出的文件名默认自带时间戳：<来源>_<YYYYMMDD_HHMMSS>.csv
 	expect := map[string][]string{
-		"机场A.csv":       {"A-1", "A-2"},
-		"nodes.txt.csv": {"B-1", "B-2", "B-3"},
-		"手动节点.csv":      {"M-1"},
+		"机场A":       {"A-1", "A-2"},
+		"nodes.txt": {"B-1", "B-2", "B-3"},
+		"手动节点":      {"M-1"},
 	}
-	for file, names := range expect {
-		path := filepath.Join(dir, file)
-		if _, statErr := os.Stat(path); statErr != nil {
-			t.Fatalf("缺少拆分文件 %s: %v", file, statErr)
+	entries, statErr := os.ReadDir(dir)
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	for prefix, names := range expect {
+		rx := regexp.MustCompile("^" + regexp.QuoteMeta(prefix) + "_\\d{8}_\\d{6}\\.csv$")
+		found := ""
+		for _, e := range entries {
+			if rx.MatchString(e.Name()) {
+				if found != "" {
+					t.Fatalf("来源 %s 产生了多个时间戳文件", prefix)
+				}
+				found = e.Name()
+			}
 		}
-		rows := readCSV(t, path)
+		if found == "" {
+			t.Fatalf("缺少来源 %s 的时间戳拆分文件", prefix)
+		}
+		rows := readCSV(t, filepath.Join(dir, found))
 		if len(rows) != len(names)+1 {
-			t.Fatalf("%s 行数 = %d, want %d", file, len(rows), len(names)+1)
+			t.Fatalf("%s 行数 = %d, want %d", found, len(rows), len(names)+1)
 		}
 		for i, want := range names {
 			if rows[i+1][0] != want {
-				t.Errorf("%s 第 %d 行节点 = %q, want %q", file, i+1, rows[i+1][0], want)
+				t.Errorf("%s 第 %d 行节点 = %q, want %q", found, i+1, rows[i+1][0], want)
 			}
 		}
 	}
@@ -121,8 +136,12 @@ func TestSplitNameCollisionAndPlaceholder(t *testing.T) {
 		seen[base] = true
 	}
 	for _, f := range res.Files {
-		if !strings.HasPrefix(filepath.Base(f.Path), "out_同名") {
+		base := filepath.Base(f.Path)
+		if !regexp.MustCompile(`^out_同名(_\d+)?_\d{8}_\d{6}\.csv$`).MatchString(base) && !strings.HasPrefix(base, "out_同名_") {
 			t.Errorf("{source} 占位符未生效，got %s", f.Path)
+		}
+		if regexp.MustCompile(`^out_同名.*_\d{8}_\d{6}\.csv$`).MatchString(base) == false {
+			t.Errorf("文件名缺少时间戳，got %s", base)
 		}
 	}
 }
@@ -174,7 +193,7 @@ func TestSplitWindowsReservedSource(t *testing.T) {
 	if len(result.Files) != 1 || result.Files[0].Err != nil {
 		t.Fatalf("unexpected export result: %+v", result)
 	}
-	if got := filepath.Base(result.Files[0].Path); got != "_CON.csv.csv" {
+	if got := filepath.Base(result.Files[0].Path); !regexp.MustCompile(`^_CON\.csv_\d{8}_\d{6}\.csv$`).MatchString(got) {
 		t.Fatalf("filename: %q", got)
 	}
 	rows := readCSV(t, result.Files[0].Path)
@@ -196,12 +215,21 @@ func TestSplitOutputDirectoryCreated(t *testing.T) {
 	if len(result.Files) != 1 || result.Files[0].Err != nil {
 		t.Fatalf("export: %+v", result)
 	}
-	for _, name := range []string{"订阅.csv"} {
-		if _, err := os.Stat(filepath.Join(dir, "output", name)); err != nil {
-			t.Fatalf("missing %s: %v", name, err)
+	rxChinese := regexp.MustCompile(`^订阅_\d{8}_\d{6}\.csv$`)
+	entries, err := os.ReadDir(filepath.Join(dir, "output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCn := ""
+	for _, e := range entries {
+		if rxChinese.MatchString(e.Name()) {
+			foundCn = e.Name()
 		}
 	}
-	rows := readCSV(t, filepath.Join(dir, "output", "订阅.csv"))
+	if foundCn == "" {
+		t.Fatalf("missing 订阅 timestamped csv in %v", entries)
+	}
+	rows := readCSV(t, filepath.Join(dir, "output", foundCn))
 	if len(rows) != 2 || rows[1][0] != "节点" {
 		t.Fatalf("rows: %v", rows)
 	}
@@ -222,13 +250,15 @@ func TestSplitSubscriptionDomainNamesAndCollisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"example.com.csv", "EXAMPLE.com_2.csv", "example.com_3.csv", "example.com_4.csv", "我的机场.csv"}
+	want := []string{"example.com", "EXAMPLE.com_2", "example.com_3", "example.com_4", "我的机场"}
 	for i, f := range result.Files {
 		if f.Err != nil {
 			t.Fatal(f.Err)
 		}
-		if got := filepath.Base(f.Path); got != want[i] {
-			t.Errorf("file %d = %q want %q", i, got, want[i])
+		base := filepath.Base(f.Path)
+		rx := regexp.MustCompile(`^` + regexp.QuoteMeta(want[i]) + `_\d{8}_\d{6}\.csv$`)
+		if got := base; !rx.MatchString(got) {
+			t.Errorf("file %d = %q want %q with timestamp", i, got, want[i]+"_<ts>.csv")
 		}
 		rows := readCSV(t, f.Path)
 		if len(rows) != 2 || rows[1][0] != reports[i].Name {
@@ -258,5 +288,28 @@ func TestSourcePlaceholderDirectoryDoesNotOverwrite(t *testing.T) {
 		if len(rows) != 2 || rows[1][0] != reports[i].Name {
 			t.Fatalf("file %d rows=%v", i, rows)
 		}
+	}
+}
+
+func TestSplitTimeOnlyTemplateKeepsTimestamp(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Output.CSVFile = filepath.Join(dir, "result_{time}.csv")
+	cfg.Output.SplitBySource = true
+
+	groups := []parser.SourceGroup{
+		{Kind: "subscription", Source: "https://timeonly.example/sub", Alias: "时间测试", Entries: []parser.NodeEntry{{Index: 1}}},
+	}
+	reports := []tester.NodeReport{{Index: 1, Name: "node", Alive: true, Region: "HK"}}
+	res, err := WriteSplitBySource(cfg, groups, reports)
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+	if len(res.Files) != 1 || res.Files[0].Err != nil {
+		t.Fatalf("result: %+v", res)
+	}
+	base := filepath.Base(res.Files[0].Path)
+	if !regexp.MustCompile(`^时间测试_\d{8}_\d{6}\.csv$`).MatchString(base) {
+		t.Fatalf("{time} 模板丢失时间戳，got %q", base)
 	}
 }

@@ -8,12 +8,12 @@ import (
 )
 
 func TestDefaultOutputPathAndExplicitOverride(t *testing.T) {
-	if got := DefaultConfig().Output.CSVFile; got != "output/result.csv" {
+	if got := DefaultConfig().Output.CSVFile; got != "output/{source}_{time}.csv" {
 		t.Fatalf("default path: %q", got)
 	}
 	for _, tc := range []struct{ name, content, want string }{
-		{"missing", "output: {}\n", "output/result.csv"},
-		{"blank", "output:\n  csv_file: ''\n", "output/result.csv"},
+		{"missing", "output: {}\n", "output/{source}_{time}.csv"},
+		{"blank", "output:\n  csv_file: ''\n", "output/{source}_{time}.csv"},
 		{"custom", "output:\n  csv_file: 'other/report.csv'\n", "other/report.csv"},
 		{"old", "output:\n  csv_file: 'result.csv'\n", "result.csv"},
 	} {
