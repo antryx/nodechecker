@@ -187,10 +187,9 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import hashlib, os, subprocess, zipfile
+          import hashlib, os, zipfile
 
-          sources = subprocess.check_output(['git', 'ls-files', '-z', 'src']).decode().split('\0')
-          files = ['README.md', 'run.bat', 'config.yaml', 'node-checker-windows-amd64.exe'] + [s for s in sources if s]
+          files = ['README.md', 'run.bat', 'config.yaml', 'node-checker-windows-amd64.exe']
           executable = Path(os.environ['RUNNER_TEMP']) / 'node-checker-windows-amd64.exe'
           def source_path(name):
               return executable if name == 'node-checker-windows-amd64.exe' else Path(name)

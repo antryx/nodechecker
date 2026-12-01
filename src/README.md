@@ -46,7 +46,7 @@ inputs:
 
 ## 校验发布包
 
-发布包 `node-checker-windows.zip` 和 `node-checker-windows.zip.sha256` 只放在 [GitHub Releases](https://github.com/antryx/nodechecker/releases/latest)，不会提交到仓库，因此 GitHub 自动生成的源码压缩包里不会再嵌套发布 ZIP。下载这两个文件到同一目录后，先核对 SHA-256；不一致说明文件损坏或被替换，请勿运行。
+发布包 `node-checker-windows.zip` 和 `node-checker-windows.zip.sha256` 只放在 [GitHub Releases](https://github.com/antryx/nodechecker/releases/latest)，不会提交到仓库，因此 GitHub 自动生成的源码压缩包里不会再嵌套发布 ZIP。Windows 运行包只含 EXE、`run.bat`、`config.yaml` 和使用说明；源码请下载 Release 页面自动生成的 Source code 压缩包。下载运行包与校验文件到同一目录后，先核对 SHA-256；不一致说明文件损坏或被替换，请勿运行。
 
 Windows PowerShell：
 
