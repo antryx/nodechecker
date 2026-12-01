@@ -26,6 +26,22 @@ import (
 
 const AppVersion = "v1.4.4 (Mihomo v1.19.34 Core)"
 
+type cliOverrides struct {
+	files         []string
+	subs          string
+	output        string
+	concurrent    int
+	noSpeed       bool
+	noUnlock      bool
+	allPlatforms  bool
+	noRetry       bool
+	crashLog      bool
+	splitBySource bool
+	debug         bool
+	noProgress    bool
+	noColor       bool
+}
+
 func main() {
 	var (
 		cfgPath       string
@@ -77,17 +93,35 @@ func main() {
 	}
 
 	resolvedCfgPath := resolveConfigPath(cfgPath)
+	overrides := cliOverrides{
+		files:         cliFiles,
+		subs:          cliSubs,
+		output:        cliOut,
+		concurrent:    cliConcurrent,
+		noSpeed:       noSpeed,
+		noUnlock:      noUnlock,
+		allPlatforms:  allPlatforms,
+		noRetry:       noRetry,
+		crashLog:      crashLog,
+		splitBySource: splitBySource,
+		debug:         debugMode,
+		noProgress:    noProgress,
+		noColor:       noColor,
+	}
 
-	// -validate：只做静态检查，不碰网络
+	// 即使配置文件无法加载，也要先登记命令行订阅中的凭据用于错误脱敏。
+	redact.SetSubscriptionSecrets(splitCLIValues(cliSubs))
+
+	// -validate：与正常运行共用 CLI 覆盖逻辑，只做静态检查，不碰网络。
 	if validateOnly {
 		path := resolvedCfgPath
 		if path == "" {
 			path = cfgPath
 		}
-		if validationCfg, err := config.Load(path); err == nil {
-			redact.SetSubscriptionSecrets(validationCfg.Inputs.Subscriptions)
-		}
-		printValidation(validate.Config(path))
+		printValidation(validate.ConfigWith(path, func(cfg *config.Config) {
+			applyCLIOverrides(cfg, overrides)
+			redact.SetSubscriptionSecrets(cfg.Inputs.Subscriptions)
+		}))
 		return
 	}
 
@@ -107,66 +141,11 @@ func main() {
 		fmt.Println("[提示] 未找到 config.yaml，将使用默认配置与命令行参数运行。")
 	}
 
-	// 应用命令行覆盖参数
-	for _, arg := range cliFiles {
-		// 优先视为完整路径，允许实际文件名中包含逗号。
-		if fileExists(arg) {
-			cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, arg)
-			continue
-		}
-		for _, p := range strings.Split(arg, ",") {
-			if p = strings.TrimSpace(p); p != "" {
-				cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, p)
-			}
-		}
-	}
-	if cliSubs != "" {
-		for _, u := range strings.Split(cliSubs, ",") {
-			if u = strings.TrimSpace(u); u != "" {
-				cfg.Inputs.Subscriptions = append(cfg.Inputs.Subscriptions, u)
-			}
-		}
-	}
+	applyCLIOverrides(cfg, overrides)
 	redact.SetSubscriptionSecrets(cfg.Inputs.Subscriptions)
-	if cliOut != "" {
-		cfg.Output.CSVFile = cliOut
-	}
-	if cliConcurrent > 0 {
-		cfg.Network.Concurrent = cliConcurrent
-	}
-	if noSpeed {
-		cfg.SpeedTest.Enabled = false
-	}
-	if allPlatforms {
-		cfg.Unlock.Enabled = true
-		cfg.Unlock.EnableAllPlatforms = true
-	}
-	if noUnlock {
-		cfg.Unlock.Enabled = false
-	} // 显式跳过优先
-	if noRetry {
-		cfg.Advanced.Retry.Enabled = false
-	}
-	if splitBySource {
-		cfg.Output.SplitBySource = true
-	}
 	if !cfg.Output.SplitBySource {
 		fmt.Fprintln(os.Stderr, "[警告] 已忽略 output.split_by_source=false：每个来源单独导出，不合并。")
 		cfg.Output.SplitBySource = true
-	}
-	if crashLog {
-		cfg.Advanced.CrashLog.Enabled = true
-	}
-	if debugMode {
-		cfg.Advanced.CrashLog.Enabled = true
-		cfg.Advanced.CrashLog.CaptureNodeError = true
-		cfg.Advanced.DebugKeepMihomoLogs = true
-	}
-	if noProgress {
-		cfg.Advanced.ProgressBar.Enabled = false
-	}
-	if noColor {
-		cfg.Advanced.ProgressBar.UseColor = false
 	}
 
 	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常
@@ -500,6 +479,67 @@ func shortSourceLabel(label string) string {
 	}
 	r := []rune(label)
 	return string(r[:34]) + "…" + string(r[len(r)-20:])
+}
+
+// applyCLIOverrides applies the same command-line configuration changes for both
+// normal execution and -validate. Additive inputs stay additive; scalar options
+// and disable switches retain their existing precedence and behavior.
+func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
+	for _, arg := range opts.files {
+		// Prefer the whole value as a path so existing filenames may contain commas.
+		if fileExists(arg) {
+			cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, arg)
+			continue
+		}
+		cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, splitCLIValues(arg)...)
+	}
+	cfg.Inputs.Subscriptions = append(cfg.Inputs.Subscriptions, splitCLIValues(opts.subs)...)
+	if opts.output != "" {
+		cfg.Output.CSVFile = opts.output
+	}
+	if opts.concurrent > 0 {
+		cfg.Network.Concurrent = opts.concurrent
+	}
+	if opts.noSpeed {
+		cfg.SpeedTest.Enabled = false
+	}
+	if opts.allPlatforms {
+		cfg.Unlock.Enabled = true
+		cfg.Unlock.EnableAllPlatforms = true
+	}
+	if opts.noUnlock {
+		cfg.Unlock.Enabled = false
+	}
+	if opts.noRetry {
+		cfg.Advanced.Retry.Enabled = false
+	}
+	if opts.splitBySource {
+		cfg.Output.SplitBySource = true
+	}
+	if opts.crashLog {
+		cfg.Advanced.CrashLog.Enabled = true
+	}
+	if opts.debug {
+		cfg.Advanced.CrashLog.Enabled = true
+		cfg.Advanced.CrashLog.CaptureNodeError = true
+		cfg.Advanced.DebugKeepMihomoLogs = true
+	}
+	if opts.noProgress {
+		cfg.Advanced.ProgressBar.Enabled = false
+	}
+	if opts.noColor {
+		cfg.Advanced.ProgressBar.UseColor = false
+	}
+}
+
+func splitCLIValues(value string) []string {
+	var values []string
+	for _, item := range strings.Split(value, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			values = append(values, item)
+		}
+	}
+	return values
 }
 
 func resolveConfigPath(flagVal string) string {
