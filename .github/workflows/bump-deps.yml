@@ -4,6 +4,9 @@ name: bump-deps
 # 仅 workflow_dispatch；build + test 全过才提交回当前分支；用完删除，不常驻。
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/bump-deps.yml' # 新工作流只能在它自己上首次 push 时触发（默认分支上尚不存在）；用完即删
 
 permissions:
   contents: write
