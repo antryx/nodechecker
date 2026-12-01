@@ -197,6 +197,8 @@ type SharedEnv struct {
 	DistinguishNetflixOriginals bool
 	// IPApiURL ip-api.com 兼容端点（为空时回退到免费明文 HTTP 端点）
 	IPApiURL string
+	// IPHTTPSURL 免费 HTTPS 伴生查询端点（"off" 关闭；为空回退到 ipinfo.io 默认）
+	IPHTTPSURL string
 
 	googleOnce    sync.Once
 	googleCountry string

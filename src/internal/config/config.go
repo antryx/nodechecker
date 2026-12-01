@@ -116,6 +116,10 @@ type UnlockConfig struct {
 	// 介意中间人可见/篡改时，改为 https://pro.ip-api.com/json/?key=你的KEY&fields=... 或兼容镜像。
 	// 端点返回的 JSON 必须包含 status/countryCode/isp/org/as/reverse/mobile/proxy/hosting/query 字段。
 	IPApiURL string `yaml:"ip_api_url"`
+	// IPHTTPSURL 免费 HTTPS 伴生查询端点（ipinfo.io 协议兼容，默认 https://ipinfo.io/json，无需 key，
+	// 匿名约 5 万次/月）。与 ip-api 并发查询、互相印证；设为 "off" 可关闭。
+	// 端点返回 JSON 需包含 ip/country/org，可选 hostname/city/region。
+	IPHTTPSURL string `yaml:"ip_https_url"`
 }
 
 // OutputConfig 结果输出与 CSV 报表格式配置
@@ -201,6 +205,8 @@ func DefaultConfig() *Config {
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
 			IPApiURL: "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query",
+			// 免费 HTTPS 伴生源（ipinfo.io 匿名约 5 万次/月）；与 ip-api 并发双查；设为 "off" 关闭
+			IPHTTPSURL: "https://ipinfo.io/json",
 		},
 		Advanced: AdvancedConfig{
 			Retry: RetryConfig{
@@ -300,6 +306,9 @@ func (c *Config) Normalize() {
 	}
 	if strings.TrimSpace(c.Unlock.IPApiURL) == "" {
 		c.Unlock.IPApiURL = "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
+	}
+	if strings.TrimSpace(c.Unlock.IPHTTPSURL) == "" {
+		c.Unlock.IPHTTPSURL = "https://ipinfo.io/json"
 	}
 	if strings.TrimSpace(c.Output.CSVFile) == "" {
 		c.Output.CSVFile = "output/{source}_{time}.csv"

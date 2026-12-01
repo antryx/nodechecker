@@ -63,4 +63,4 @@ sha256sum -c node-checker-windows.zip.sha256
 
 ## 隐私与流量提示
 
-检测时会访问第三方服务，出口 IP 会暴露给相应服务。部分 IP 查询默认使用 ip-api.com 的免费 HTTP 接口：请求及响应未加密，可能被链路观察或篡改，结果不应作为高可信安全判断。如介意，可在 `config.yaml` 的 `unlock.ip_api_url` 配置为 `https://pro.ip-api.com/json/?key=你的KEY&fields=...`（付费 Pro）或任何返回 ip-api 兼容 JSON 的 HTTPS 镜像。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。
+检测时会访问第三方服务，出口 IP 会暴露给相应服务。IP 查询为多源并发：ip-api.com 免费 HTTP 接口（未加密，可能被链路观察或篡改）与 ipinfo.io 免费 HTTPS 接口（加密、无需 key、约 5 万次/月，默认开启）并行查询、互相印证；另有 ippure 与 RIPEstat WHOIS。ip-api 结果不应作为高可信安全判断；介意明文 HTTP 无需付费——可注释 `unlock.platforms` 的 ip_native/ip_usage/ip_badges，或把 `unlock.ip_api_url` 换成 `https://pro.ip-api.com/json/?key=你的KEY&fields=...`（付费 Pro），或把 `unlock.ip_https_url` 设为 `off` 仅保留 HTTPS 伴生源（缺少 mobile/proxy/hosting 标记）。保留 `utf8_bom` 与 CSV 注入防护不变。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。
