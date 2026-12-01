@@ -79,8 +79,14 @@ func (r *Result) OK() bool {
 	return e == 0
 }
 
-// Config 校验指定配置文件并额外校验命令行覆盖项
+// Config 校验指定配置文件。
 func Config(path string) *Result {
+	return ConfigWith(path, nil)
+}
+
+// ConfigWith 校验指定配置文件，并在语义校验前应用运行时使用的命令行覆盖项。
+// applyOverrides 只应修改配置，不应发起网络请求或执行其他运行时副作用。
+func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 	res := &Result{ConfigPath: path}
 
 	info, err := os.Stat(path)
@@ -128,6 +134,9 @@ func Config(path string) *Result {
 	if loadErr != nil {
 		res.add(LevelError, "config", fmt.Sprintf("加载配置失败: %v", loadErr), "先修复上面的 YAML 语法/字段问题")
 		return res
+	}
+	if applyOverrides != nil {
+		applyOverrides(cfg)
 	}
 
 	// 规范化前的原值用于提示实际截断，运行时仍保持上限 3。
