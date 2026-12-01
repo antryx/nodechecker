@@ -61,9 +61,9 @@ func TestWriteSplitBySource(t *testing.T) {
 	// 每份文件行数 = 该来源节点数 + 1 行表头，且节点顺序原样保留
 	// 分源导出的文件名默认自带时间戳：<来源>_<YYYYMMDD_HHMMSS>.csv
 	expect := map[string][]string{
-		"机场A": {"A-1", "A-2"},
+		"机场A":       {"A-1", "A-2"},
 		"nodes.txt": {"B-1", "B-2", "B-3"},
-		"手动节点": {"M-1"},
+		"手动节点":      {"M-1"},
 	}
 	entries, statErr := os.ReadDir(dir)
 	if statErr != nil {
