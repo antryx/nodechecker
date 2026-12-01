@@ -4,6 +4,10 @@
 /result*.csv
 *.log
 
+# Release/Actions 生成的 Windows 程序包，不提交到源码仓库
+/node-checker-windows.zip
+/node-checker-windows.zip.sha256
+
 # 临时构建及可能含订阅凭据的本地文件
 /node-checker-linux-amd64
 /node-checker-windows-amd64.exe
