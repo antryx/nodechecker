@@ -74,32 +74,6 @@ func TestChatGPTMobileEvidence(t *testing.T) {
 	}
 }
 
-func TestChatGPTWebVPNBlockEvidence(t *testing.T) {
-	cases := []struct {
-		name string
-		code int
-		body string
-		want Status
-	}{
-		{"generic 403 stays unknown", 403, "Forbidden", StatusError},
-		{"vpn block page is locked", 403, "Access blocked: your IP is using a VPN or proxy, not available in your region", StatusLocked},
-		{"cloudflare challenge stays unknown", 403, "<html>Just a moment... cf_chl</html>", StatusError},
-		{"vpn word alone stays unknown", 403, "vpn settings are described in the footer", StatusError},
-		{"proxy + restricted is locked", 403, "This site is restricted and your proxy is not allowed", StatusLocked},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e, close := localEnv(t, tc.code, tc.body)
-			defer close()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			if r := detectChatGPTWeb(ctx, e); r.Status != tc.want {
-				t.Errorf("got %+v; want %v", r, tc.want)
-			}
-		})
-	}
-}
-
 func TestNetflixLateErrorAndTruncation(t *testing.T) {
 	cases := []struct {
 		name          string

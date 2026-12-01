@@ -104,11 +104,6 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 	// 403、验证页与通用拒绝不等于明确的地区封锁。
 	if code == http.StatusForbidden || strings.Contains(lower, "request is not allowed") ||
 		strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-		// 合规接口无法确认时，再请求网页首页寻找明确的封锁标记（借鉴 MediaUnlockTest 的思路）：
-		// 仅 "VPN/代理 + 拒绝类" 组合才认定网页端被封锁；挑战页与普通拒绝维持“无法确认”。
-		if block := chatGPTWebBlockedEvidence(ctx, env); block != nil {
-			return *block
-		}
 		return fmtErr(fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
 	}
 
@@ -141,38 +136,6 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
 	}
 	return Result{Status: StatusUnlocked, Region: region, Evidence: evidence, RegionSource: source}
-}
-
-// chatGPTWebBlockedEvidence 仅在合规接口无法确认时作为补充证据请求网页首页。
-// 必须同时出现 VPN/代理相关词与拒绝/受限类词（如 "Access blocked ... VPN"）且 HTTP ≥ 400 才判定封锁；
-// 页面普通出现 “vpn” 的文案、Cloudflare 挑战页、请求失败一律不构成证据（网络失败不是封锁）。
-func chatGPTWebBlockedEvidence(ctx context.Context, env *SharedEnv) *Result {
-	cli := env.NewClient(10*time.Second, 3)
-	code, body, _, err := doRequestRead(
-		ctx,
-		cli,
-		http.MethodGet,
-		"https://chatgpt.com/",
-		nil,
-		nil,
-		256*1024,
-	)
-	if err != nil {
-		return nil
-	}
-	lower := strings.ToLower(string(body))
-	vpn := strings.Contains(lower, "vpn") || strings.Contains(lower, "proxy")
-	deny := strings.Contains(lower, "blocked") || strings.Contains(lower, "not available") ||
-		strings.Contains(lower, "unavailable") || strings.Contains(lower, "unsupported") ||
-		strings.Contains(lower, "denied") || strings.Contains(lower, "restricted")
-	if vpn && deny && code >= http.StatusForbidden {
-		return &Result{
-			Status:       StatusLocked,
-			Evidence:     "网页首页同时出现 VPN 与拒绝标记",
-			RegionSource: "chatgpt_web_page",
-		}
-	}
-	return nil
 }
 
 func validOpenAIRegion(region string) bool {
