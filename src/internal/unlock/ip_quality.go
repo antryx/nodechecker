@@ -62,10 +62,10 @@ type IPProfile struct {
 	ReverseDNS     string
 
 	// 原始探测源成功标记与信号
-	HasIPPure bool
-	HasIPAPI  bool
-	HasIPInfo bool // ipinfo.io（免费 HTTPS 伴生源）
-	HasWHOIS  bool
+	HasIPPure    bool
+	HasIPAPI     bool
+	HasIPInfo    bool // ipinfo.io（免费 HTTPS 伴生源）
+	HasWHOIS     bool
 	RawRes       bool // ippure isResidential
 	RawMobile    bool // ip-api mobile
 	RawHosting   bool // ip-api hosting
