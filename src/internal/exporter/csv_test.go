@@ -141,7 +141,7 @@ func TestLossPercentColumn(t *testing.T) {
 	headers := rows[0]
 	idx := slices.Index(headers, "丢包率(%)")
 	if idx < 0 {
-		t.Fatalf("缺少「丢包率(%)」列: %v", headers)
+		t.Fatalf("缺少「丢包率(%%)」列: %v", headers)
 	}
 	want := []string{"0.0%", "10.0%", "100.0%", "-"}
 	for i, w := range want {
