@@ -45,9 +45,6 @@ jobs:
           fi
           echo "subscription URL OK (length ${#SUBSCRIPTION_URL})"
 
-      - name: Install CJK fonts (NekoSpeed PNG rendering)
-        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
-
       - name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
@@ -76,8 +73,6 @@ jobs:
           (cd streamprobe && git rev-parse HEAD > "$GITHUB_WORKSPACE/.scratch-compare/streamprobe.rev" && go build -trimpath -ldflags='-s -w' -o "$GITHUB_WORKSPACE/bin/streamprobe" .)
           git clone --depth 1 https://github.com/AnixOps/AnixOps-speedtest.git
           (cd AnixOps-speedtest && git rev-parse HEAD > "$GITHUB_WORKSPACE/.scratch-compare/AnixOps-speedtest.rev" && go build -trimpath -ldflags='-s -w' -o "$GITHUB_WORKSPACE/bin/anixops" ./cmd/speedtest)
-          git clone --depth 1 https://github.com/KaWaIDeSuNe/NekoSpeed.git
-          (cd NekoSpeed && git rev-parse HEAD > "$GITHUB_WORKSPACE/.scratch-compare/NekoSpeed.rev" && go build -trimpath -ldflags='-s -w' -o "$GITHUB_WORKSPACE/bin/nekospeed" ./cmd/nekospeed)
           ls -lh "$GITHUB_WORKSPACE/bin"
 
       - name: Prepare minimal ChatGPT-only config for nodechecker
@@ -111,14 +106,6 @@ jobs:
           set -e
           ./bin/anixops -sub "$SUBSCRIPTION_URL" -skip-latency -skip-speed -skip-topo -skip-iprisk -skip-dns -skip-ssh -redact -no-ats -no-sign -format json -o .scratch-compare/anixops.json -q 2>&1 | tail -5 || echo "ANIXOPS_FAILED=1" > .scratch-compare/anixops.fail
           ls -lh .scratch-compare/ || true
-
-      - name: Run NekoSpeed (AI unlock only)
-        env:
-          SUBSCRIPTION_URL: ${{ github.event.inputs.subscription_url || secrets.COMPARE_SUBSCRIPTION_URL }}
-        run: |
-          set -e
-          ./bin/nekospeed -sub "$SUBSCRIPTION_URL" -tests ai -concurrency 4 -o .scratch-compare/nekospeed_out -name cmp 2>&1 | tail -8 || echo "NEKO_FAILED=1" > .scratch-compare/nekospeed.fail
-          ls -lh .scratch-compare/nekospeed_out/ || true
 
       - name: Start mihomo bridge with the subscription
         env:
@@ -213,7 +200,7 @@ jobs:
                 except subprocess.TimeoutExpired:
                     return '[timeout]'
             tools['mut'] = run(['./bin/unlock-test', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890'], 45)
-            tools['ut']  = run(['./bin/ut', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890', '-json', '-m', '4'], 60)
+            tools['ut']  = run(['./bin/ut', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890', '-json'], 60)
             tools['sp']  = run(['./bin/streamprobe', '-p', 'http://127.0.0.1:7890', 'openai', '--json'], 45)
             out.append((i, node['type'], tools['mut'].strip(), tools['ut'].strip(), tools['sp'].strip()))
             print(f'node {i}/{len(nodes)} done')
@@ -247,15 +234,7 @@ jobs:
               for i, typ, mut, ut, sp in bridge:
                   parts.append(f'#### node {i}（{typ}）')
                   parts.append('MUT: ' + re.sub(r'\s+', ' ', ANSI.sub('', mut))[:400])
-                  u = ANSI.sub('', ut)
-                  try:
-                      d = json.loads(u[u.find('{'):])
-                      res = d.get('results', [])
-                      r4 = next((r for r in res if r.get('ip_version') == 'ipv4'), res[0] if res else None)
-                      ut_s = json.dumps(r4, ensure_ascii=False) if r4 else '[no results]'
-                  except Exception:
-                      ut_s = re.sub(r'\s+', ' ', u)[:200]
-                  parts.append('UT : ' + ut_s)
+                  parts.append('UT : ' + re.sub(r'\s+', ' ', ANSI.sub('', ut))[:400])
                   s = ANSI.sub('', sp)
                   i = s.find('[')
                   if i > 0:
@@ -277,24 +256,7 @@ jobs:
                   parts.append(f'### AnixOps-speedtest 输出解析失败: {e}')
           elif pathlib.Path('.scratch-compare/anixops.fail').exists():
               parts.append('### AnixOps-speedtest 运行失败（见 Actions 日志）')
-          neko_files = glob.glob('.scratch-compare/nekospeed_out/*_result.json')
-          if neko_files:
-              try:
-                  data = json.loads(open(neko_files[0], encoding='utf-8').read())
-                  clean = []
-                  for n in data.get('nodes', []):
-                      ai = [x for x in n.get('ai', []) if x.get('platform') == 'openai']
-                      clean.append({'index': n.get('index'), 'type': n.get('type'), 'openai': ai})
-                  clean.sort(key=lambda x: (x['index'] if isinstance(x['index'], int) else 0))
-                  parts.append('### NekoSpeed（-tests ai；已剥离节点名/服务器；仅 OpenAI 平台）')
-                  parts.append('```json')
-                  parts.append(json.dumps(clean, ensure_ascii=False, indent=1)[:24000])
-                  parts.append('```')
-              except Exception as e:
-                  parts.append(f'### NekoSpeed 输出解析失败: {e}')
-          elif pathlib.Path('.scratch-compare/nekospeed.fail').exists():
-              parts.append('### NekoSpeed 运行失败（见 Actions 日志）')
-          for name in ('MediaUnlockTest', 'UnlockTests', 'streamprobe', 'AnixOps-speedtest', 'NekoSpeed', 'mihomo'):
+          for name in ('MediaUnlockTest', 'UnlockTests', 'streamprobe', 'AnixOps-speedtest', 'mihomo'):
               p = pathlib.Path(f'.scratch-compare/{name}.rev')
               if p.exists():
                   parts.append(f'{name} @ {p.read_text().strip()}')
