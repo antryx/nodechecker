@@ -28,13 +28,13 @@ import (
 
 // NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）
 type NodeReport struct {
-	Index         int
-	Name          string
-	Type          string
-	Server        string
-	Source        string
-	Alive         bool
-	ErrorMsg      string
+	Index          int
+	Name           string
+	Type           string
+	Server         string
+	Source         string
+	Alive          bool
+	ErrorMsg       string
 	LandingIP      string
 	Region         string  // 落地国家/地区二位码（如 US / JP / HK / TW / SG），失败为 "-"
 	BandwidthMBps  float64 // 下载带宽 MB/s
