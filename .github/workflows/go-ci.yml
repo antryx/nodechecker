@@ -43,7 +43,8 @@ jobs:
           files="$(gofmt -l $(find . -type f -name '*.go'))"
           printf "%s\n" "$files" > "$RUNNER_TEMP/ci-format.txt"
           if [ -n "$files" ]; then
-            printf 'Go files need gofmt:\n%s\n' "$files"
+            printf 'Go files need gofmt:\n%s\n\n' "$files" | tee -a "$RUNNER_TEMP/ci-format.txt"
+            gofmt -d $files | tee -a "$RUNNER_TEMP/ci-format.txt"
             exit 1
           fi
 
