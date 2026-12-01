@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -705,16 +706,13 @@ func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.
 	timeout := time.Duration(r.cfg.SpeedTest.TimeoutSec) * time.Second
 	streams := max(r.cfg.SpeedTest.Streams, 1)
 
-	urls := make([]string, 0, 1+len(r.cfg.SpeedTest.FallbackURLs))
-	if strings.TrimSpace(r.cfg.SpeedTest.DownloadURL) != "" {
-		urls = append(urls, strings.TrimSpace(r.cfg.SpeedTest.DownloadURL))
-	}
-	for _, u := range r.cfg.SpeedTest.FallbackURLs {
-		u = strings.TrimSpace(u)
-		if u != "" && !slices.Contains(urls, u) {
-			urls = append(urls, u)
+	urls := speedTestURLOrder(r.cfg.SpeedTest, func(n int, swap func(i, j int)) {
+		// Fisher–Yates；math/rand/v2 没有 Shuffle，用 IntN 实现
+		for i := n - 1; i > 0; i-- {
+			j := rand.IntN(i + 1)
+			swap(i, j)
 		}
-	}
+	})
 
 	streams, perStreamBytes := downloadStreamBudget(maxBytes, streams)
 	for _, dlURL := range urls {
@@ -728,6 +726,27 @@ func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.
 		}
 	}
 	return 0
+}
+
+// speedTestURLOrder 构造测速源尝试顺序：默认 [主测速源] + fallback_urls（去重）。
+// random 为 true 时把整个池子随机打乱（每个节点独立打乱一次），让整批节点
+// 均摊到不同测速 CDN 上，避免压同一边缘节点导致测速结果一起偏低；
+// 主源为空时池子只剩 fallback_urls，同样可用。
+func speedTestURLOrder(cfg config.SpeedTestConfig, shuffle func(n int, swap func(i, j int))) []string {
+	urls := make([]string, 0, 1+len(cfg.FallbackURLs))
+	if u := strings.TrimSpace(cfg.DownloadURL); u != "" {
+		urls = append(urls, u)
+	}
+	for _, u := range cfg.FallbackURLs {
+		u = strings.TrimSpace(u)
+		if u != "" && !slices.Contains(urls, u) {
+			urls = append(urls, u)
+		}
+	}
+	if cfg.RandomSpeedURL && len(urls) > 1 && shuffle != nil {
+		shuffle(len(urls), func(i, j int) { urls[i], urls[j] = urls[j], urls[i] })
+	}
+	return urls
 }
 
 // downloadStreamBudget bounds response body bytes per attempt, excluding protocol overhead.
