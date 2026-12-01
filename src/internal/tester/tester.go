@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -28,20 +29,21 @@ import (
 
 // NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）
 type NodeReport struct {
-	Index         int
-	Name          string
-	Type          string
-	Server        string
-	Source        string
-	Alive         bool
-	ErrorMsg      string
-	LandingIP     string
-	Region        string  // 落地国家/地区二位码（如 US / JP / HK / TW / SG），失败为 "-"
-	BandwidthMBps float64 // 下载带宽 MB/s
-	TTFBMs        float64 // 首包响应耗时 ms（冷启动连接）
-	P95Ms         float64 // 成功样本的 95 分位 RTT（失败样本不计入）
-	P95Samples    int     // 成功采样数；不足 20 时 P95 不可用
-	Unlocks       map[string]unlock.Result
+	Index          int
+	Name           string
+	Type           string
+	Server         string
+	Source         string
+	Alive          bool
+	ErrorMsg       string
+	LandingIP      string
+	Region         string  // 落地国家/地区二位码（如 US / JP / HK / TW / SG），失败为 "-"
+	BandwidthMBps  float64 // 下载带宽 MB/s
+	TTFBMs         float64 // 首包响应耗时 ms（冷启动连接）
+	P95Ms          float64 // 成功样本的 95 分位 RTT（失败样本不计入）
+	P95Samples     int     // 成功采样数；不足 20 时 P95 不可用
+	LatencyPlanned int     // 计划采样数（延迟检测关闭时为 0）；用于计算丢包率
+	Unlocks        map[string]unlock.Result
 
 	// 失败自动重测
 	Attempts    int    // 实际尝试次数（含首次）
@@ -258,6 +260,8 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			LandingIP:                   rep.LandingIP,
 			LandingCountry:              country,
 			DistinguishNetflixOriginals: r.cfg.Unlock.NetflixDistinguishOriginals,
+			IPApiURL:                    r.cfg.Unlock.IPApiURL,
+			IPHTTPSURL:                  r.cfg.Unlock.IPHTTPSURL,
 		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(
@@ -453,6 +457,10 @@ func msSince(started time.Time) float64 {
 // measureLatencySuite 执行首包冷启动探测 (TTFB) + PingCount 轮 Keep-Alive 延迟采样
 func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) {
 	pingTimeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+	totalCount := r.cfg.Latency.PingCount
+	if totalCount > 0 {
+		rep.LatencyPlanned = totalCount
+	}
 	httpCli := pClient.HTTPClient(pingTimeout, 3)
 
 	targetURL := r.cfg.Latency.ProbeURL
@@ -479,7 +487,6 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 		}
 	}
 
-	totalCount := r.cfg.Latency.PingCount
 	samples := make([]float64, 0, totalCount)
 
 	rep.TTFBMs = math.Round(ttfbMs)
@@ -699,16 +706,13 @@ func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.
 	timeout := time.Duration(r.cfg.SpeedTest.TimeoutSec) * time.Second
 	streams := max(r.cfg.SpeedTest.Streams, 1)
 
-	urls := make([]string, 0, 1+len(r.cfg.SpeedTest.FallbackURLs))
-	if strings.TrimSpace(r.cfg.SpeedTest.DownloadURL) != "" {
-		urls = append(urls, strings.TrimSpace(r.cfg.SpeedTest.DownloadURL))
-	}
-	for _, u := range r.cfg.SpeedTest.FallbackURLs {
-		u = strings.TrimSpace(u)
-		if u != "" && !slices.Contains(urls, u) {
-			urls = append(urls, u)
+	urls := speedTestURLOrder(r.cfg.SpeedTest, func(n int, swap func(i, j int)) {
+		// Fisher–Yates；math/rand/v2 没有 Shuffle，用 IntN 实现
+		for i := n - 1; i > 0; i-- {
+			j := rand.IntN(i + 1)
+			swap(i, j)
 		}
-	}
+	})
 
 	streams, perStreamBytes := downloadStreamBudget(maxBytes, streams)
 	for _, dlURL := range urls {
@@ -722,6 +726,27 @@ func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.
 		}
 	}
 	return 0
+}
+
+// speedTestURLOrder 构造测速源尝试顺序：默认 [主测速源] + fallback_urls（去重）。
+// random 为 true 时把整个池子随机打乱（每个节点独立打乱一次），让整批节点
+// 均摊到不同测速 CDN 上，避免压同一边缘节点导致测速结果一起偏低；
+// 主源为空时池子只剩 fallback_urls，同样可用。
+func speedTestURLOrder(cfg config.SpeedTestConfig, shuffle func(n int, swap func(i, j int))) []string {
+	urls := make([]string, 0, 1+len(cfg.FallbackURLs))
+	if u := strings.TrimSpace(cfg.DownloadURL); u != "" {
+		urls = append(urls, u)
+	}
+	for _, u := range cfg.FallbackURLs {
+		u = strings.TrimSpace(u)
+		if u != "" && !slices.Contains(urls, u) {
+			urls = append(urls, u)
+		}
+	}
+	if cfg.RandomSpeedURL && len(urls) > 1 && shuffle != nil {
+		shuffle(len(urls), func(i, j int) { urls[i], urls[j] = urls[j], urls[i] })
+	}
+	return urls
 }
 
 // downloadStreamBudget bounds response body bytes per attempt, excluding protocol overhead.

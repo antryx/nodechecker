@@ -50,10 +50,20 @@ func WriteSplitBySource(
 	// 以「未被替换过的原始模板」为准，才能识别用户是否显式写了 {source} / {time}
 	rawTemplate := strings.TrimSpace(cfg.Output.CSVFile)
 	if rawTemplate == "" {
-		rawTemplate = "output/result.csv"
+		rawTemplate = "output/{source}_{time}.csv"
 	}
 	ts := time.Now().Format("20060102_150405")
 	hasSourcePlaceholder := strings.Contains(rawTemplate, "{source}")
+
+	// 分源导出的文件名默认自带时间戳：即使模板不含 {time}（例如 -o output/result.csv），
+	// 也在最终文件名的扩展名前插入 _YYYYMMDD_HHMMSS，避免同目录重复跑覆盖旧 CSV。
+	withDefaultTimestamp := func(name string) string {
+		if strings.Contains(filepath.Base(name), ts) {
+			return name
+		}
+		extName := filepath.Ext(name)
+		return strings.TrimSuffix(name, extName) + "_" + ts + extName
+	}
 
 	templateWithTime := strings.ReplaceAll(rawTemplate, "{time}", ts)
 	sourceInDir := strings.Contains(filepath.Dir(templateWithTime), "{source}")
@@ -113,12 +123,12 @@ func WriteSplitBySource(
 			if d := strings.TrimSpace(cfg.Output.SplitSubdir); d != "" {
 				dir = filepath.Join(dir, d)
 			}
-			f.Path = filepath.Join(dir, filepath.Base(resolved))
+			f.Path = filepath.Join(dir, withDefaultTimestamp(filepath.Base(resolved)))
 		} else {
 			if hasSourcePlaceholder {
 				fileName = filepath.Base(strings.ReplaceAll(templateWithTime, "{source}", name))
 			}
-			f.Path = filepath.Join(outDir, fileName)
+			f.Path = filepath.Join(outDir, withDefaultTimestamp(fileName))
 		}
 
 		if len(g.Entries) == 0 {
@@ -126,8 +136,12 @@ func WriteSplitBySource(
 			if g.Err != "" {
 				f.Skipped = "解析失败: " + g.Err
 			}
+			// 新文件名默认自带时间戳；仍需检查「无时间戳的同名旧 CSV」，避免用户误拿旧文件当本次结果。
+			legacy := filepath.Join(filepath.Dir(f.Path), name+ext)
 			if _, err := os.Stat(f.Path); err == nil {
 				f.Skipped += "；同名旧 CSV 未更新，请勿当作本次结果"
+			} else if _, lerr := os.Stat(legacy); lerr == nil {
+				f.Skipped += "；同名旧 CSV（无时间戳）未更新，请勿当作本次结果"
 			}
 			res.Files = append(res.Files, f)
 			continue

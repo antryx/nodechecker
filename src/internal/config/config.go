@@ -101,6 +101,7 @@ type SpeedTestConfig struct {
 	Streams             int      `yaml:"streams"`                // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
 	TotalSpeedLimitMBps float64  `yaml:"total_speed_limit_mbps"` // 全局总带宽限速（MB/s，0 表示不限速）
 	SkipIfDead          bool     `yaml:"skip_if_dead"`           // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁为 ×（仍保留输出行，仅省去无效等待）
+	RandomSpeedURL      bool     `yaml:"random_speed_url"`       // 为每个节点从 download_url + fallback_urls 池中随机选一个测速源，避免整批节点压同一 CDN（失败后仍按原回退链）
 }
 
 // UnlockConfig 媒体与 AI 解锁检测配置
@@ -112,6 +113,14 @@ type UnlockConfig struct {
 	Retries                     int      `yaml:"retries"`                       // 网络瞬时抖动重试次数
 	NetflixDistinguishOriginals bool     `yaml:"netflix_distinguish_originals"` // 已弃用：无法可靠确认仅自制剧
 	Platforms                   []string `yaml:"platforms"`                     // 按顺序启用并输出到 CSV 的平台 ID 列表
+	// IPApiURL IP 情报端点（ip-api.com 协议兼容）。免费版 ip-api.com 仅支持明文 HTTP（HTTPS 需付费 Pro），
+	// 介意中间人可见/篡改时，改为 https://pro.ip-api.com/json/?key=你的KEY&fields=... 或兼容镜像。
+	// 端点返回的 JSON 必须包含 status/countryCode/isp/org/as/reverse/mobile/proxy/hosting/query 字段。
+	IPApiURL string `yaml:"ip_api_url"`
+	// IPHTTPSURL 免费 HTTPS 伴生查询端点（ipinfo.io 协议兼容，默认 https://ipinfo.io/json，无需 key，
+	// 匿名约 5 万次/月）。与 ip-api 并发查询、互相印证；设为 "off" 可关闭。
+	// 端点返回 JSON 需包含 ip/country/org，可选 hostname/city/region。
+	IPHTTPSURL string `yaml:"ip_https_url"`
 }
 
 // OutputConfig 结果输出与 CSV 报表格式配置
@@ -181,6 +190,7 @@ func DefaultConfig() *Config {
 			TimeoutSec:          10,
 			Streams:             1,
 			TotalSpeedLimitMBps: 0,
+			RandomSpeedURL:      false,
 			SkipIfDead:          true,
 		},
 		Unlock: UnlockConfig{
@@ -195,6 +205,10 @@ func DefaultConfig() *Config {
 				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
 				"gemini", "netflix", "disney",
 			},
+			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
+			IPApiURL: "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query",
+			// 免费 HTTPS 伴生源（ipinfo.io 匿名约 5 万次/月）；与 ip-api 并发双查；设为 "off" 关闭
+			IPHTTPSURL: "https://ipinfo.io/json",
 		},
 		Advanced: AdvancedConfig{
 			Retry: RetryConfig{
@@ -217,7 +231,7 @@ func DefaultConfig() *Config {
 			DebugKeepMihomoLogs: false,
 		},
 		Output: OutputConfig{
-			CSVFile:             "output/result.csv",
+			CSVFile:             "output/{source}_{time}.csv",
 			UTF8BOM:             true,
 			IncludeTypeColumn:   true,
 			IncludeServerColumn: false,
@@ -292,8 +306,14 @@ func (c *Config) Normalize() {
 	if c.Unlock.Retries < 0 {
 		c.Unlock.Retries = 0
 	}
+	if strings.TrimSpace(c.Unlock.IPApiURL) == "" {
+		c.Unlock.IPApiURL = "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
+	}
+	if strings.TrimSpace(c.Unlock.IPHTTPSURL) == "" {
+		c.Unlock.IPHTTPSURL = "https://ipinfo.io/json"
+	}
 	if strings.TrimSpace(c.Output.CSVFile) == "" {
-		c.Output.CSVFile = "output/result.csv"
+		c.Output.CSVFile = "output/{source}_{time}.csv"
 	}
 	if c.Inputs.SourceNames == nil {
 		c.Inputs.SourceNames = map[string]string{}

@@ -1,0 +1,63 @@
+name: govulncheck
+
+# 供应链漏洞扫描：扫描 go.mod 直接/间接依赖中已知可达的漏洞。
+# 独立工作流，不挡 Go CI；变红时自动建 issue 汇报完整输出，便于人工评估是否升级依赖。
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - '.github/workflows/govulncheck.yml'
+  pull_request:
+    paths:
+      - 'src/**'
+      - '.github/workflows/govulncheck.yml'
+  schedule:
+    # 每周一 03:30（UTC）复扫，覆盖新披露漏洞
+    - cron: '30 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write # 失败时把完整输出写入 issue，便于离线查看
+    defaults:
+      run:
+        shell: bash
+        working-directory: src
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./... 2>&1 | tee "$RUNNER_TEMP/govulncheck.txt"
+
+      - name: Report findings to issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "govulncheck failed: $RUN_URL"
+            printf '\n### govulncheck.txt（超出 60000 字节部分已截断，保留尾部汇总）\n\n```text\n'
+            tail -c 60000 "$RUNNER_TEMP/govulncheck.txt"
+            printf '\n```\n'
+          } > "$RUNNER_TEMP/govulncheck-failure.md"
+          gh issue create --title "govulncheck 漏洞报告 $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/govulncheck-failure.md"
