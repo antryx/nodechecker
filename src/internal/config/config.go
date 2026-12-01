@@ -112,6 +112,10 @@ type UnlockConfig struct {
 	Retries                     int      `yaml:"retries"`                       // 网络瞬时抖动重试次数
 	NetflixDistinguishOriginals bool     `yaml:"netflix_distinguish_originals"` // 已弃用：无法可靠确认仅自制剧
 	Platforms                   []string `yaml:"platforms"`                     // 按顺序启用并输出到 CSV 的平台 ID 列表
+	// IPApiURL IP 情报端点（ip-api.com 协议兼容）。免费版 ip-api.com 仅支持明文 HTTP（HTTPS 需付费 Pro），
+	// 介意中间人可见/篡改时，改为 https://pro.ip-api.com/json/?key=你的KEY&fields=... 或兼容镜像。
+	// 端点返回的 JSON 必须包含 status/countryCode/isp/org/as/reverse/mobile/proxy/hosting/query 字段。
+	IPApiURL                    string   `yaml:"ip_api_url"`
 }
 
 // OutputConfig 结果输出与 CSV 报表格式配置
@@ -195,6 +199,8 @@ func DefaultConfig() *Config {
 				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
 				"gemini", "netflix", "disney",
 			},
+			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
+			IPApiURL: "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query",
 		},
 		Advanced: AdvancedConfig{
 			Retry: RetryConfig{
@@ -217,7 +223,7 @@ func DefaultConfig() *Config {
 			DebugKeepMihomoLogs: false,
 		},
 		Output: OutputConfig{
-			CSVFile:             "output/result.csv",
+			CSVFile:             "output/{source}_{time}.csv",
 			UTF8BOM:             true,
 			IncludeTypeColumn:   true,
 			IncludeServerColumn: false,
@@ -292,8 +298,11 @@ func (c *Config) Normalize() {
 	if c.Unlock.Retries < 0 {
 		c.Unlock.Retries = 0
 	}
+	if strings.TrimSpace(c.Unlock.IPApiURL) == "" {
+		c.Unlock.IPApiURL = "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
+	}
 	if strings.TrimSpace(c.Output.CSVFile) == "" {
-		c.Output.CSVFile = "output/result.csv"
+		c.Output.CSVFile = "output/{source}_{time}.csv"
 	}
 	if c.Inputs.SourceNames == nil {
 		c.Inputs.SourceNames = map[string]string{}
