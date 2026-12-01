@@ -18,10 +18,15 @@ on:
         default: false
 
       build_package:
-        description: "仅构建并提交 Windows 发布包（无需订阅）"
+        description: "构建 Windows 发布包（无需订阅；只上传 Actions artifact，不提交到仓库）"
         required: false
         type: boolean
         default: false
+
+      release_tag:
+        description: "可选：将刚生成的 ZIP 和校验文件附加到已有 Release，例如 v1.5.0"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -204,12 +209,27 @@ jobs:
           sha256sum node-checker-windows.zip > node-checker-windows.zip.sha256
           cat node-checker-windows.zip.sha256
 
-      - name: Commit package to selected branch
+      - name: Upload package as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-checker-windows-package
+          path: |
+            node-checker-windows.zip
+            node-checker-windows.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach package to existing release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add node-checker-windows.zip node-checker-windows.zip.sha256
-          if ! git diff --cached --quiet; then
-            git commit -m 'build: 更新 Windows 程序和发布压缩包'
-            git push origin "HEAD:$GITHUB_REF_NAME"
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a version tag such as v1.5.0."
+            exit 1
           fi
+          sha256sum -c node-checker-windows.zip.sha256
+          gh release view "$RELEASE_TAG" >/dev/null
+          gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
