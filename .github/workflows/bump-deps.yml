@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  issues: write # 失败时把输出写入 issue（沙箱无法拉取 Actions 日志）
 
 jobs:
   bump:
@@ -33,13 +34,30 @@ jobs:
 
       - name: Bump go directive and dependencies
         run: |
-          go mod edit -go=1.27.4
-          go get github.com/gobwas/ws@v1.5.0 \
-                 github.com/andybalholm/brotli@v1.2.7 \
-                 github.com/klauspost/compress@v1.20.2 \
-                 golang.org/x/net@v0.60.0 \
-                 golang.org/x/text@v0.39.0
-          go mod tidy
+          {
+            go mod edit -go=1.27.4
+            go get github.com/gobwas/ws@v1.5.0 \
+                   github.com/andybalholm/brotli@v1.2.7 \
+                   github.com/klauspost/compress@v1.20.2 \
+                   golang.org/x/net@v0.60.0 \
+                   golang.org/x/text@v0.39.0
+            go mod tidy
+          } 2>&1 | tee "$RUNNER_TEMP/bump.txt"
+
+      - name: Report failure to issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "bump-deps failed: $RUN_URL"
+            printf '\n### bump.txt（超出 60000 字节部分已截断，保留尾部）\n\n```text\n'
+            tail -c 60000 "$RUNNER_TEMP/bump.txt"
+            printf '\n```\n'
+          } > "$RUNNER_TEMP/bump-failure.md"
+          gh issue create --title "bump-deps 失败报告 $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/bump-failure.md"
 
       - name: Build and test
         run: |
