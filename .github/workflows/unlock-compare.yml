@@ -159,18 +159,12 @@ jobs:
           import json, urllib.request
           d = json.load(urllib.request.urlopen('http://127.0.0.1:9090/proxies'))
           t = d['proxies']['TST']
-          try:
-              pdata = json.load(urllib.request.urlopen('http://127.0.0.1:9090/providers/proxies/cmp'))
-              typemap = {x.get('name'): x.get('type') for x in pdata.get('proxies', [])}
-          except Exception as e:
-              print('provider type lookup failed:', e)
-              typemap = {}
           nodes = []
           for n in t.get('all', []):
-            typ = typemap.get(n) or d['proxies'].get(n, {}).get('type', '?')
+            typ = d['proxies'].get(n, {}).get('type', '?')
             nodes.append({'name': n, 'type': typ})
           open('.scratch-compare/nodes.json', 'w', encoding='utf-8').write(json.dumps(nodes, ensure_ascii=False))
-          print('nodes:', len(nodes), 'typed:', sum(1 for x in nodes if x['type'] != '?'))
+          print('nodes:', len(nodes))
           PY
 
       - name: Per-node bridge tests (ChatGPT)
@@ -200,7 +194,7 @@ jobs:
                 except subprocess.TimeoutExpired:
                     return '[timeout]'
             tools['mut'] = run(['./bin/unlock-test', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890'], 45)
-            tools['ut']  = run(['./bin/ut', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890', '-json'], 60)
+            tools['ut']  = run(['./bin/ut', '-test', 'ChatGPT', '-http-proxy', 'http://127.0.0.1:7890', '-json', '-s=false', '-b=false'], 45)
             tools['sp']  = run(['./bin/streamprobe', '-p', 'http://127.0.0.1:7890', 'openai', '--json'], 45)
             out.append((i, node['type'], tools['mut'].strip(), tools['ut'].strip(), tools['sp'].strip()))
             print(f'node {i}/{len(nodes)} done')
@@ -235,25 +229,15 @@ jobs:
                   parts.append(f'#### node {i}（{typ}）')
                   parts.append('MUT: ' + re.sub(r'\s+', ' ', ANSI.sub('', mut))[:400])
                   parts.append('UT : ' + re.sub(r'\s+', ' ', ANSI.sub('', ut))[:400])
-                  s = ANSI.sub('', sp)
-                  i = s.find('[')
-                  if i > 0:
-                      s = s[i:]
-                  parts.append('SP : ' + re.sub(r'\s+', ' ', s)[:400])
+                  parts.append('SP : ' + re.sub(r'\s+', ' ', ANSI.sub('', sp))[:400])
           except Exception as e:
               parts.append(f'bridge 结果缺失: {e}')
           anix = pathlib.Path('.scratch-compare/anixops.json')
           if anix.exists():
-              try:
-                  data = json.loads(anix.read_text(encoding='utf-8', errors='replace'))
-                  results = data.get('results', data if isinstance(data, list) else [])
-                  clean = [{'index': r.get('index'), 'type': r.get('type'), 'availability': r.get('availability')} for r in results]
-                  parts.append('### AnixOps-speedtest（availability-only；已剥离节点名/服务器/端口，仅保留序号+协议+可达性）')
-                  parts.append('```json')
-                  parts.append(json.dumps(clean, ensure_ascii=False, indent=1)[:24000])
-                  parts.append('```')
-              except Exception as e:
-                  parts.append(f'### AnixOps-speedtest 输出解析失败: {e}')
+              parts.append('### AnixOps-speedtest（availability-only，原始 JSON，截断）')
+              parts.append('```json')
+              parts.append(anix.read_text(encoding='utf-8', errors='replace')[:12000])
+              parts.append('```')
           elif pathlib.Path('.scratch-compare/anixops.fail').exists():
               parts.append('### AnixOps-speedtest 运行失败（见 Actions 日志）')
           for name in ('MediaUnlockTest', 'UnlockTests', 'streamprobe', 'AnixOps-speedtest', 'mihomo'):
