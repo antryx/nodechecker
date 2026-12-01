@@ -1,0 +1,57 @@
+name: bump-deps
+
+# 一次性临时工作流：升级 govulncheck 报告的 5 个可达漏洞模块 + go 指令到 1.27.4。
+# 仅 workflow_dispatch；build + test 全过才提交回当前分支；用完删除，不常驻。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: src
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: arena/cfcd4580-nodechecker
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.27.4'
+          cache: true
+          cache-dependency-path: src/go.sum
+
+      - name: Bump go directive and dependencies
+        run: |
+          go mod edit -go=1.27.4
+          go get github.com/gobwas/ws@v1.5.0 \
+                 github.com/andybalholm/brotli@v1.2.7 \
+                 github.com/klauspost/compress@v1.20.2 \
+                 golang.org/x/net@v0.60.0 \
+                 golang.org/x/text@v0.39.0
+          go mod tidy
+
+      - name: Build and test
+        run: |
+          go build ./...
+          go test ./...
+
+      - name: Commit bumped modules
+        working-directory: .
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add src/go.mod src/go.sum
+          if git diff --cached --quiet; then
+            echo "无依赖变更，跳过提交"
+            exit 0
+          fi
+          git commit -m 'deps: 修复 govulncheck 可达漏洞（go 1.27.4 + ws/brotli/compress/net/text 升级）'
+          git push origin "HEAD:$GITHUB_REF_NAME"
