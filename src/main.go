@@ -87,7 +87,7 @@ func main() {
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
 	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁检测（仅测 TTFB、P95 与带宽）")
-	flag.BoolVar(&allPlatforms, "all-platforms", false, "一键启用全部内置检测项（流媒体 + AI + CleanIP 属性），具体数量见 -list-platforms")
+	flag.BoolVar(&allPlatforms, "all-platforms", false, fmt.Sprintf("一键启用全部内置媒体/AI 检测项（当前 %d 项；IP 归属类需在 unlock.platforms 显式列出），ID 清单见 -list-platforms", len(unlock.MediaPlatformIDs())))
 	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出全部内置解锁检测平台 ID 与对应 CSV 列名")
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
@@ -189,8 +189,9 @@ func main() {
 		}
 	}()
 
-	// 校验配置中填写的平台 ID，提示拼写错误但继续执行其余有效项
-	if cfg.Unlock.Enabled && !cfg.Unlock.EnableAllPlatforms {
+	// 校验配置中显式填写的平台 ID（全开模式下 IP 归属类也只能靠这里列出，拼错会静默少列），
+	// 提示拼写错误但继续执行其余有效项
+	if cfg.Unlock.Enabled {
 		for _, pid := range cfg.Unlock.Platforms {
 			if _, ok := unlock.GetPlatform(pid); !ok {
 				fmt.Fprintf(os.Stderr, "[警告] 未知解锁平台 ID %q（可通过 -list-platforms 查看全部内置 ID，或先运行 -validate）\n", pid)
@@ -629,7 +630,9 @@ func exeName() string {
 
 func printPlatformCatalog() {
 	defs := unlock.AllPlatformDefs()
-	fmt.Printf("内置流媒体与 AI 解锁检测器共 %d 项（可在 config.yaml 的 unlock.platforms 中自由增删排序）：\n\n", len(defs))
+	media := len(unlock.MediaPlatformIDs())
+	fmt.Printf("内置解锁检测器共 %d 项：媒体/AI %d 项（-all-platforms / enable_all_platforms 全开的就是这部分），IP 归属类 %d 项（需在 unlock.platforms 显式列出）。\n全部 ID 可在 config.yaml 的 unlock.platforms 中自由增删排序：\n\n",
+		len(defs), media, len(defs)-media)
 	fmt.Printf("%-18s %-14s %-12s\n", "配置 ID", "CSV 表头列名", "所属分类")
 	fmt.Println(strings.Repeat("-", 48))
 	for _, d := range defs {

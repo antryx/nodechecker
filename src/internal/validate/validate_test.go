@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 func writeTemp(t *testing.T, content string) string {
@@ -383,5 +385,41 @@ func TestNetflixOriginalsDeprecatedWarnOnly(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("缺少 Netflix 旧配置弃用警告")
+	}
+}
+
+// 全开模式：媒体/AI 全部生效 + 显式列出的 Risk 项；显式列表里拼错/重复的 ID 同样要报出，且拼错的不计入「实际生效」。
+func TestValidateAllPlatformsCountsMediaPlusExplicitRiskOnly(t *testing.T) {
+	path := writeTemp(t, `
+inputs:
+  manual_nodes:
+    - "vless://uuid@example.com:443?security=tls&sni=example.com#US美国01"
+unlock:
+  enabled: true
+  enable_all_platforms: true
+  platforms:
+    - "ip_native"
+    - "ip_native"
+    - "ip_natve"
+`)
+	res := Config(path)
+	want := fmt.Sprintf("解锁检测：开启（实际生效 %d 项）", len(unlock.MediaPlatformIDs())+1)
+	var found bool
+	for _, line := range res.Summary {
+		if strings.HasPrefix(line, "解锁检测：") {
+			found = true
+			if line != want {
+				t.Fatalf("summary = %q, want %q", line, want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("summary 缺少解锁检测统计: %#v", res.Summary)
+	}
+	if is := findIssue(res.Issues, `unlock.platforms["2"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Problem, "ip_natve") {
+		t.Fatalf("全开模式下拼错的显式平台 ID 也应报错，got %+v", res.Issues)
+	}
+	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is == nil || is.Level != LevelWarn || !strings.Contains(is.Problem, "重复") {
+		t.Fatalf("全开模式下重复的显式平台 ID 也应告警，got %+v", res.Issues)
 	}
 }

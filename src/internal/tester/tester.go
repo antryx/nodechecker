@@ -97,29 +97,11 @@ func NewRunner(cfg *config.Config) *Runner {
 	}
 }
 
-// ActivePlatformIDs 返回当前配置实际启用的平台 ID 列表
-// enable_all_platforms 只全开「媒体解锁」项；风险/归属类（Risk）必须显式列在 platforms 里，
-// 显式列出的项与全开项合并（显式优先，避免重复）
+// ActivePlatformIDs 返回当前配置实际启用的平台 ID 列表。
+// 口径统一由 unlock.ActivePlatformIDs 定义：enable_all_platforms / -all-platforms 只全开「媒体/AI」项，
+// 风险/归属类（Risk）必须在 unlock.platforms 显式列出；显式列出的项与全开项合并且不重复。
 func ActivePlatformIDs(cfg *config.Config) []string {
-	if !cfg.Unlock.Enabled {
-		return nil
-	}
-	if !cfg.Unlock.EnableAllPlatforms {
-		return cfg.Unlock.Platforms
-	}
-	ids := unlock.MediaPlatformIDs()
-	seen := make(map[string]struct{}, len(ids)+len(cfg.Unlock.Platforms))
-	for _, id := range ids {
-		seen[id] = struct{}{}
-	}
-	for _, id := range cfg.Unlock.Platforms {
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	return ids
+	return unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.EnableAllPlatforms, cfg.Unlock.Platforms)
 }
 
 // RunAll 并发测试全部节点，返回与 entries 等长且顺序严格一致的结果切片（绝不丢弃任何节点）

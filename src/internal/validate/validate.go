@@ -398,40 +398,39 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		res.add(LevelInfo, "unlock.enable_all_platforms", "已开启全部媒体平台；unlock.platforms 仍用于补充 IP 归属等项目",
 			"若只想测其中几项，把 enable_all_platforms 改回 false")
 	}
-	if !u.EnableAllPlatforms {
-		if len(u.Platforms) == 0 {
-			res.add(LevelError, "unlock.platforms", "既未开启全平台模式，也未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看全部可用 ID）")
+	if !u.EnableAllPlatforms && len(u.Platforms) == 0 {
+		res.add(LevelError, "unlock.platforms", "既未开启全平台模式，也未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看全部可用 ID）")
+	}
+	// 显式列出的 ID 无论是否全开都逐项检查：全开模式下 IP 归属类只能靠这里显式列出，拼错会静默少列。
+	seen := map[string]int{}
+	for i, pid := range u.Platforms {
+		field := quotedIndexField("unlock.platforms", i)
+		trimmed := strings.TrimSpace(pid)
+		if trimmed == "" {
+			res.add(LevelWarn, field, "存在空白平台项", "删除该行")
+			continue
 		}
-		seen := map[string]int{}
-		for i, pid := range u.Platforms {
-			field := quotedIndexField("unlock.platforms", i)
-			trimmed := strings.TrimSpace(pid)
-			if trimmed == "" {
-				res.add(LevelWarn, field, "存在空白平台项", "删除该行")
+		def, ok := unlock.GetPlatform(trimmed)
+		if !ok {
+			// 已下线的平台只给警告，不阻断启动：
+			// 用户升级后旧配置里可能还留着这些 ID，直接报错会让配置整体不可用。
+			if name, retired := retiredPlatforms[strings.ToLower(trimmed)]; retired {
+				res.add(LevelWarn, field,
+					fmt.Sprintf("平台 %q 已下线（%s），该行会被忽略", trimmed, name),
+					"直接从 unlock.platforms 里删除这一行")
 				continue
 			}
-			def, ok := unlock.GetPlatform(trimmed)
-			if !ok {
-				// 已下线的平台只给警告，不阻断启动：
-				// 用户升级后旧配置里可能还留着这些 ID，直接报错会让配置整体不可用。
-				if name, retired := retiredPlatforms[strings.ToLower(trimmed)]; retired {
-					res.add(LevelWarn, field,
-						fmt.Sprintf("平台 %q 已下线（%s），该行会被忽略", trimmed, name),
-						"直接从 unlock.platforms 里删除这一行")
-					continue
-				}
-				res.add(LevelError, field, fmt.Sprintf("未知平台 ID: %q", trimmed), suggestPlatform(trimmed))
-				continue
-			}
-			if n, dup := seen[def.ID]; dup {
-				res.add(LevelWarn, field, fmt.Sprintf("平台 %q 重复出现（第 %d 项已存在）", def.ID, n+1),
-					"重复项会在 CSV 里输出两列同名内容，删掉其中一个")
-			} else {
-				seen[def.ID] = i
-			}
-			if def.Category == "Risk" && !u.EnableAllPlatforms {
-				res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
-			}
+			res.add(LevelError, field, fmt.Sprintf("未知平台 ID: %q", trimmed), suggestPlatform(trimmed))
+			continue
+		}
+		if n, dup := seen[def.ID]; dup {
+			res.add(LevelWarn, field, fmt.Sprintf("平台 %q 重复出现（第 %d 项已存在）", def.ID, n+1),
+				"重复项会在 CSV 里输出两列同名内容，删掉其中一个")
+		} else {
+			seen[def.ID] = i
+		}
+		if def.Category == unlock.CategoryRisk && !u.EnableAllPlatforms {
+			res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
 		}
 	}
 	if u.Concurrent > 16 {
@@ -594,15 +593,11 @@ func quotedIndexField(prefix string, i int) string {
 	return fmt.Sprintf("%s[%q]", prefix, strconv.Itoa(i))
 }
 
+// activePlatformCount 与运行时（tester.ActivePlatformIDs / 启动参数行 / CSV 列）使用同一口径：
+// 全开只含媒体/AI 项，Risk 类需显式列出；这里额外只统计能解析到内置检测器的 ID，避免拼错的 ID 计入「实际生效」。
 func activePlatformCount(cfg *config.Config) int {
-	if !cfg.Unlock.Enabled {
-		return 0
-	}
-	if cfg.Unlock.EnableAllPlatforms {
-		return len(unlock.AllPlatformIDs())
-	}
 	n := 0
-	for _, pid := range cfg.Unlock.Platforms {
+	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.EnableAllPlatforms, cfg.Unlock.Platforms) {
 		if _, ok := unlock.GetPlatform(pid); ok {
 			n++
 		}
