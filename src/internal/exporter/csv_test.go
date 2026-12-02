@@ -2,7 +2,6 @@ package exporter
 
 import (
 	"encoding/csv"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -67,87 +66,36 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 	headers := rows[0]
 	// 注意：P95(ms) 现已是正式列（替换原「抖动(ms)」），故不再列入禁止项。
 	// 禁止项只保留「曾从主表移除且不应回归」的列。
-	forbidden := []string{"延迟(ms)", "P50(ms)", "P90(ms)", "IP纯净度", "IP风险", "抖动(ms)"}
+	forbidden := []string{"延迟(ms)", "P50(ms)", "P90(ms)", "IP纯净度", "IP风险", "抖动(ms)", "丢包率(%)"}
 	for _, col := range forbidden {
 		if slices.Contains(headers, col) {
 			t.Errorf("CSV header still contains removed column %q: %v", col, headers)
 		}
 	}
 
-	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "丢包率(%)", "地区", "核心归属", "接入用途", "IP标签", "ChatGPT网页"}
+	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "核心归属", "接入用途", "IP标签", "ChatGPT网页"}
 	for i, want := range wantPrefix {
 		if i >= len(headers) || headers[i] != want {
 			t.Fatalf("header[%d] = %q, want %q (full headers: %v)", i, headers[i], want, headers)
 		}
 	}
-	if rows[1][7] != "原生 IP" {
-		t.Errorf("核心归属 cell: got %q", rows[1][7])
+	if rows[1][6] != "原生 IP" {
+		t.Errorf("核心归属 cell: got %q", rows[1][6])
 	}
-	if rows[1][8] != "住宅 IP" {
-		t.Errorf("接入用途 cell: got %q", rows[1][8])
+	if rows[1][7] != "住宅 IP" {
+		t.Errorf("接入用途 cell: got %q", rows[1][7])
 	}
-	if rows[1][9] != "无" {
-		t.Errorf("IP标签 cell 无徽章时应为「无」，got %q", rows[1][9])
+	if rows[1][8] != "无" {
+		t.Errorf("IP标签 cell 无徽章时应为「无」，got %q", rows[1][8])
 	}
-	if rows[2][7] != "-" {
-		t.Errorf("dead node 核心归属 cell should be '-', got %q", rows[2][7])
+	if rows[2][6] != "-" {
+		t.Errorf("dead node 核心归属 cell should be '-', got %q", rows[2][6])
 	}
-	if rows[1][6] != "🇯🇵 JP" {
-		t.Errorf("地区 cell 应为国旗+码，got %q", rows[1][6])
+	if rows[1][5] != "🇯🇵 JP" {
+		t.Errorf("地区 cell 应为国旗+码，got %q", rows[1][5])
 	}
-	if rows[1][10] != "√" {
-		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][10])
-	}
-}
-
-func TestLossPercentColumn(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Unlock.Enabled = false // 只看固定列，不受解锁平台影响
-	outPath := filepath.Join(t.TempDir(), "loss.csv")
-	cfg.Output.CSVFile = outPath
-
-	mk := func(i int, planned, samples int) tester.NodeReport {
-		rep := tester.NodeReport{
-			Index:          i,
-			Name:           fmt.Sprintf("n%d", i),
-			Type:           "vless",
-			Alive:          true,
-			Region:         "JP",
-			TTFBMs:         120,
-			P95Ms:          45,
-			P95Samples:     samples,
-			LatencyPlanned: planned,
-			Unlocks:        map[string]unlock.Result{},
-		}
-		return rep
-	}
-	reports := []tester.NodeReport{
-		mk(1, 30, 30), // 全部成功
-		mk(2, 30, 27), // 27/30 → 10.0%
-		mk(3, 30, 0),  // 全失败 → 100.0%
-		mk(4, 0, 0),   // 延迟检测关闭 → -
-	}
-	if _, err := WriteCSVToPath(cfg, reports, outPath); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	headers := rows[0]
-	idx := slices.Index(headers, "丢包率(%)")
-	if idx < 0 {
-		t.Fatalf("缺少「丢包率(%%)」列: %v", headers)
-	}
-	want := []string{"0.0%", "10.0%", "100.0%", "-"}
-	for i, w := range want {
-		if got := rows[i+1][idx]; got != w {
-			t.Errorf("row %d 丢包率 = %q, want %q", i+1, got, w)
-		}
+	if rows[1][9] != "√" {
+		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][9])
 	}
 }
 
@@ -262,7 +210,7 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	headers, row := rows[0], rows[1]
 	metaCols := map[string]bool{
 		"节点": true, "协议": true, "入口地址": true, "带宽(MB/s)": true,
-		"TTFB(ms)": true, "P95(ms)": true, "丢包率(%)": true, "地区": true, "落地IP": true,
+		"TTFB(ms)": true, "P95(ms)": true, "地区": true, "落地IP": true,
 		"核心归属": true, "接入用途": true, "IP标签": true, "状态备注": true,
 	}
 	checked := 0
