@@ -3,6 +3,7 @@ package tester
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,9 @@ type NodeReport struct {
 	P95Ms         float64 // 成功样本的 95 分位 RTT（失败样本不计入）
 	P95Samples    int     // 成功采样数；不足 20 时 P95 不可用
 	Unlocks       map[string]unlock.Result
+
+	// 冷启动探测的分段耗时（仅 -debug 诊断链路展示，不进 CSV / 控制台）
+	ColdTiming ProbeTiming
 
 	// 失败自动重测
 	Attempts    int    // 实际尝试次数（含首次）
@@ -320,7 +324,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			rep.ErrorMsg = "单节点总预算耗尽（node_timeout_sec），延迟探测未完成"
 			rep.FailureKind = "budget"
 		}
-		addStage(tr, "阶段1 延迟采样（TTFB / P95）", latStart, rep.Alive, rep.ErrorMsg)
+		addStage(tr, "阶段1 延迟采样（TTFB / P95）", latStart, rep.Alive, stage1Detail(&rep))
 		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
 			return rep
 		}
@@ -580,17 +584,17 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 
 	targetURL := r.cfg.Latency.ProbeURL
 	// 第 0 次：冷启动连接（包含代理握手 + TLS 握手 + HTTP 首字节响应 -> TTFB）
-	ttfbMs, ok, firstErr := probeHTTPOnceDetail(ctx, httpCli, targetURL, pingTimeout, true)
+	cold := probeHTTPOnceTimed(ctx, httpCli, targetURL, pingTimeout, true)
+	ttfbMs, ok, firstErr := cold.Ms, cold.OK, cold.Err
 	if !ok {
 		// 冷启动失败时，换用备用探测地址再确认 1 次（既排除单站点偶发阻断，又避免死节点重复空耗超时）
 		altURL := r.cfg.Latency.FallbackProbeURL
 		if altURL == "" {
 			altURL = targetURL
 		}
-		if altTTFB, altOK, _ := probeHTTPOnceDetail(ctx, httpCli, altURL, pingTimeout, true); altOK {
-			ttfbMs = altTTFB
-			ok = true
-			targetURL = altURL
+		if alt := probeHTTPOnceTimed(ctx, httpCli, altURL, pingTimeout, true); alt.OK {
+			cold = alt
+			ttfbMs, ok, targetURL = alt.Ms, true, altURL
 		} else {
 			rep.Alive = false
 			rep.ErrorMsg = "连接超时或握手不可达"
@@ -598,6 +602,7 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 			if firstErr != "" {
 				rep.ErrorMsg = firstErr
 			}
+			rep.ColdTiming = cold.Timing
 			return
 		}
 	}
@@ -605,6 +610,7 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 	samples := make([]float64, 0, totalCount)
 
 	rep.TTFBMs = math.Round(ttfbMs)
+	rep.ColdTiming = cold.Timing
 
 	// 在已建立的 Keep-Alive 连接上执行 PingCount 轮 RTT 采样。
 	// 连续 3 轮全失败则提前跳出，避免死节点空耗超时。
@@ -643,23 +649,152 @@ func probeHTTPOnce(parentCtx context.Context, cli *http.Client, targetURL string
 
 // probeHTTPOnceDetail 与 probeHTTPOnce 相同，但额外返回失败原因（用于 -debug 诊断链路）
 func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool, string) {
-	var firstByteDur time.Duration
+	out := probeHTTPOnceTimed(parentCtx, cli, targetURL, timeout, traceTTFB)
+	return out.Ms, out.OK, out.Err
+}
+
+// ProbeTiming 冷启动探测的分段耗时（毫秒，0 表示未捕获到该段）。
+// 只在本阶段第 1 次（冷启动）探测时有意义：后续采样复用 Keep-Alive 连接，不会再触发建连 / TLS 事件。
+// 分段全部由 net/http 自身的 httptrace 钩子切出，不依赖节点协议的拨号实现（TCP / QUIC 类协议都适用）：
+//
+//	GetConn ──► TLS 握手开始 ──► TLS 握手完成 ──► GotConn ──► 首字节
+//	└──── 隧道建立 ────┘└──── TLS ────┘            └─── 首包 ───┘
+type ProbeTiming struct {
+	TunnelMs    float64 // GetConn→TLS 握手开始：拨号节点服务器 + 代理协议握手（hysteria2 QUIC / VMess / Trojan / Reality…）；HTTP 探测地址时为 GetConn→GotConn 的全部建连时间
+	ConnectMs   float64 // 隧道建立中「TCP 连接节点服务器」的耗时（net.Dialer 钩子；UDP 类协议或钩子未触发时为 0）
+	TLSMs       float64 // TLS 握手：出口↔目标站点；HTTP 探测地址恒为 0
+	FirstByteMs float64 // 连接就绪（GotConn）→ 首字节：请求发出到目标站点返回首字节
+}
+
+// probeOutcome 一次探测的完整结果
+type probeOutcome struct {
+	Ms     float64
+	OK     bool
+	Err    string
+	Timing ProbeTiming
+}
+
+// timingCollector 并发安全地收集 httptrace 时间点（双栈拨号可能并行触发 Connect 事件，只记最早开始与首次成功）
+type timingCollector struct {
+	mu           sync.Mutex
+	start        time.Time // 发请求的时刻（TTFB 起点，与引入分段前保持一致）
+	getConn      time.Time
+	connectStart time.Time
+	connectDone  time.Time
+	tlsStart     time.Time
+	tlsDone      time.Time
+	connReady    time.Time
+	firstByteAt  time.Time
+}
+
+func newTimingCollector(start time.Time) *timingCollector {
+	return &timingCollector{start: start}
+}
+
+func (c *timingCollector) trace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		GetConn: func(string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.getConn.IsZero() {
+				c.getConn = time.Now()
+			}
+		},
+		// ConnectStart/Done 由 net.Dialer 内部触发（internal/nettrace），只包住真正的 TCP connect，
+		// 不包含自定义 DialContext 里前后的代理协议握手，所以只作为「其中 TCP 连接耗时」记录
+		ConnectStart: func(_, _ string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.connectStart.IsZero() {
+				c.connectStart = time.Now()
+			}
+		},
+		ConnectDone: func(_, _ string, err error) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if err == nil && !c.connectStart.IsZero() && c.connectDone.IsZero() {
+				c.connectDone = time.Now()
+			}
+		},
+		TLSHandshakeStart: func() {
+			c.mu.Lock()
+			if c.tlsStart.IsZero() {
+				c.tlsStart = time.Now()
+			}
+			c.mu.Unlock()
+		},
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			c.mu.Lock()
+			// 握手失败（含被超时掐断）时 net/http 同样会回调；失败的握手不算「TLS 耗时」
+			if err == nil && !c.tlsStart.IsZero() && c.tlsDone.IsZero() {
+				c.tlsDone = time.Now()
+			}
+			c.mu.Unlock()
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			c.mu.Lock()
+			if !info.Reused && c.connReady.IsZero() {
+				c.connReady = time.Now()
+			}
+			c.mu.Unlock()
+		},
+		GotFirstResponseByte: func() {
+			c.mu.Lock()
+			if c.firstByteAt.IsZero() {
+				c.firstByteAt = time.Now()
+			}
+			c.mu.Unlock()
+		},
+	}
+}
+
+// snapshot 把收集到的时间点换算成分段耗时；第二个返回值为 发请求→首字节 的总耗时（未收到首字节时为 0）
+func (c *timingCollector) snapshot() (ProbeTiming, time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var t ProbeTiming
+	switch {
+	case c.getConn.IsZero():
+	case !c.tlsStart.IsZero():
+		t.TunnelMs = roundMs(c.tlsStart.Sub(c.getConn))
+	case !c.connReady.IsZero():
+		t.TunnelMs = roundMs(c.connReady.Sub(c.getConn))
+	}
+	if !c.connectStart.IsZero() && !c.connectDone.IsZero() {
+		t.ConnectMs = roundMs(c.connectDone.Sub(c.connectStart))
+	}
+	if !c.tlsStart.IsZero() && !c.tlsDone.IsZero() {
+		t.TLSMs = roundMs(c.tlsDone.Sub(c.tlsStart))
+	}
+	if !c.connReady.IsZero() && !c.firstByteAt.IsZero() {
+		t.FirstByteMs = roundMs(c.firstByteAt.Sub(c.connReady))
+	}
+	var firstByte time.Duration
+	if !c.firstByteAt.IsZero() {
+		firstByte = c.firstByteAt.Sub(c.start)
+	}
+	return t, firstByte
+}
+
+func roundMs(d time.Duration) float64 {
+	return math.Round(float64(d.Microseconds())/100) / 10
+}
+
+// probeHTTPOnceTimed 发一次探测请求，返回耗时 / 成功与否 / 中文失败原因 / 冷启动分段计时。
+// traceTTFB 为 true 时耗时取首字节（TTFB），否则取整个请求耗时。
+func probeHTTPOnceTimed(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) probeOutcome {
 	start := time.Now()
+	col := newTimingCollector(start)
 
 	reqCtx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	if traceTTFB {
-		trace := &httptrace.ClientTrace{
-			GotFirstResponseByte: func() {
-				firstByteDur = time.Since(start)
-			},
-		}
-		reqCtx = httptrace.WithClientTrace(reqCtx, trace)
+		reqCtx = httptrace.WithClientTrace(reqCtx, col.trace())
 	}
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return 0, false, "构造请求失败: " + err.Error()
+		return probeOutcome{Err: "构造请求失败: " + err.Error()}
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0")
 
@@ -667,14 +802,16 @@ func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL 
 	probeClient := *cli
 	probeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := probeClient.Do(req)
+	timing, firstByteDur := col.snapshot()
 	if err != nil {
-		return 0, false, classifyRequestError(err)
+		// 失败时也带上已捕获的分段（例如隧道建好了但 TLS 握手失败），诊断链路能看到卡在哪一段
+		return probeOutcome{Err: classifyRequestError(err), Timing: timing}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, false, fmt.Sprintf("探测地址返回 HTTP %d", resp.StatusCode)
+		return probeOutcome{Err: fmt.Sprintf("探测地址返回 HTTP %d", resp.StatusCode), Timing: timing}
 	}
 
 	elapsed := time.Since(start)
@@ -685,7 +822,25 @@ func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL 
 	if ms < 1 {
 		ms = 1
 	}
-	return ms, true, ""
+	return probeOutcome{Ms: ms, OK: true, Timing: timing}
+}
+
+// stage1Detail 阶段 1 的诊断明细：失败原因 + 冷启动分段耗时（有数据时才附上）
+func stage1Detail(rep *NodeReport) string {
+	detail := rep.ErrorMsg
+	t := rep.ColdTiming
+	if t.TunnelMs <= 0 && t.TLSMs <= 0 && t.FirstByteMs <= 0 {
+		return detail
+	}
+	tunnel := fmt.Sprintf("%.0f", t.TunnelMs)
+	if t.ConnectMs > 0 {
+		tunnel += fmt.Sprintf("（其中 TCP 连接 %.0f）", t.ConnectMs)
+	}
+	segments := fmt.Sprintf("TTFB %.0fms = 隧道建立 %s + TLS %.0f + 首包 %.0f", rep.TTFBMs, tunnel, t.TLSMs, t.FirstByteMs)
+	if detail != "" {
+		return detail + "｜" + segments
+	}
+	return segments
 }
 
 // classifyRequestError 把 net/http 的底层错误翻译成中文，便于在诊断日志里快速定位
