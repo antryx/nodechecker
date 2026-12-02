@@ -17,11 +17,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/goccy/go-json"
 	"github.com/goccy/go-yaml"
 	"github.com/metacubex/mihomo/common/convert"
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/redact"
 )
 
 // NodeEntry 表示解析后的单条节点记录（严格保留原始顺序与数量）

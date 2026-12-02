@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/parser"
-	"github.com/user/node-checker/internal/redact"
-	"github.com/user/node-checker/internal/tester"
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/parser"
+	"github.com/antryx/nodechecker/internal/redact"
+	"github.com/antryx/nodechecker/internal/tester"
 )
 
 // SplitFile 一个订阅源对应的一份导出文件

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/user/node-checker/internal/redact"
+	"github.com/antryx/nodechecker/internal/redact"
 )
 
 func TestDisabledCreatesNoDir(t *testing.T) {

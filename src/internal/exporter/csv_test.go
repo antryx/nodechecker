@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/tester"
-	"github.com/user/node-checker/internal/unlock"
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/tester"
+	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 func TestWriteCSVOmitRemovedColumns(t *testing.T) {

@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/parser"
-	"github.com/user/node-checker/internal/proxyclient"
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/parser"
+	"github.com/antryx/nodechecker/internal/proxyclient"
 )
 
 // startLocalHTTPProxy 启动一个标准本地 HTTP CONNECT / 转发代理用于端到端验收 Mihomo 代理隧道与测速管线

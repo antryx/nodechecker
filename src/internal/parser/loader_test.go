@@ -4,7 +4,7 @@ import (
 	"encoding/base64"
 	"testing"
 
-	"github.com/user/node-checker/internal/config"
+	"github.com/antryx/nodechecker/internal/config"
 )
 
 func TestClashYAMLStrictOneToOnePreservation(t *testing.T) {

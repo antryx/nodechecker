@@ -18,5 +18,6 @@
 /.vscode/
 /.idea/
 
-# 本机订阅验证配置可能包含凭据
-/verify_5subs.yaml
+# 本机订阅验证配置可能包含凭据（不写死具体文件名，避免泄露个人文件名）
+/verify_*.yaml
+/verify_*.yml

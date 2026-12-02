@@ -1,4 +1,4 @@
-module github.com/user/node-checker
+module github.com/antryx/nodechecker
 
 go 1.27.4
 

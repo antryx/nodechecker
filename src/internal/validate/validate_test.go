@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/user/node-checker/internal/config"
+	"github.com/antryx/nodechecker/internal/config"
 )
 
 func writeTemp(t *testing.T, content string) string {

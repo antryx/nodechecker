@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/proxyclient"
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/proxyclient"
 )
 
 func TestAuditSpeedRejectHTMLAndFallBack(t *testing.T) {

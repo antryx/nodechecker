@@ -14,9 +14,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/redact"
-	"github.com/user/node-checker/internal/unlock"
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/redact"
+	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 // Level 问题级别

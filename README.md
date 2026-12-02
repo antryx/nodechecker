@@ -4,7 +4,7 @@
 
 ## 开始使用
 
-1. 从 [GitHub Releases](https://github.com/antryx/nodechecker/releases/latest) 下载并完整解压 `node-checker-windows.zip`（程序包只作为 Release 附件发布，不放在仓库源码里）。编辑 `config.yaml`，在 `inputs.subscriptions` 下填写订阅链接，也可以填写本地节点文件。
+1. 从 [GitHub Releases](https://github.com/antryx/nodechecker/releases/latest) 下载并完整解压 `node-checker-windows.zip`（程序包只作为 Release 附件发布，不放在仓库源码里）。编辑 `config.yaml`，在 `inputs.subscriptions` 下填写订阅链接，也可以填写本地节点文件（节点文件格式示例见源码仓库的 `src/nodes.example.txt`，为占位地址，仅用于演示格式）。
 2. 双击 `run.bat`，程序先检查配置，再开始检测。也可拖入节点文件（包括 YAML）；拖入名为 `config.yaml` 或 `config.yml` 的文件会作为程序配置，其他名称的配置请通过命令行 `-c` 指定。
 3. 完成后在程序所在文件夹的 `output` 中查看结果。默认每个订阅或本地文件一份 CSV，不生成合并总表。
 
@@ -40,7 +40,7 @@ inputs:
 
 ## 从源码编译
 
-`src` 包含源码、Go 模块文件和测试。安装 Go 1.27.0 或兼容的自动工具链后，在 `src` 目录运行 `go test ./...`，双击 `build.bat` 可构建 Windows 64 位程序；编译产物位于 `src\release`。
+`src` 包含源码、Go 模块文件和测试，开发者说明见 `src/README.md`。安装 Go（版本以 `src/go.mod` 为准）后，在 `src` 目录运行 `go test ./...`；双击 `build.bat` 可构建 Windows 64 位程序，编译产物位于 `src\release`，脚本同时会把仓库根目录的 `README.md`、`run.bat`、`config.yaml` 复制进去，因此 `src\release` 可直接双击 `run.bat` 运行，布局与 Release ZIP 一致。根目录的这三个文件是唯一真源，请勿在 `src` 下另放副本。
 
 自动展开的 provider 仅允许直接访问公网 HTTP(S) 地址，并在拨号时检查解析结果及重定向；配置订阅前置代理时出于安全原因不自动展开 provider。主动配置的本地或内网订阅仍可使用。
 
@@ -62,6 +62,18 @@ sha256sum -c node-checker-windows.zip.sha256
 ```
 
 维护者可通过 GitHub Actions 的 **Node Checker Run** 手动构建发布 ZIP。留空 `release_tag` 时，ZIP 和校验文件只作为 Actions artifact 保存；指定已有版本标签（如 `v1.5.0`）时，工作流会校验哈希并将两者上传到该 Release。生成文件不会提交回仓库。
+
+## 维护者须知
+
+### ZIP 上传与自动展开
+
+在 GitHub 上传 ZIP 并提交后，`Extract uploaded ZIP files` workflow 会把新上传的压缩包展开到仓库根目录，并自动提交展开后的文件。若 ZIP 内所有文件都放在同一个顶层文件夹中，会自动去掉这一层包装目录；例如 `node-checker/src/main.go` 会展开为 `src/main.go`。
+
+原始 ZIP 会保留。Windows 发布包只作为 GitHub Release 附件和 Actions artifact 提供，不提交在仓库根目录；即使有人手动上传同名 `node-checker-windows.zip`，脚本也会跳过它，以免把程序包解包回源码目录。脚本拒绝路径穿越和符号链接；如果自动提交失败，请检查仓库的 **Settings → Actions → General → Workflow permissions** 是否允许 **Read and write permissions**。
+
+### 问题反馈
+
+用户提 Issue 时会套用 `.github/ISSUE_TEMPLATE/bug_report.md`（版本、环境、脱敏后的配置、`crash-logs/` 诊断目录）。Go CI 失败时会自动创建 `Go CI failure <run>` Issue 并附日志尾部，修复后请手动关闭。
 
 ## 隐私与流量提示
 
