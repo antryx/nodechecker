@@ -3,7 +3,6 @@ package unlock
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/goccy/go-json"
 )
 
 var (
@@ -76,7 +77,7 @@ func init() {
 	})
 }
 
-// detectNetflix uses public title pages as evidence, not a playback guarantee.
+// detectNetflix 以公开影片页面为证据判断可用性，不代表实际登录与播放一定成功。
 func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(10*time.Second, 5)
 	code1, region1, err1 := probeNetflixTitle(ctx, cli, "https://www.netflix.com/title/70143836")
@@ -90,7 +91,7 @@ func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 	if err2 == nil && code2 == http.StatusForbidden {
 		return fmtLocked()
 	}
-	// A second licensed title is not proof of an originals-only catalogue.
+	// 第二部授权影片可用也不能证明「仅自制片库」。
 	if err2 == nil && code2 == http.StatusOK {
 		return fmtUnlocked(region2)
 	}
@@ -183,8 +184,8 @@ func parseNetflixRegionURL(u string) string {
 	return ""
 }
 
-// Disney's anonymous device flow reports network-side location support. It does
-// not verify an account, subscription, entitlement or playback.
+// detectDisney 使用 Disney+ 匿名设备流程，只反映网络侧的地区支持，
+// 不验证账号、订阅、权益或实际播放。
 func detectDisney(ctx context.Context, env *SharedEnv) Result {
 	const auth = "Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84"
 	const base = "https://disney.api.edge.bamgrid.com"

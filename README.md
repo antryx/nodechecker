@@ -8,6 +8,8 @@
 2. 双击 `run.bat`，程序先检查配置，再开始检测。也可拖入节点文件（包括 YAML）；拖入名为 `config.yaml` 或 `config.yml` 的文件会作为程序配置，其他名称的配置请通过命令行 `-c` 指定。
 3. 完成后在程序所在文件夹的 `output` 中查看结果。默认每个订阅或本地文件一份 CSV，不生成合并总表。
 
+节点输入支持 Mihomo（Clash Meta）内核可识别的常见分享链接（如 `ss`、`ssr`、`vmess`、`vless`、`trojan`、`hysteria` / `hysteria2`、`tuic`、`wireguard`、`socks` / `http` 等）以及 Clash / mihomo YAML 配置，以内核实际解析结果为准；订阅或文件中无法识别的行会被跳过，`inputs.manual_nodes` 里无法识别的写法则会在 `-validate` 时给出警告。
+
 ```yaml
 inputs:
   subscriptions:
@@ -36,7 +38,7 @@ inputs:
 .\node-checker-windows-amd64.exe -list-platforms
 ```
 
-`-validate` 不测速，并会按正常运行时相同的规则先应用本次命令行参数，再校验最终生效配置。例如 `-c config.yaml -n 24 -no-speed -validate` 会校验 24 个节点并发且关闭带宽测速的配置。`-f` 和 `-u` 会在配置文件已有来源后追加；`-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发；`-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能。`-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`；`-list-platforms` 可查看 ID）。若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
+`-validate` 不测速，并会按正常运行时相同的规则先应用本次命令行参数，再校验最终生效配置。例如 `-c config.yaml -n 24 -no-speed -validate` 会校验 24 个节点并发且关闭带宽测速的配置。`-f` 和 `-u` 会在配置文件已有来源后追加；`-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发；`-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能；`-node-timeout 120` 覆盖单节点整轮检测的总预算（秒，`0` 表示不限制，默认取 `network.node_timeout_sec`）；`-debug` 逐节点记录完整执行链路到 `crash-logs/`。`-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`；`-list-platforms` 可查看 ID）。若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
 
 ## 从源码编译
 
@@ -71,10 +73,16 @@ sha256sum -c node-checker-windows.zip.sha256
 
 原始 ZIP 会保留。Windows 发布包只作为 GitHub Release 附件和 Actions artifact 提供，不提交在仓库根目录；即使有人手动上传同名 `node-checker-windows.zip`，脚本也会跳过它，以免把程序包解包回源码目录。脚本拒绝路径穿越和符号链接；如果自动提交失败，请检查仓库的 **Settings → Actions → General → Workflow permissions** 是否允许 **Read and write permissions**。
 
+### 持续集成与依赖更新
+
+- **Go CI**（`go-ci.yml`）：每次推送或 PR 运行 `gofmt` 检查、`go test ./...`、检测器竞态测试、`go vet` 与 Windows 构建；失败时自动创建 `Go CI failure <run>` Issue。根目录 `config.yaml` 也在触发路径内，因为它必须与 `config.DefaultConfig()` 一致，由测试守护。
+- **govulncheck**（`govulncheck.yml`）：推送到 `main`、PR 及每周一定时扫描 Go 依赖的已知可达漏洞，不阻塞 Go CI；变红时自动创建 Issue 附完整输出。
+- **Dependabot**（`dependabot.yml`）：每周一为 `src/go.mod` 与 GitHub Actions 提交依赖升级 PR；`metacubex/mihomo` 及其同组织依赖、`golang.org/x/*` 各自分组，减少 PR 数量。
+
 ### 问题反馈
 
 用户提 Issue 时会套用 `.github/ISSUE_TEMPLATE/bug_report.md`（版本、环境、脱敏后的配置、`crash-logs/` 诊断目录）。Go CI 失败时会自动创建 `Go CI failure <run>` Issue 并附日志尾部，修复后请手动关闭。
 
 ## 隐私与流量提示
 
-检测时会访问第三方服务，出口 IP 会暴露给相应服务。IP 查询为多源并发：ip-api.com 免费 HTTP 接口（未加密，可能被链路观察或篡改）与 ipinfo.io 免费 HTTPS 接口（加密、无需 key、约 5 万次/月，默认开启）并行查询、互相印证；另有 ippure 与 RIPEstat WHOIS。ip-api 结果不应作为高可信安全判断；介意明文 HTTP 无需付费——可注释 `unlock.platforms` 的 ip_native/ip_usage/ip_badges，或把 `unlock.ip_api_url` 换成 `https://pro.ip-api.com/json/?key=你的KEY&fields=...`（付费 Pro），或把 `unlock.ip_https_url` 设为 `off` 仅保留 HTTPS 伴生源（缺少 mobile/proxy/hosting 标记）。保留 `utf8_bom` 与 CSV 注入防护不变。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。
+检测时会访问第三方服务，出口 IP 会暴露给相应服务。IP 查询为多源并发：ip-api.com 免费 HTTP 接口（未加密，可能被链路观察或篡改）与 ipinfo.io 免费 HTTPS 接口（加密、无需 key、约 5 万次/月，默认开启）并行查询、互相印证；另有 ippure、RIPEstat WHOIS，以及在前述来源未给出欺诈分数时兜底抓取的 scamalytics.com IP 页面。ip-api 结果不应作为高可信安全判断；介意明文 HTTP 无需付费——可注释 `unlock.platforms` 的 ip_native/ip_usage/ip_badges，或把 `unlock.ip_api_url` 换成 `https://pro.ip-api.com/json/?key=你的KEY&fields=...`（付费 Pro），或把 `unlock.ip_https_url` 设为 `off` 仅保留 HTTPS 伴生源（缺少 mobile/proxy/hosting 标记）。保留 `utf8_bom` 与 CSV 注入防护不变。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。

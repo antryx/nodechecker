@@ -1,3 +1,5 @@
+// Package tester 负责单节点检测：代理拨号、延迟采样（TTFB / P95）、落地识别、
+// 媒体/AI 解锁检测、带宽测速、失败自动重测与单节点总预算，产出与输入严格 1:1 的 NodeReport。
 package tester
 
 import (
@@ -150,7 +152,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 	return reports
 }
 
-// testSingleNodeSafely confines a detector panic to the affected input row.
+// testSingleNodeSafely 把单节点检测中的 panic 限制在该节点：记录失败原因后继续，不影响其他节点。
 func (r *Runner) testSingleNodeSafely(ctx context.Context, entry parser.NodeEntry) (rep NodeReport) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -339,12 +341,11 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		unlockStart := time.Now()
 		unlockCtx, cancelUnlock := budget.context(ctx)
 		env := &unlock.SharedEnv{
-			BaseTransport:               pClient.Transport,
-			LandingIP:                   rep.LandingIP,
-			LandingCountry:              country,
-			DistinguishNetflixOriginals: r.cfg.Unlock.NetflixDistinguishOriginals,
-			IPApiURL:                    r.cfg.Unlock.IPApiURL,
-			IPHTTPSURL:                  r.cfg.Unlock.IPHTTPSURL,
+			BaseTransport:  pClient.Transport,
+			LandingIP:       rep.LandingIP,
+			LandingCountry: country,
+			IPApiURL:        r.cfg.Unlock.IPApiURL,
+			IPHTTPSURL:      r.cfg.Unlock.IPHTTPSURL,
 		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(
@@ -1001,7 +1002,7 @@ func speedTestURLOrder(cfg config.SpeedTestConfig, shuffle func(n int, swap func
 	return urls
 }
 
-// downloadStreamBudget bounds response body bytes per attempt, excluding protocol overhead.
+// downloadStreamBudget 限制单次测速尝试读取的响应体字节数（不含协议开销，见 download_mb 说明）。
 func downloadStreamBudget(maxBytes int64, streams int) (int, int64) {
 	streams = max(streams, 1)
 	if int64(streams) > maxBytes {
@@ -1010,7 +1011,7 @@ func downloadStreamBudget(maxBytes int64, streams int) (int, int64) {
 	return streams, maxBytes / int64(streams)
 }
 
-// Reject recognizable HTML documents, not all text: some legitimate test files are text.
+// looksLikeHTMLResponse 只拒绝可识别的 HTML 文档，而不是所有文本：部分合法测速文件本身就是纯文本。
 func looksLikeHTMLResponse(prefix []byte) bool {
 	s := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(string(prefix), "\ufeff")))
 	return strings.HasPrefix(s, "<!doctype html") || strings.HasPrefix(s, "<html") || strings.HasPrefix(s, "<head") || strings.HasPrefix(s, "<body")

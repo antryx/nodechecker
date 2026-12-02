@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"testing"
 )
 
@@ -33,15 +34,55 @@ func TestDefaultOutputPathAndExplicitOverride(t *testing.T) {
 	}
 }
 
-// TestBundledAndFallbackDefaultsMatch 读取仓库根目录随包发布的 config.yaml（唯一真源，
-// 不在 src 下保留副本），并确认它与代码内的默认值一致。
-func TestBundledAndFallbackDefaultsMatch(t *testing.T) {
-	c, err := Load(filepath.Join("..", "..", "..", "config.yaml"))
+// TestBundledConfigMatchesDefaults 整体比对仓库根目录随包发布的 config.yaml（唯一真源，不在 src 下保留副本）
+// 与代码内默认值：任何一边改了取值而另一边没跟上，这里都会失败。
+func TestBundledConfigMatchesDefaults(t *testing.T) {
+	got, err := Load(filepath.Join("..", "..", "..", "config.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := DefaultConfig()
-	if !reflect.DeepEqual(c.Unlock.Platforms, d.Unlock.Platforms) || c.Output.IncludeStatusColumn != d.Output.IncludeStatusColumn || !reflect.DeepEqual(c.SpeedTest.FallbackURLs, d.SpeedTest.FallbackURLs) || c.SpeedTest.DownloadURL != d.SpeedTest.DownloadURL || c.Latency.PingCount != d.Latency.PingCount {
-		t.Fatalf("bundled and fallback defaults differ")
+	want := DefaultConfig()
+	want.Normalize()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("随包 config.yaml 与 DefaultConfig() 不一致：\n got: %+v\nwant: %+v", got, want)
+	}
+}
+
+// TestMihomoVersionMatchesGoMod 保证 MihomoVersion 与 go.mod 中的内核依赖版本同步，
+// 避免 -version 输出、默认订阅 UA 与实际编译进去的内核三者不一致。
+func TestMihomoVersionMatchesGoMod(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^\s*github\.com/metacubex/mihomo\s+(v\S+)`).FindSubmatch(data)
+	if m == nil {
+		t.Fatal("go.mod 中找不到 github.com/metacubex/mihomo 依赖")
+	}
+	if got := string(m[1]); got != MihomoVersion {
+		t.Fatalf("go.mod 的 mihomo 版本为 %s，与 MihomoVersion 常量 %s 不一致", got, MihomoVersion)
+	}
+	if DefaultSubUserAgent != "clash.meta/"+MihomoVersion {
+		t.Fatalf("DefaultSubUserAgent = %q，应基于 MihomoVersion 派生", DefaultSubUserAgent)
+	}
+}
+
+// TestNormalizeEmptyListsAreNonNil 列表字段留空时统一成非 nil 空切片，便于与随包配置整体比对。
+func TestNormalizeEmptyListsAreNonNil(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Inputs.Subscriptions = nil
+	cfg.Inputs.LocalFiles = nil
+	cfg.Inputs.ManualNodes = nil
+	cfg.Network.DNSServers = nil
+	cfg.SpeedTest.FallbackURLs = nil
+	cfg.Unlock.Platforms = nil
+	cfg.Inputs.SourceNames = nil
+	cfg.Normalize()
+	if cfg.Inputs.Subscriptions == nil || cfg.Inputs.LocalFiles == nil || cfg.Inputs.ManualNodes == nil ||
+		cfg.Network.DNSServers == nil || cfg.SpeedTest.FallbackURLs == nil || cfg.Unlock.Platforms == nil || cfg.Inputs.SourceNames == nil {
+		t.Fatalf("Normalize 后列表/映射字段不应为 nil: %+v", cfg)
+	}
+	if len(cfg.Inputs.Subscriptions)+len(cfg.Inputs.LocalFiles)+len(cfg.Inputs.ManualNodes)+len(cfg.Network.DNSServers)+len(cfg.SpeedTest.FallbackURLs)+len(cfg.Unlock.Platforms) != 0 {
+		t.Fatalf("Normalize 不应凭空填充列表内容")
 	}
 }

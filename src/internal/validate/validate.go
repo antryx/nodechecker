@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/parser"
 	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/antryx/nodechecker/internal/unlock"
 )
@@ -243,18 +244,11 @@ func checkInputs(res *Result, cfg *config.Config) {
 			res.add(LevelWarn, field, "存在空白的手动节点项", "删除该行")
 			continue
 		}
-		lower := strings.ToLower(s)
-		known := []string{"ss://", "ssr://", "vmess://", "vless://", "trojan://", "hysteria://", "hysteria2://", "hy2://",
-			"tuic://", "wireguard://", "wg://", "anytls://", "mieru://", "snell://", "socks5://", "http://", "https://", "ssd://"}
-		ok := false
-		for _, p := range known {
-			if strings.HasPrefix(lower, p) {
-				ok = true
-				break
-			}
-		}
+		// 与解析器共用同一份协议清单（parser.protocolSchemes），避免这里漏掉新协议而误报警告。
+		scheme, _, hasScheme := strings.Cut(s, "://")
+		ok := hasScheme && parser.IsKnownLinkScheme(scheme)
 		if !ok && !strings.Contains(s, "=") {
-			res.add(LevelWarn, field, fmt.Sprintf("无法识别的节点写法: %s", truncate(s, 40)),
+			res.add(LevelWarn, field, fmt.Sprintf("无法识别的节点写法: %s", truncateRunes(s, 40)),
 				"应为分享链接（如 vless:// / ss:// / hysteria2://）或 Surge/Surfboard 的 `名字 = 协议, 地址, 端口, ...` 行")
 		}
 		if strings.ContainsAny(s, "「」“”") {
@@ -642,7 +636,8 @@ func onOff(b bool) string {
 	return "关闭"
 }
 
-func truncate(s string, n int) string {
+// truncateRunes 按 rune 数截断并追加省略号「…」，用于终端警告里的用户输入片段。
+func truncateRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
 		return s

@@ -166,46 +166,46 @@ unlock:
     - "chatgpt_android"   # ChatGPT安卓
     - "chatgpt_ios"       # ChatGPT_iOS
     - "gemini"            # Gemini
-    # "claude"            # Claude
-    # "copilot"           # Copilot
-    # "meta_ai"           # MetaAI
+    # - "claude"           # Claude
+    # - "copilot"          # Copilot
+    # - "meta_ai"          # MetaAI
 
     # --- 流媒体与综合平台 ---
-    # "youtube"           # YouTube (含送中识别；无会员时标记 √(无会员))
-    # "youtube_cdn"       # YouTube_CDN
-    # "tiktok"            # TikTok
+    # - "youtube"          # YouTube (含送中识别；无会员时标记 √(无会员))
+    # - "youtube_cdn"      # YouTube_CDN
+    # - "tiktok"           # TikTok
     - "netflix"           # Netflix
-    # - "bilibili_cn"       # B站大陆
-    # - "bilibili_hkmctw"   # B站港澳台
-    # - "bilibili_tw"       # B站台湾
-    # "spotify"           # Spotify
-    # "google_play"       # GooglePlay
+    # - "bilibili_cn"      # B站大陆
+    # - "bilibili_hkmctw"  # B站港澳台
+    # - "bilibili_tw"      # B站台湾
+    # - "spotify"          # Spotify
+    # - "google_play"      # GooglePlay
     - "disney"            # Disney+
-    # "prime_video"       # PrimeVideo
-    # "hbomax"            # HBO_Max
-    # "hotstar"           # Hotstar
-    # "dmm"               # DMM
-    # "steam"             # Steam
-    # "hulu"              # Hulu
-    # "peacock"           # Peacock
-    # "bahamut"           # 巴哈姆特动画疯
-    # "unext"             # U-NEXT
-    # "paramount"         # Paramount+
-    # "abema"             # Abema
-    # "tver"              # TVer
-    # "espn"              # ESPN+
-    # "dazn"              # DAZN
-    # "radiko"            # Radiko
-    # "viu"               # Viu
-    # "linetv"            # LINE_TV
-    # "hamivideo"         # HamiVideo
-    # "catchplay"         # Catchplay+
-    # "tvb"               # TVB (myTV SUPER)
-    # "discovery"         # Discovery+
-    # "telasa"            # Telasa
-    # "4gtv"              # 4GTV 四季线上
-    # "kktv"              # KKTV
-    # "hbogo_asia"        # HBOGoAsia
+    # - "prime_video"      # PrimeVideo
+    # - "hbomax"           # HBO_Max
+    # - "hotstar"          # Hotstar
+    # - "dmm"              # DMM
+    # - "steam"            # Steam
+    # - "hulu"             # Hulu
+    # - "peacock"          # Peacock
+    # - "bahamut"          # 巴哈姆特动画疯
+    # - "unext"            # U-NEXT
+    # - "paramount"        # Paramount+
+    # - "abema"            # Abema
+    # - "tver"             # TVer
+    # - "espn"             # ESPN+
+    # - "dazn"             # DAZN
+    # - "radiko"           # Radiko
+    # - "viu"              # Viu
+    # - "linetv"           # LINE_TV
+    # - "hamivideo"        # HamiVideo
+    # - "catchplay"        # Catchplay+
+    # - "tvb"              # TVB (myTV SUPER)
+    # - "discovery"        # Discovery+
+    # - "telasa"           # Telasa
+    # - "4gtv"             # 4GTV 四季线上
+    # - "kktv"             # KKTV
+    # - "hbogo_asia"       # HBOGoAsia
 
 # ------------------------------------------------------------------------------
 # 6. 高级功能：失败自动重测 / 崩溃日志 / 实时进度条

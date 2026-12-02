@@ -69,11 +69,11 @@ func TestShortDur(t *testing.T) {
 }
 
 func TestTruncate(t *testing.T) {
-	if got := truncate("香港特别行政区节点01", 8); len([]rune(got)) > 8 {
-		t.Errorf("truncate 超宽: %q", got)
+	if got := truncateDisplay("香港特别行政区节点01", 8); len([]rune(got)) > 8 {
+		t.Errorf("truncateDisplay 超宽: %q", got)
 	}
-	if got := truncate("short", 20); got != "short" {
-		t.Errorf("truncate 不应截断短串: %q", got)
+	if got := truncateDisplay("short", 20); got != "short" {
+		t.Errorf("truncateDisplay 不应截断短串: %q", got)
 	}
 }
 

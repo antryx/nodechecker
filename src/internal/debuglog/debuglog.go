@@ -1,9 +1,12 @@
-// Package debuglog 提供崩溃日志、异常节点明细与实时进度条所需的输出基础设施。
+// Package debuglog 提供 -debug 诊断日志：panic 崩溃日志、异常节点的完整请求链路明细、
+// 失败节点汇总以及随日志一同落盘的问题反馈模板（ISSUE_TEMPLATE.md）。
 //
 // 设计要点：
 //   - panic 会先落盘再继续抛出（不吞掉、不改变程序原有行为）；
 //   - 单个节点的详细请求链路写入独立文件，主 CSV 与终端输出完全不受影响；
-//   - 进度条 / 日志统一走同一个写入器，避免多次回车覆盖导致 Windows 控制台错乱。
+//   - 所有文件按次写入 runDir/<时间戳>/，按订阅源再分子目录（AddSource）；
+//   - 节点名称等用户输入经 redact 脱敏并剔除不安全字符后才进入文件名。
+// 终端进度条由 progressbar 包负责，不在本包。
 package debuglog
 
 import (
@@ -267,7 +270,7 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	name := fmt.Sprintf("%03d_%s", tr.Index, reUnsafeFileChars.Replace(truncate(redact.Text(tr.Name), 40)))
+	name := fmt.Sprintf("%03d_%s", tr.Index, reUnsafeFileChars.Replace(clipRunes(redact.Text(tr.Name), 40)))
 	// 仅脱敏副本，避免修改并发使用的原始诊断对象。
 	clean := *tr
 	clean.Name, clean.Type, clean.Server, clean.Source = redact.Text(tr.Name), redact.Text(tr.Type), redact.Text(tr.Server), redact.Source(tr.Source)
@@ -329,7 +332,9 @@ func (s *Sink) OpenRunDir() {
 	}
 }
 
-func truncate(s string, n int) string {
+// clipRunes 按 rune 数硬截断且不加省略号：用于日志文件名片段，文件名里不应出现「…」。
+// （validate.truncateRunes 带省略号用于终端提示；progressbar.truncateDisplay 按显示宽度截断。）
+func clipRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
 		return s

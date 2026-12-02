@@ -1,3 +1,7 @@
+// Package config 负责 config.yaml 的读取、默认值与边界值规范化。
+//
+// 仓库根目录随包发布的 config.yaml 是面向用户的唯一真源，DefaultConfig 是程序内回退值，
+// 两者的取值必须完全一致（TestBundledConfigMatchesDefaults 会整体比对，不要只改一边）。
 package config
 
 import (
@@ -6,6 +10,20 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+)
+
+const (
+	// MihomoVersion 内核版本：必须与 go.mod 中 github.com/metacubex/mihomo 的版本一致
+	//（TestMihomoVersionMatchesGoMod 校验）。-version 输出与默认订阅 UA 都从这里派生，避免多处手改漂移。
+	MihomoVersion = "v1.19.34"
+	// DefaultSubUserAgent 拉取远程订阅的默认 User-Agent；parser 也会用它作为回退 UA 再试一次。
+	DefaultSubUserAgent = "clash.meta/" + MihomoVersion
+	// DefaultIPAPIURL ip-api.com 协议兼容端点（免费版仅明文 HTTP；付费 Pro 可换 HTTPS）。
+	DefaultIPAPIURL = "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
+	// DefaultIPHTTPSURL 免费 HTTPS 伴生查询端点（ipinfo.io，无需 key）。
+	DefaultIPHTTPSURL = "https://ipinfo.io/json"
+	// DefaultCSVFile 默认 CSV 路径模板：按来源与导出时间分别命名。
+	DefaultCSVFile = "output/{source}_{time}.csv"
 )
 
 // Config 定义全局配置结构
@@ -155,7 +173,7 @@ func DefaultConfig() *Config {
 			Subscriptions:   []string{},
 			LocalFiles:      []string{},
 			ManualNodes:     []string{},
-			SubUserAgent:    "clash.meta/v1.19.34",
+			SubUserAgent:    DefaultSubUserAgent,
 			SubTimeoutSec:   25,
 			SubProxy:        "",
 			ExpandProviders: true,
@@ -210,9 +228,9 @@ func DefaultConfig() *Config {
 				"gemini", "netflix", "disney",
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
-			IPApiURL: "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query",
+			IPApiURL: DefaultIPAPIURL,
 			// 免费 HTTPS 伴生源（ipinfo.io 匿名约 5 万次/月）；与 ip-api 并发双查；设为 "off" 关闭
-			IPHTTPSURL: "https://ipinfo.io/json",
+			IPHTTPSURL: DefaultIPHTTPSURL,
 		},
 		Advanced: AdvancedConfig{
 			Retry: RetryConfig{
@@ -235,7 +253,7 @@ func DefaultConfig() *Config {
 			DebugKeepMihomoLogs: false,
 		},
 		Output: OutputConfig{
-			CSVFile:             "output/{source}_{time}.csv",
+			CSVFile:             DefaultCSVFile,
 			UTF8BOM:             true,
 			IncludeTypeColumn:   true,
 			IncludeServerColumn: false,
@@ -282,7 +300,7 @@ func (c *Config) Normalize() {
 		c.Inputs.SubTimeoutSec = 25
 	}
 	if strings.TrimSpace(c.Inputs.SubUserAgent) == "" {
-		c.Inputs.SubUserAgent = "clash.meta/v1.19.34"
+		c.Inputs.SubUserAgent = DefaultSubUserAgent
 	}
 	if strings.TrimSpace(c.Latency.ProbeURL) == "" {
 		c.Latency.ProbeURL = "https://cp.cloudflare.com/generate_204"
@@ -315,16 +333,26 @@ func (c *Config) Normalize() {
 		c.Unlock.Retries = 0
 	}
 	if strings.TrimSpace(c.Unlock.IPApiURL) == "" {
-		c.Unlock.IPApiURL = "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
+		c.Unlock.IPApiURL = DefaultIPAPIURL
 	}
 	if strings.TrimSpace(c.Unlock.IPHTTPSURL) == "" {
-		c.Unlock.IPHTTPSURL = "https://ipinfo.io/json"
+		c.Unlock.IPHTTPSURL = DefaultIPHTTPSURL
 	}
 	if strings.TrimSpace(c.Output.CSVFile) == "" {
-		c.Output.CSVFile = "output/{source}_{time}.csv"
+		c.Output.CSVFile = DefaultCSVFile
 	}
 	if c.Inputs.SourceNames == nil {
 		c.Inputs.SourceNames = map[string]string{}
+	}
+	// 列表字段统一为非 nil 的空切片：随包 config.yaml 中留空的列表解析为 nil，
+	// 而 DefaultConfig 给的是空切片，这里对齐后两者才能整体比对，调用方也不必区分 nil / 空。
+	for _, list := range []*[]string{
+		&c.Inputs.Subscriptions, &c.Inputs.LocalFiles, &c.Inputs.ManualNodes,
+		&c.Network.DNSServers, &c.SpeedTest.FallbackURLs, &c.Unlock.Platforms,
+	} {
+		if *list == nil {
+			*list = []string{}
+		}
 	}
 	if c.Advanced.Retry.MaxAttempts <= 0 {
 		c.Advanced.Retry.MaxAttempts = 2

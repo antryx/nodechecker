@@ -26,7 +26,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.8.0 (Mihomo v1.19.34 Core)"
+const AppVersion = "v1.8.0 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files         []string
@@ -95,7 +95,7 @@ func main() {
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
-	flag.BoolVar(&splitBySource, "split", false, "按订阅源拆分导出：每个订阅链接/本地文件各生成一份 CSV（也可在 config 的 output.split_by_source 开启）")
+	flag.BoolVar(&splitBySource, "split", false, "按订阅源拆分导出（默认已启用：每个订阅链接/本地文件各生成一份 CSV；此开关仅为兼容旧命令行保留）")
 	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认在测速前探测各域名解析出的全部 IP，只使用可达 IP 拨号；也可在 config 的 network.preflight 关闭）")
 	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的解锁检测平台，多个 ID 用英文逗号分隔（覆盖 unlock.platforms 并关闭 enable_all_platforms；可用 -list-platforms 查看 ID）")
 	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
@@ -521,12 +521,11 @@ func shortSourceLabel(label string) string {
 	return string(r[:34]) + "…" + string(r[len(r)-20:])
 }
 
-// applyCLIOverrides applies the same command-line configuration changes for both
-// normal execution and -validate. Additive inputs stay additive; scalar options
-// and disable switches retain their existing precedence and behavior.
+// applyCLIOverrides 对正常运行与 -validate 应用同一套命令行覆盖：
+// -f / -u 为追加型输入（配置文件已有来源之后追加），标量选项与关闭类开关保持既有优先级与行为。
 func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	for _, arg := range opts.files {
-		// Prefer the whole value as a path so existing filenames may contain commas.
+		// 先把整个参数当作一个路径：已有文件名本身可能含逗号，不能一律按逗号拆分。
 		if fileExists(arg) {
 			cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, arg)
 			continue
@@ -625,7 +624,7 @@ func exeName() string {
 	if exe, err := os.Executable(); err == nil {
 		return filepath.Base(exe)
 	}
-	return "node-checker"
+	return "node-checker-windows-amd64.exe" // 与发布包内文件名一致
 }
 
 func printPlatformCatalog() {

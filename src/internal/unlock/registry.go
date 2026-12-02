@@ -64,7 +64,8 @@ func (r Result) FormatCell(unlockedSym, lockedSym string) string {
 	return sb.String()
 }
 
-// Outcome distinguishes unknown evidence from transport failures and cancellation.
+// Outcome 把检测结果归类为解锁 / 明确限制 / 已获取 / 跳过 / 网络错误 / 未知，
+// 供 -debug 诊断日志区分「证据不足」与「传输失败、已取消」，避免把网络抖动误判成锁区。
 func (r Result) Outcome() string {
 	if r.RawValue != "" {
 		if r.RawValue == "-" || r.RawValue == "未知" {
@@ -95,12 +96,18 @@ func (r Result) Outcome() string {
 type PlatformDef struct {
 	ID         string
 	ColumnName string
-	Category   string
-	Detect     func(ctx context.Context, env *SharedEnv) Result
+	// Category 为 -list-platforms 的「所属分类」：行为分类用常量 CategoryAI / CategoryRisk
+	//（Risk 决定是否计入「全部媒体/AI 检测项」及默认列），其余为纯展示用的地区分组标签。
+	Category string
+	Detect  func(ctx context.Context, env *SharedEnv) Result
 }
 
-// CategoryRisk 风险/归属类（IP类型、核心归属…），非媒体解锁项
-const CategoryRisk = "Risk"
+const (
+	// CategoryRisk 风险/归属类（IP类型、核心归属…），非媒体解锁项
+	CategoryRisk = "Risk"
+	// CategoryAI AI 平台类（ChatGPT / Gemini 等）
+	CategoryAI = "AI"
+)
 
 var (
 	registryOrder []string
@@ -218,9 +225,11 @@ func normalizePlatformAlias(id string) string {
 
 // SharedEnv 单节点内多平台共享的检测上下文（避免重复请求 Google/OpenAI 公共探测页）
 type SharedEnv struct {
-	BaseTransport               *http.Transport
-	LandingIP                   string
-	LandingCountry              string
+	BaseTransport  *http.Transport
+	LandingIP       string
+	LandingCountry string
+	// DistinguishNetflixOriginals 已弃用：没有任何检测器读取它（页面探针不能证明「仅自制」），
+	// 字段仅为回归测试确认该开关无效而保留，运行时不再赋值。
 	DistinguishNetflixOriginals bool
 	// IPApiURL ip-api.com 兼容端点（为空时回退到免费明文 HTTP 端点）
 	IPApiURL string
@@ -378,7 +387,7 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	return results
 }
 
-// A single faulty detector must not terminate the entire run.
+// detectSafely 把单个检测器的 panic 限制在该输入行内，不能让一个出错的平台终止整轮检测。
 func detectSafely(ctx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) (result Result) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
