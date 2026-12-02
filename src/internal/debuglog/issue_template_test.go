@@ -10,7 +10,7 @@ import (
 // 随日志落盘的 ISSUE_TEMPLATE.md 与 GitHub 的 .github/ISSUE_TEMPLATE/bug_report.md 必须是同一份正文：
 // 唯一真源是 GitHub 模板，本包只去掉其 YAML front matter 后原样嵌入。修改任一处后请同步另一处。
 func TestIssueTemplateMatchesGitHubTemplate(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", ".github", "ISSUE_TEMPLATE", "bug_report.md"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "ISSUE_TEMPLATE", "bug_report.md")) // 仓库根目录
 	if err != nil {
 		t.Fatalf("读取 GitHub 问题模板失败: %v", err)
 	}
