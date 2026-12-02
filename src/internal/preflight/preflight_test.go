@@ -17,20 +17,22 @@ import (
 
 func TestCollectTargets(t *testing.T) {
 	entries := []parser.NodeEntry{
-		{Index: 1, RawConfig: map[string]any{"server": "CDN.Example.com", "port": "443"}},          // 域名 A（大写）
-		{Index: 2, RawConfig: map[string]any{"server": "cdn.example.com", "port": 443}},            // 同域名，int 端口
-		{Index: 3, RawConfig: map[string]any{"server": "cdn.example.com.", "port": float64(8443)}}, // 同域名（带尾点），第二端口
-		{Index: 4, RawConfig: map[string]any{"server": "1.2.3.4", "port": "443"}},                  // IP 直连：跳过
-		{Index: 5, RawConfig: map[string]any{"server": "2001:db8::1", "port": "443"}},              // IPv6 直连：跳过
-		{Index: 6, RawConfig: map[string]any{"server": "other.example.org", "port": "2087"}},       // 域名 B
-		{Index: 7, RawConfig: map[string]any{"server": "noport.example.org"}},                      // 缺端口：跳过
-		{Index: 8, ParseError: "broken"},                                                           // 解析失败：跳过
-		{Index: 9, RawConfig: map[string]any{"server": "*.wild.example.org", "port": "443"}},       // 通配：跳过
-		{Index: 10, RawConfig: map[string]any{"server": "badport.example.org", "port": "https"}},   // 端口非数字：跳过
+		{Index: 1, RawConfig: map[string]any{"server": "CDN.Example.com", "port": "443"}},                     // 域名 A（大写）
+		{Index: 2, RawConfig: map[string]any{"server": "cdn.example.com", "port": 443}},                       // 同域名，int 端口
+		{Index: 3, RawConfig: map[string]any{"server": "cdn.example.com.", "port": float64(8443)}},            // 同域名（带尾点），第二端口
+		{Index: 4, RawConfig: map[string]any{"server": "1.2.3.4", "port": "443"}},                             // IP 直连：跳过
+		{Index: 5, RawConfig: map[string]any{"server": "2001:db8::1", "port": "443"}},                         // IPv6 直连：跳过
+		{Index: 6, RawConfig: map[string]any{"server": "other.example.org", "port": "2087"}},                  // 域名 B
+		{Index: 7, RawConfig: map[string]any{"server": "noport.example.org"}},                                 // 缺端口：跳过
+		{Index: 8, ParseError: "broken"},                                                                      // 解析失败：跳过
+		{Index: 9, RawConfig: map[string]any{"server": "*.wild.example.org", "port": "443"}},                  // 通配：跳过
+		{Index: 10, RawConfig: map[string]any{"server": "badport.example.org", "port": "https"}},              // 端口非数字：跳过
+		{Index: 11, Type: "hysteria2", RawConfig: map[string]any{"server": "udp.example.net", "port": "443"}}, // UDP 协议：跳过
+		{Index: 12, Type: "TUIC", RawConfig: map[string]any{"server": "udp2.example.net", "port": "443"}},     // UDP 协议：跳过
 	}
 	targets, skipped := collectTargets(entries)
-	if skipped != 6 {
-		t.Fatalf("skipped = %d, want 6", skipped)
+	if skipped != 8 {
+		t.Fatalf("skipped = %d, want 8", skipped)
 	}
 	if len(targets) != 2 {
 		t.Fatalf("targets = %d, want 2: %+v", len(targets), targets)

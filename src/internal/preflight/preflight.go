@@ -6,6 +6,7 @@
 // （resolver.DefaultHosts，解析优先级高于 DNS），让本次运行中的所有拨号都只解析到可达 IP。
 //
 // 预检不改变节点数量与顺序：它只作用于「服务器域名」这一维度，输出仍严格 1:1。
+// 走 UDP 的协议（hysteria2 / tuic）无法用 TCP 探测，不参与预检，按原逻辑直接拨号。
 // 预检自身失败（DNS 全部无应答、超出预算、被取消）只会导致不钉 IP，节点检测按原逻辑进行。
 package preflight
 
@@ -129,6 +130,9 @@ func addrFromIPs(ips []net.IP) []netip.Addr {
 	return out
 }
 
+// udpTypes 基于 UDP / QUIC 的协议：TCP 探测对其没有意义。
+var udpTypes = map[string]bool{"hysteria2": true, "hy2": true, "tuic": true}
+
 type hostTarget struct {
 	host  string // 首次出现时的原始写法（Mihomo hosts 匹配不区分大小写）
 	ports []string
@@ -204,13 +208,13 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 }
 
 // collectTargets 按服务器域名（不区分大小写）归并需要预检的目标及其端口。
-// server 为 IP 字面量、含通配符、缺少端口或端口非数字的节点直接跳过。
+// UDP 类协议、server 为 IP 字面量、含通配符、缺少端口或端口非数字的节点直接跳过。
 func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 	byKey := make(map[string]*hostTarget)
 	var order []string
 	skipped := 0
 	for _, e := range entries {
-		if e.ParseError != "" || e.RawConfig == nil {
+		if e.ParseError != "" || e.RawConfig == nil || udpTypes[strings.ToLower(e.Type)] {
 			skipped++
 			continue
 		}
