@@ -295,6 +295,10 @@ func checkNetwork(res *Result, cfg *config.Config) {
 		res.add(LevelWarn, "network.speed_concurrent", fmt.Sprintf("同时测速节点过多（%d）", n.SpeedConcurrent),
 			"多个节点同时下载会平分你的宽带，导致每个节点的带宽都被低估，建议 2~4")
 	}
+	if n.NodeTimeoutSec > 0 && n.NodeTimeoutSec < 60 {
+		res.add(LevelWarn, "network.node_timeout_sec", fmt.Sprintf("单节点总预算过短（%d 秒）", n.NodeTimeoutSec),
+			"慢节点（TTFB 2s 左右）正常走完一轮就可能要 100 秒以上，预算太短会在测速阶段把它截断成 0.00；建议 120~180，0 表示不限制")
+	}
 	if len(n.DNSServers) == 0 {
 		res.add(LevelWarn, "network.dns_servers", "未配置 DNS 服务器", "建议保留 223.5.5.5 / 119.29.29.29 / 1.1.1.1 / 8.8.8.8")
 	}

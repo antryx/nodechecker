@@ -80,6 +80,7 @@ type NetworkConfig struct {
 	SpeedConcurrent int      `yaml:"speed_concurrent"` // 同时进行下载带宽测速的节点数（避免抢占本地带宽导致测速偏低）
 	EnableIPv6      bool     `yaml:"enable_ipv6"`      // 是否启用 IPv6 解析
 	DNSServers      []string `yaml:"dns_servers"`      // 解析节点服务器域名所用的上游 DNS
+	NodeTimeoutSec  int      `yaml:"node_timeout_sec"` // 单节点整轮检测（延迟→落地→解锁→测速）总预算秒数，0 表示不限制；到期截断后续阶段、保留已得结果、不判死
 	Preflight       bool     `yaml:"preflight"`        // 测速前是否对服务器域名做可达性预检并钉住可达 IP（-no-preflight 可临时关闭）
 }
 
@@ -164,6 +165,7 @@ func DefaultConfig() *Config {
 		Network: NetworkConfig{
 			Concurrent:      12,
 			SpeedConcurrent: 4,
+			NodeTimeoutSec:  180,
 			EnableIPv6:      false,
 			Preflight:       true,
 			DNSServers: []string{
@@ -271,6 +273,10 @@ func (c *Config) Normalize() {
 	}
 	if c.Network.SpeedConcurrent <= 0 {
 		c.Network.SpeedConcurrent = 4
+	}
+	// 单节点总预算：0 表示不限制（显式关闭），负值视为配置笔误同样关闭
+	if c.Network.NodeTimeoutSec < 0 {
+		c.Network.NodeTimeoutSec = 0
 	}
 	if c.Inputs.SubTimeoutSec <= 0 {
 		c.Inputs.SubTimeoutSec = 25

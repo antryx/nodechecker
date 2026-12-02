@@ -152,7 +152,16 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		}
 		if cfg.Output.IncludeStatusColumn {
 			if rep.Alive {
-				row = append(row, "正常")
+				status := "正常"
+				// 预算截断的节点仍是「正常」，但带宽/解锁可能是没测完，必须说清楚，免得被当成节点慢
+				if rep.Truncated {
+					stage := rep.TruncatedStage
+					if stage == "" {
+						stage = "后续阶段"
+					}
+					status = "正常（超出单节点总预算：" + stage + "未完成）"
+				}
+				row = append(row, safeCSVText(status))
 			} else {
 				row = append(row, safeCSVText(emptyDash(rep.ErrorMsg)))
 			}

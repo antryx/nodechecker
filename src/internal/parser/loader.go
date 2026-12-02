@@ -316,8 +316,8 @@ func dialPublicProvider(ctx context.Context, network, address string) (net.Conn,
 
 // ParseContentOrderPreserving 解析任意格式的订阅或本地文件内容，严格保持节点顺序与原始数量（绝不静默去重）
 func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
-	// 剥离 Windows 记事本常见的 UTF-8 BOM 头
-	data := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	// 编码自适应：剥离 BOM，并把记事本「Unicode」(UTF-16) / 「ANSI」(GBK、Big5) 的内容统一转为 UTF-8
+	data := decodeText(raw)
 	data = normalizeLineEndings(data)
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 {
