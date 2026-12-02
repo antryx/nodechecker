@@ -56,8 +56,8 @@ func init() {
 	Register(PlatformDef{ID: "hotstar", ColumnName: "Hotstar", Category: "US/Global", Detect: detectHotstar})
 }
 
-// regionalRequest treats a generic HTTP error or challenge as inconclusive.
-// Region-specific restriction evidence is evaluated by each detector afterwards.
+// regionalRequest 把泛化的 HTTP 错误或挑战页视为「证据不足」；
+// 是否构成地区限制由各检测器随后的地区专属证据判断。
 func regionalRequest(ctx context.Context, client *http.Client, method, targetURL string, headers map[string]string, body io.Reader, maxBytes int64) (int, []byte, string, error) {
 	code, data, finalURL, err := doRequestRead(ctx, client, method, targetURL, headers, body, maxBytes)
 	if err != nil {

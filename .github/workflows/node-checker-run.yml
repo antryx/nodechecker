@@ -1,13 +1,13 @@
 name: Node Checker Run
 
 # 手动触发的云端测速：在 GitHub Runner（完整公网）上编译 Linux 版并运行 node-checker。
-# 订阅链接优先取仓库 Secrets 中的 SUBSCRIPTION_URL；未设置时可通过手动触发参数传入。
+# 订阅链接：手动触发时填写的 subscription_url 优先；留空则回退到仓库 Secrets 中的 SUBSCRIPTION_URL。
 # 注意：触发参数会出现在运行记录中，请勿在公开仓库使用；本仓库为私有仓库。
 on:
   workflow_dispatch:
     inputs:
       subscription_url:
-        description: "订阅链接（留空则使用 Secrets 中的 SUBSCRIPTION_URL）"
+        description: "订阅链接，多个用英文逗号分隔（留空则使用 Secrets 中的 SUBSCRIPTION_URL）"
         required: false
         type: string
 
@@ -76,10 +76,11 @@ jobs:
           INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
           DIAGNOSTICS: ${{ inputs.diagnostics }}
         run: |
-          EFFECTIVE_SUB_URL="${SUBSCRIPTION_URL:-$INPUT_SUBSCRIPTION_URL}"
+          # 手动填写的参数优先于 Secret：触发者显式给出的链接才是本次要测的。
+          EFFECTIVE_SUB_URL="${INPUT_SUBSCRIPTION_URL:-$SUBSCRIPTION_URL}"
           EXTRA=()
           if [ "$DIAGNOSTICS" = "true" ]; then EXTRA+=(-debug); fi
-          ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv --no-progress --no-color "${EXTRA[@]}" 2>&1 | tee checker.log
+          ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
           echo "--- output 目录 ---"
           ls -R output || true
 

@@ -40,43 +40,43 @@ func init() {
 	Register(PlatformDef{
 		ID:         "chatgpt_web",
 		ColumnName: "ChatGPT网页",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectChatGPTWeb,
 	})
 	Register(PlatformDef{
 		ID:         "chatgpt_android",
 		ColumnName: "ChatGPT安卓",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectChatGPTAndroid,
 	})
 	Register(PlatformDef{
 		ID:         "chatgpt_ios",
 		ColumnName: "ChatGPT_iOS",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectChatGPTIOS,
 	})
 	Register(PlatformDef{
 		ID:         "gemini",
 		ColumnName: "Gemini",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectGemini,
 	})
 	Register(PlatformDef{
 		ID:         "claude",
 		ColumnName: "Claude",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectClaude,
 	})
 	Register(PlatformDef{
 		ID:         "copilot",
 		ColumnName: "Copilot",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectCopilot,
 	})
 	Register(PlatformDef{
 		ID:         "meta_ai",
 		ColumnName: "MetaAI",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectMetaAI,
 	})
 }

@@ -26,7 +26,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.8.0 (Mihomo v1.19.34 Core)"
+const AppVersion = "v1.8.1 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files         []string
@@ -87,7 +87,7 @@ func main() {
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
 	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁检测（仅测 TTFB、P95 与带宽）")
-	flag.BoolVar(&allPlatforms, "all-platforms", false, "一键启用全部内置检测项（流媒体 + AI + CleanIP 属性），具体数量见 -list-platforms")
+	flag.BoolVar(&allPlatforms, "all-platforms", false, fmt.Sprintf("一键启用全部内置媒体/AI 检测项（当前 %d 项；IP 归属类需在 unlock.platforms 显式列出），ID 清单见 -list-platforms", len(unlock.MediaPlatformIDs())))
 	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出全部内置解锁检测平台 ID 与对应 CSV 列名")
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
@@ -95,7 +95,7 @@ func main() {
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
-	flag.BoolVar(&splitBySource, "split", false, "按订阅源拆分导出：每个订阅链接/本地文件各生成一份 CSV（也可在 config 的 output.split_by_source 开启）")
+	flag.BoolVar(&splitBySource, "split", false, "按订阅源拆分导出（默认已启用：每个订阅链接/本地文件各生成一份 CSV；此开关仅为兼容旧命令行保留）")
 	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认在测速前探测各域名解析出的全部 IP，只使用可达 IP 拨号；也可在 config 的 network.preflight 关闭）")
 	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的解锁检测平台，多个 ID 用英文逗号分隔（覆盖 unlock.platforms 并关闭 enable_all_platforms；可用 -list-platforms 查看 ID）")
 	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
@@ -189,8 +189,9 @@ func main() {
 		}
 	}()
 
-	// 校验配置中填写的平台 ID，提示拼写错误但继续执行其余有效项
-	if cfg.Unlock.Enabled && !cfg.Unlock.EnableAllPlatforms {
+	// 校验配置中显式填写的平台 ID（全开模式下 IP 归属类也只能靠这里列出，拼错会静默少列），
+	// 提示拼写错误但继续执行其余有效项
+	if cfg.Unlock.Enabled {
 		for _, pid := range cfg.Unlock.Platforms {
 			if _, ok := unlock.GetPlatform(pid); !ok {
 				fmt.Fprintf(os.Stderr, "[警告] 未知解锁平台 ID %q（可通过 -list-platforms 查看全部内置 ID，或先运行 -validate）\n", pid)
@@ -520,12 +521,11 @@ func shortSourceLabel(label string) string {
 	return string(r[:34]) + "…" + string(r[len(r)-20:])
 }
 
-// applyCLIOverrides applies the same command-line configuration changes for both
-// normal execution and -validate. Additive inputs stay additive; scalar options
-// and disable switches retain their existing precedence and behavior.
+// applyCLIOverrides 对正常运行与 -validate 应用同一套命令行覆盖：
+// -f / -u 为追加型输入（配置文件已有来源之后追加），标量选项与关闭类开关保持既有优先级与行为。
 func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	for _, arg := range opts.files {
-		// Prefer the whole value as a path so existing filenames may contain commas.
+		// 先把整个参数当作一个路径：已有文件名本身可能含逗号，不能一律按逗号拆分。
 		if fileExists(arg) {
 			cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, arg)
 			continue
@@ -624,12 +624,14 @@ func exeName() string {
 	if exe, err := os.Executable(); err == nil {
 		return filepath.Base(exe)
 	}
-	return "node-checker"
+	return "node-checker-windows-amd64.exe" // 与发布包内文件名一致
 }
 
 func printPlatformCatalog() {
 	defs := unlock.AllPlatformDefs()
-	fmt.Printf("内置流媒体与 AI 解锁检测器共 %d 项（可在 config.yaml 的 unlock.platforms 中自由增删排序）：\n\n", len(defs))
+	media := len(unlock.MediaPlatformIDs())
+	fmt.Printf("内置解锁检测器共 %d 项：媒体/AI %d 项（-all-platforms / enable_all_platforms 全开的就是这部分），IP 归属类 %d 项（需在 unlock.platforms 显式列出）。\n全部 ID 可在 config.yaml 的 unlock.platforms 中自由增删排序：\n\n",
+		len(defs), media, len(defs)-media)
 	fmt.Printf("%-18s %-14s %-12s\n", "配置 ID", "CSV 表头列名", "所属分类")
 	fmt.Println(strings.Repeat("-", 48))
 	for _, d := range defs {
