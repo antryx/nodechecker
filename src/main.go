@@ -33,6 +33,7 @@ type cliOverrides struct {
 	subs          string
 	output        string
 	concurrent    int
+	nodeTimeout   int // 单节点总预算秒数；-1 表示未在命令行指定
 	noSpeed       bool
 	noUnlock      bool
 	allPlatforms  bool
@@ -46,27 +47,36 @@ type cliOverrides struct {
 	platforms     string
 }
 
+// nodeBudgetText 把 network.node_timeout_sec 渲染为启动参数行里的可读文本
+func nodeBudgetText(sec int) string {
+	if sec <= 0 {
+		return "不限制"
+	}
+	return fmt.Sprintf("%ds", sec)
+}
+
 func main() {
 	var (
-		cfgPath       string
-		cliFiles      []string
-		cliSubs       string
-		cliOut        string
-		cliConcurrent int
-		noSpeed       bool
-		noUnlock      bool
-		allPlatforms  bool
-		listPlatforms bool
-		showVersion   bool
-		validateOnly  bool
-		debugMode     bool
-		noProgress    bool
-		noColor       bool
-		noRetry       bool
-		crashLog      bool
-		splitBySource bool
-		noPreflight   bool
-		cliPlatforms  string
+		cfgPath        string
+		cliFiles       []string
+		cliSubs        string
+		cliOut         string
+		cliConcurrent  int
+		cliNodeTimeout int
+		noSpeed        bool
+		noUnlock       bool
+		allPlatforms   bool
+		listPlatforms  bool
+		showVersion    bool
+		validateOnly   bool
+		debugMode      bool
+		noProgress     bool
+		noColor        bool
+		noRetry        bool
+		crashLog       bool
+		splitBySource  bool
+		noPreflight    bool
+		cliPlatforms   string
 	)
 
 	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
@@ -74,6 +84,7 @@ func main() {
 	flag.StringVar(&cliSubs, "u", "", "附加远程订阅链接 URL（多个用英文逗号分隔）")
 	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {time} 时间戳占位符）")
 	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
+	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
 	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁检测（仅测 TTFB、P95 与带宽）")
 	flag.BoolVar(&allPlatforms, "all-platforms", false, "一键启用全部内置检测项（流媒体 + AI + CleanIP 属性），具体数量见 -list-platforms")
@@ -106,6 +117,7 @@ func main() {
 		subs:          cliSubs,
 		output:        cliOut,
 		concurrent:    cliConcurrent,
+		nodeTimeout:   cliNodeTimeout,
 		noSpeed:       noSpeed,
 		noUnlock:      noUnlock,
 		allPlatforms:  allPlatforms,
@@ -238,12 +250,13 @@ func main() {
 	if cfg.Output.SplitBySource {
 		fmt.Printf("[导出模式] 按订阅源拆分：%d 个来源将各自导出一份 CSV（不再合并成一份）\n", len(groups))
 	}
-	fmt.Printf("[参数] 节点并发=%d | 测速并发=%d | 延迟采样=%d次 | 单节点测速上限=%dMB | 解锁平台=%d项\n",
+	fmt.Printf("[参数] 节点并发=%d | 测速并发=%d | 延迟采样=%d次 | 单节点测速上限=%dMB | 解锁平台=%d项 | 单节点总预算=%s\n",
 		cfg.Network.Concurrent,
 		cfg.Network.SpeedConcurrent,
 		cfg.Latency.PingCount,
 		cfg.SpeedTest.DownloadMB,
 		len(activePlatforms),
+		nodeBudgetText(cfg.Network.NodeTimeoutSec),
 	)
 	features := make([]string, 0, 3)
 	if cfg.Advanced.Retry.Enabled {
@@ -301,6 +314,9 @@ func main() {
 		retryMark := ""
 		if rep.Retried {
 			retryMark = " ↻重测"
+		}
+		if rep.Truncated {
+			retryMark += " [预算截断]"
 		}
 		if rep.Alive {
 			p95 := "-"
@@ -522,6 +538,9 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	}
 	if opts.concurrent > 0 {
 		cfg.Network.Concurrent = opts.concurrent
+	}
+	if opts.nodeTimeout >= 0 {
+		cfg.Network.NodeTimeoutSec = opts.nodeTimeout
 	}
 	if opts.noSpeed {
 		cfg.SpeedTest.Enabled = false

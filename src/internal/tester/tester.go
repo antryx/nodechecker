@@ -3,6 +3,7 @@ package tester
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -49,7 +50,11 @@ type NodeReport struct {
 	Retried     bool   // 是否发生过自动重测
 	RetryReason string // 触发重测的原因
 
-	FailureKind string // 失败分类：""（成功）/ network（网络不可达）/ parse（配置无法解析）/ cancelled（手动取消）
+	FailureKind string // 失败分类：""（成功）/ network（网络不可达）/ parse（配置无法解析）/ cancelled（手动取消）/ budget（总预算在延迟探测期间耗尽）
+
+	// 单节点总预算（network.node_timeout_sec）耗尽时的截断标记：后续阶段被跳过，已得结果保留，不影响 Alive 结论
+	Truncated      bool   // 是否因总预算耗尽而截断
+	TruncatedStage string // 被截断的阶段短名：延迟采样 / 落地识别 / 解锁检测 / 带宽测速
 }
 
 // ProgressFunc 节点完成进度回调
@@ -185,6 +190,79 @@ func deadReportKind(entry parser.NodeEntry, reason string, kind string) NodeRepo
 	}
 }
 
+// nodeBudget 单节点整轮检测的总时间预算（network.node_timeout_sec）。
+//
+// 各阶段本就有独立超时，但慢节点把「延迟采样 + 落地识别 + 解锁重试 + 测速回退」叠加起来，
+// 仍可能占住一个并发位数分钟，进度条长时间停在 n-1/n。预算只在各阶段真正执行时计时：
+// 等待测速信号量 speedSem 的排队时间不计入，否则排队靠后的节点会因别人的慢被误截断。
+// 预算耗尽后当前阶段的 ctx 立即取消、后续阶段整体跳过；已拿到的结果保留，节点不会因此被判死。
+type nodeBudget struct {
+	remaining time.Duration
+	disabled  bool
+}
+
+// nodeBudgetCutNote 解锁项被预算截断时写入 Result.Note 的说明
+const nodeBudgetCutNote = "超出单节点总预算，未完成"
+
+func newNodeBudget(total time.Duration) *nodeBudget {
+	if total <= 0 {
+		return &nodeBudget{disabled: true}
+	}
+	return &nodeBudget{remaining: total}
+}
+
+// context 派生「当前阶段」使用的 ctx；预算关闭时退化为普通可取消 ctx，行为与未引入预算前完全一致。
+func (b *nodeBudget) context(parent context.Context) (context.Context, context.CancelFunc) {
+	if b.disabled || b.remaining <= 0 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, b.remaining)
+}
+
+// settle 结算一个阶段实际消耗的时间
+func (b *nodeBudget) settle(elapsed time.Duration) {
+	if b.disabled {
+		return
+	}
+	b.remaining -= elapsed
+	if b.remaining < 0 {
+		b.remaining = 0
+	}
+}
+
+func (b *nodeBudget) exhausted() bool {
+	return !b.disabled && b.remaining <= 0
+}
+
+// markTruncated 预算耗尽时在报告上留下截断标记（只记录，不改变 Alive 结论）。
+// 返回 true 表示已标记，调用方应跳过后续阶段。
+func (b *nodeBudget) markTruncated(rep *NodeReport, stage string, tr *debuglog.NodeTrace, started time.Time) bool {
+	if !b.exhausted() {
+		return false
+	}
+	rep.Truncated = true
+	rep.TruncatedStage = stage
+	addStage(tr, "单节点总预算耗尽（"+stage+"未完成，后续阶段跳过）", started, false,
+		fmt.Sprintf("该阶段耗时 %.1fs", time.Since(started).Seconds()))
+	return true
+}
+
+// cutUnlockResults 预算在解锁阶段耗尽时，把因 ctx 取消而失败/跳过的平台统一标成「未检测」，
+// 避免诊断链路把它们显示成「网络错误」（那是平台的 10s 超时或节点不通的语义，不是预算）。
+// 已经得出解锁/锁定结论的平台保持原样。
+func cutUnlockResults(unlocks map[string]unlock.Result) {
+	for id, res := range unlocks {
+		cancelled := res.Status == unlock.StatusSkipped ||
+			errors.Is(res.Err, context.DeadlineExceeded) || errors.Is(res.Err, context.Canceled)
+		if !cancelled {
+			continue
+		}
+		res.Status = unlock.StatusSkipped
+		res.Note = nodeBudgetCutNote
+		unlocks[id] = res
+	}
+}
+
 // testSingleNodeAttempt 单次完整检测（一个节点一轮：延迟 → 落地识别 → 解锁 → 带宽），并把过程写入诊断链路
 func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt int, tr *debuglog.NodeTrace) NodeReport {
 	if entry.ParseError != "" || entry.RawConfig == nil {
@@ -201,6 +279,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		return deadReportKind(entry, err.Error(), "parse")
 	}
 	defer pClient.Close()
+	budget := newNodeBudget(time.Duration(r.cfg.Network.NodeTimeoutSec) * time.Second)
 
 	rep := NodeReport{
 		Index:    entry.Index,
@@ -231,16 +310,30 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	// 阶段 1：测量冷启动 TTFB + 多轮复用连接 RTT / P95 分位数
 	latStart := time.Now()
 	if r.cfg.Latency.Enabled {
-		r.measureLatencySuite(ctx, pClient, &rep)
+		latCtx, cancelLat := budget.context(ctx)
+		r.measureLatencySuite(latCtx, pClient, &rep)
+		cancelLat()
+		budget.settle(time.Since(latStart))
+		// 预算在冷启动探测期间就耗尽（只有把预算配得比两次探测超时还短才会发生）：
+		// 这是「没测完」，不能报成「节点不可达」，也不该触发不可达重测。
+		if budget.exhausted() && !rep.Alive && rep.FailureKind == "network" {
+			rep.ErrorMsg = "单节点总预算耗尽（node_timeout_sec），延迟探测未完成"
+			rep.FailureKind = "budget"
+		}
 		addStage(tr, "阶段1 延迟采样（TTFB / P95）", latStart, rep.Alive, rep.ErrorMsg)
 		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
+			return rep
+		}
+		if budget.markTruncated(&rep, "延迟采样", tr, latStart) {
 			return rep
 		}
 	}
 
 	// 阶段 2：识别落地 IP 与国家/地区码
 	geoStart := time.Now()
-	ip, country := r.detectLandingGeo(ctx, pClient)
+	geoCtx, cancelGeo := budget.context(ctx)
+	ip, country := r.detectLandingGeo(geoCtx, pClient)
+	cancelGeo()
 	rep.LandingIP = ip
 	if country != "" {
 		rep.Region = country
@@ -248,12 +341,17 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	if country != "" || (!r.cfg.Latency.Enabled && ip != "") {
 		rep.Alive = true
 	}
+	budget.settle(time.Since(geoStart))
 	addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
+	if budget.markTruncated(&rep, "落地识别", tr, geoStart) {
+		return rep
+	}
 
 	// 阶段 3：流媒体与 AI 多平台并发解锁检测
 	platformIDs := ActivePlatformIDs(r.cfg)
 	if len(platformIDs) > 0 && (rep.Alive || !r.cfg.Latency.Enabled || !r.cfg.SpeedTest.SkipIfDead) {
 		unlockStart := time.Now()
+		unlockCtx, cancelUnlock := budget.context(ctx)
 		env := &unlock.SharedEnv{
 			BaseTransport:               pClient.Transport,
 			LandingIP:                   rep.LandingIP,
@@ -264,7 +362,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(
-			ctx,
+			unlockCtx,
 			env,
 			platformIDs,
 			r.cfg.Unlock.Concurrent,
@@ -307,22 +405,41 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				traceMu.Unlock()
 			},
 		)
+		cancelUnlock()
+		budget.settle(time.Since(unlockStart))
 		addStage(tr, "阶段3 流媒体 / AI 解锁检测", unlockStart, true, fmt.Sprintf("%d 项检测完成", len(rep.Unlocks)))
+		if budget.exhausted() {
+			cutUnlockResults(rep.Unlocks)
+		}
+		if budget.markTruncated(&rep, "解锁检测", tr, unlockStart) {
+			return rep
+		}
 	}
 
 	// 阶段 4：受控并发下载测速（独立信号量，避免大量节点同时抢占本地下行带宽导致测速失真）
 	if r.cfg.SpeedTest.Enabled && (rep.Alive || !r.cfg.Latency.Enabled || !r.cfg.SpeedTest.SkipIfDead) {
 		speedStart := time.Now()
+		// 排队等测速并发位的时间不计入节点预算：那是别人占着带宽，不是这个节点慢。
+		// 排队期间只响应全局取消（ctx），不响应预算。
+		var queued time.Duration
 		select {
 		case r.speedSem <- struct{}{}:
-			rep.BandwidthMBps = r.measureDownloadSpeed(ctx, pClient)
+			queued = time.Since(speedStart)
+			speedCtx, cancelSpeed := budget.context(ctx)
+			rep.BandwidthMBps = r.measureDownloadSpeed(speedCtx, pClient)
+			cancelSpeed()
 			<-r.speedSem
 		case <-ctx.Done():
 		}
+		budget.settle(time.Since(speedStart) - queued)
 		if !r.cfg.Latency.Enabled && rep.BandwidthMBps > 0 {
 			rep.Alive = true
 		}
 		addStage(tr, "阶段4 下载带宽测速", speedStart, rep.BandwidthMBps > 0, fmt.Sprintf("%.2f MB/s", rep.BandwidthMBps))
+		// 已经算出带宽数值就不算截断（下载被预算掐断但已拿到足够字节，数值仍有效）
+		if rep.BandwidthMBps <= 0 {
+			budget.markTruncated(&rep, "带宽测速", tr, speedStart)
+		}
 	}
 
 	if !rep.Alive && rep.ErrorMsg == "" {
@@ -398,11 +515,13 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 		}
 
 		// 判断是否需要重测
+		// 预算截断（FailureKind=budget / Truncated）不重测：再来一轮同样要吃满预算，只会更慢；
+		// 这类节点的「带宽 0」是没测完，不是节点的问题。
 		reason := ""
 		switch {
-		case !cur.Alive && cur.FailureKind != "parse" && r.cfg.Advanced.Retry.RetryDead:
+		case !cur.Alive && cur.FailureKind != "parse" && cur.FailureKind != "budget" && r.cfg.Advanced.Retry.RetryDead:
 			reason = "不可达"
-		case cur.Alive && cur.BandwidthMBps <= 0 && r.cfg.SpeedTest.Enabled && r.cfg.Advanced.Retry.RetryZeroSpeed:
+		case cur.Alive && !cur.Truncated && cur.BandwidthMBps <= 0 && r.cfg.SpeedTest.Enabled && r.cfg.Advanced.Retry.RetryZeroSpeed:
 			reason = "带宽为 0"
 		}
 		if reason == "" {
