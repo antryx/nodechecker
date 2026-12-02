@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/user/node-checker/internal/redact"
+	"github.com/antryx/nodechecker/internal/redact"
 )
 
 //go:embed ISSUE_TEMPLATE.md

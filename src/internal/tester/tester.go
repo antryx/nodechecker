@@ -19,12 +19,12 @@ import (
 	"github.com/goccy/go-json"
 	"github.com/juju/ratelimit"
 
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/debuglog"
-	"github.com/user/node-checker/internal/kernellog"
-	"github.com/user/node-checker/internal/parser"
-	"github.com/user/node-checker/internal/proxyclient"
-	"github.com/user/node-checker/internal/unlock"
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/debuglog"
+	"github.com/antryx/nodechecker/internal/kernellog"
+	"github.com/antryx/nodechecker/internal/parser"
+	"github.com/antryx/nodechecker/internal/proxyclient"
+	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 // NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）

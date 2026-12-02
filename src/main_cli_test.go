@@ -6,7 +6,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/user/node-checker/internal/config"
+	"github.com/antryx/nodechecker/internal/config"
 )
 
 func TestApplyCLIOverrides(t *testing.T) {

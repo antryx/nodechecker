@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/parser"
-	"github.com/user/node-checker/internal/tester"
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/parser"
+	"github.com/antryx/nodechecker/internal/tester"
 )
 
 func readCSV(t *testing.T, path string) [][]string {

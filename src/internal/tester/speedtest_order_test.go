@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/user/node-checker/internal/config"
+	"github.com/antryx/nodechecker/internal/config"
 )
 
 // speedTestURLOrder：默认顺序 = 主源 + 回退源（去重）；random 时保持集合不变、顺序打乱

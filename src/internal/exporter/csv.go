@@ -8,10 +8,10 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/tester"
+	"github.com/antryx/nodechecker/internal/unlock"
 	"github.com/biter777/countries"
-	"github.com/user/node-checker/internal/config"
-	"github.com/user/node-checker/internal/tester"
-	"github.com/user/node-checker/internal/unlock"
 )
 
 var unsafeFileNameChars = strings.NewReplacer(

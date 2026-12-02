@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/user/node-checker/internal/parser"
+	"github.com/antryx/nodechecker/internal/parser"
 )
 
 func TestSourceLogName(t *testing.T) {

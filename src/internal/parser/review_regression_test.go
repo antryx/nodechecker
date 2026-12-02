@@ -2,7 +2,7 @@ package parser
 
 import (
 	"context"
-	"github.com/user/node-checker/internal/config"
+	"github.com/antryx/nodechecker/internal/config"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
