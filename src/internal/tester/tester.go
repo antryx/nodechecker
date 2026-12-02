@@ -706,9 +706,10 @@ func (c *timingCollector) trace() *httptrace.ClientTrace {
 			c.tlsStart = time.Now()
 			c.mu.Unlock()
 		},
-		TLSHandshakeDone: func(tls.ConnectionState, error) {
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
 			c.mu.Lock()
-			if !c.tlsStart.IsZero() {
+			// 握手失败（含被超时掐断）时 net/http 同样会回调；失败的握手不算「TLS 耗时」
+			if err == nil && !c.tlsStart.IsZero() {
 				c.timing.TLSMs = msSince(c.tlsStart)
 			}
 			c.mu.Unlock()
