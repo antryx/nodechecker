@@ -29,21 +29,20 @@ import (
 
 // NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）
 type NodeReport struct {
-	Index          int
-	Name           string
-	Type           string
-	Server         string
-	Source         string
-	Alive          bool
-	ErrorMsg       string
-	LandingIP      string
-	Region         string  // 落地国家/地区二位码（如 US / JP / HK / TW / SG），失败为 "-"
-	BandwidthMBps  float64 // 下载带宽 MB/s
-	TTFBMs         float64 // 首包响应耗时 ms（冷启动连接）
-	P95Ms          float64 // 成功样本的 95 分位 RTT（失败样本不计入）
-	P95Samples     int     // 成功采样数；不足 20 时 P95 不可用
-	LatencyPlanned int     // 计划采样数（延迟检测关闭时为 0）；用于计算丢包率
-	Unlocks        map[string]unlock.Result
+	Index         int
+	Name          string
+	Type          string
+	Server        string
+	Source        string
+	Alive         bool
+	ErrorMsg      string
+	LandingIP     string
+	Region        string  // 落地国家/地区二位码（如 US / JP / HK / TW / SG），失败为 "-"
+	BandwidthMBps float64 // 下载带宽 MB/s
+	TTFBMs        float64 // 首包响应耗时 ms（冷启动连接）
+	P95Ms         float64 // 成功样本的 95 分位 RTT（失败样本不计入）
+	P95Samples    int     // 成功采样数；不足 20 时 P95 不可用
+	Unlocks       map[string]unlock.Result
 
 	// 失败自动重测
 	Attempts    int    // 实际尝试次数（含首次）
@@ -458,9 +457,6 @@ func msSince(started time.Time) float64 {
 func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) {
 	pingTimeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
 	totalCount := r.cfg.Latency.PingCount
-	if totalCount > 0 {
-		rep.LatencyPlanned = totalCount
-	}
 	httpCli := pClient.HTTPClient(pingTimeout, 3)
 
 	targetURL := r.cfg.Latency.ProbeURL
