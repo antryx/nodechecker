@@ -80,6 +80,7 @@ type NetworkConfig struct {
 	SpeedConcurrent int      `yaml:"speed_concurrent"` // 同时进行下载带宽测速的节点数（避免抢占本地带宽导致测速偏低）
 	EnableIPv6      bool     `yaml:"enable_ipv6"`      // 是否启用 IPv6 解析
 	DNSServers      []string `yaml:"dns_servers"`      // 解析节点服务器域名所用的上游 DNS
+	Preflight       bool     `yaml:"preflight"`        // 测速前是否对服务器域名做可达性预检并钉住可达 IP（-no-preflight 可临时关闭）
 }
 
 // LatencyConfig TTFB 与 P95 延迟检测配置
@@ -164,6 +165,7 @@ func DefaultConfig() *Config {
 			Concurrent:      12,
 			SpeedConcurrent: 4,
 			EnableIPv6:      false,
+			Preflight:       true,
 			DNSServers: []string{
 				"223.5.5.5",
 				"119.29.29.29",
