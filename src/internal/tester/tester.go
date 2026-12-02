@@ -654,11 +654,15 @@ func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL 
 }
 
 // ProbeTiming 冷启动探测的分段耗时（毫秒，0 表示未捕获到该段）。
-// 只在本阶段第 1 次（冷启动）探测时有意义：后续采样复用 Keep-Alive 连接，
-// 不会再触发 Connect / TLS 事件。DNS 段拿不到——节点域名在内核内部解析，httptrace 看不到。
+// 只在本阶段第 1 次（冷启动）探测时有意义：后续采样复用 Keep-Alive 连接，不会再触发建连 / TLS 事件。
+// 分段全部由 net/http 自身的 httptrace 钩子切出，不依赖节点协议的拨号实现（TCP / QUIC 类协议都适用）：
+//
+//	GetConn ──► TLS 握手开始 ──► TLS 握手完成 ──► GotConn ──► 首字节
+//	└──── 隧道建立 ────┘└──── TLS ────┘            └─── 首包 ───┘
 type ProbeTiming struct {
-	TunnelMs    float64 // ConnectStart→ConnectDone：拨号节点服务器 + 代理协议握手（hysteria2 QUIC / VMess / Trojan / Reality…）
-	TLSMs       float64 // TLSHandshakeStart→Done：出口↔目标站点的 TLS 握手；HTTP 探测地址恒为 0
+	TunnelMs    float64 // GetConn→TLS 握手开始：拨号节点服务器 + 代理协议握手（hysteria2 QUIC / VMess / Trojan / Reality…）；HTTP 探测地址时为 GetConn→GotConn 的全部建连时间
+	ConnectMs   float64 // 隧道建立中「TCP 连接节点服务器」的耗时（net.Dialer 钩子；UDP 类协议或钩子未触发时为 0）
+	TLSMs       float64 // TLS 握手：出口↔目标站点；HTTP 探测地址恒为 0
 	FirstByteMs float64 // 连接就绪（GotConn）→ 首字节：请求发出到目标站点返回首字节
 }
 
@@ -670,15 +674,17 @@ type probeOutcome struct {
 	Timing ProbeTiming
 }
 
-// timingCollector 并发安全地收集 httptrace 分段计时（双栈拨号可能并行触发 Connect 事件，只记最早开始与首次成功）
+// timingCollector 并发安全地收集 httptrace 时间点（双栈拨号可能并行触发 Connect 事件，只记最早开始与首次成功）
 type timingCollector struct {
 	mu           sync.Mutex
-	start        time.Time
+	start        time.Time // 发请求的时刻（TTFB 起点，与引入分段前保持一致）
+	getConn      time.Time
 	connectStart time.Time
+	connectDone  time.Time
 	tlsStart     time.Time
+	tlsDone      time.Time
 	connReady    time.Time
-	firstByte    time.Duration
-	timing       ProbeTiming
+	firstByteAt  time.Time
 }
 
 func newTimingCollector(start time.Time) *timingCollector {
@@ -687,6 +693,15 @@ func newTimingCollector(start time.Time) *timingCollector {
 
 func (c *timingCollector) trace() *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{
+		GetConn: func(string) {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.getConn.IsZero() {
+				c.getConn = time.Now()
+			}
+		},
+		// ConnectStart/Done 由 net.Dialer 内部触发（internal/nettrace），只包住真正的 TCP connect，
+		// 不包含自定义 DialContext 里前后的代理协议握手，所以只作为「其中 TCP 连接耗时」记录
 		ConnectStart: func(_, _ string) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -697,20 +712,22 @@ func (c *timingCollector) trace() *httptrace.ClientTrace {
 		ConnectDone: func(_, _ string, err error) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			if err == nil && !c.connectStart.IsZero() && c.timing.TunnelMs == 0 {
-				c.timing.TunnelMs = msSince(c.connectStart)
+			if err == nil && !c.connectStart.IsZero() && c.connectDone.IsZero() {
+				c.connectDone = time.Now()
 			}
 		},
 		TLSHandshakeStart: func() {
 			c.mu.Lock()
-			c.tlsStart = time.Now()
+			if c.tlsStart.IsZero() {
+				c.tlsStart = time.Now()
+			}
 			c.mu.Unlock()
 		},
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
 			c.mu.Lock()
 			// 握手失败（含被超时掐断）时 net/http 同样会回调；失败的握手不算「TLS 耗时」
-			if err == nil && !c.tlsStart.IsZero() {
-				c.timing.TLSMs = msSince(c.tlsStart)
+			if err == nil && !c.tlsStart.IsZero() && c.tlsDone.IsZero() {
+				c.tlsDone = time.Now()
 			}
 			c.mu.Unlock()
 		},
@@ -723,20 +740,44 @@ func (c *timingCollector) trace() *httptrace.ClientTrace {
 		},
 		GotFirstResponseByte: func() {
 			c.mu.Lock()
-			c.firstByte = time.Since(c.start)
-			if !c.connReady.IsZero() {
-				c.timing.FirstByteMs = msSince(c.connReady)
+			if c.firstByteAt.IsZero() {
+				c.firstByteAt = time.Now()
 			}
 			c.mu.Unlock()
 		},
 	}
 }
 
-// snapshot 读取当前计时结果（首字节耗时仅 traceTTFB 时有效）
+// snapshot 把收集到的时间点换算成分段耗时；第二个返回值为 发请求→首字节 的总耗时（未收到首字节时为 0）
 func (c *timingCollector) snapshot() (ProbeTiming, time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.timing, c.firstByte
+	var t ProbeTiming
+	switch {
+	case c.getConn.IsZero():
+	case !c.tlsStart.IsZero():
+		t.TunnelMs = roundMs(c.tlsStart.Sub(c.getConn))
+	case !c.connReady.IsZero():
+		t.TunnelMs = roundMs(c.connReady.Sub(c.getConn))
+	}
+	if !c.connectStart.IsZero() && !c.connectDone.IsZero() {
+		t.ConnectMs = roundMs(c.connectDone.Sub(c.connectStart))
+	}
+	if !c.tlsStart.IsZero() && !c.tlsDone.IsZero() {
+		t.TLSMs = roundMs(c.tlsDone.Sub(c.tlsStart))
+	}
+	if !c.connReady.IsZero() && !c.firstByteAt.IsZero() {
+		t.FirstByteMs = roundMs(c.firstByteAt.Sub(c.connReady))
+	}
+	var firstByte time.Duration
+	if !c.firstByteAt.IsZero() {
+		firstByte = c.firstByteAt.Sub(c.start)
+	}
+	return t, firstByte
+}
+
+func roundMs(d time.Duration) float64 {
+	return math.Round(float64(d.Microseconds())/100) / 10
 }
 
 // probeHTTPOnceTimed 发一次探测请求，返回耗时 / 成功与否 / 中文失败原因 / 冷启动分段计时。
@@ -791,7 +832,11 @@ func stage1Detail(rep *NodeReport) string {
 	if t.TunnelMs <= 0 && t.TLSMs <= 0 && t.FirstByteMs <= 0 {
 		return detail
 	}
-	segments := fmt.Sprintf("TTFB %.0fms = 隧道建立 %.0f + TLS %.0f + 首包 %.0f", rep.TTFBMs, t.TunnelMs, t.TLSMs, t.FirstByteMs)
+	tunnel := fmt.Sprintf("%.0f", t.TunnelMs)
+	if t.ConnectMs > 0 {
+		tunnel += fmt.Sprintf("（其中 TCP 连接 %.0f）", t.ConnectMs)
+	}
+	segments := fmt.Sprintf("TTFB %.0fms = 隧道建立 %s + TLS %.0f + 首包 %.0f", rep.TTFBMs, tunnel, t.TLSMs, t.FirstByteMs)
 	if detail != "" {
 		return detail + "｜" + segments
 	}

@@ -57,7 +57,10 @@ func TestColdProbeTimingBreakdown(t *testing.T) {
 	}
 	ct := rep.ColdTiming
 	if ct.TunnelMs < 35 {
-		t.Errorf("TunnelMs = %.1f, want >= 35 (dial delay 40ms)", ct.TunnelMs)
+		t.Errorf("TunnelMs = %.1f, want >= 35 (GetConn→TLS start must include the 40ms dial delay)", ct.TunnelMs)
+	}
+	if ct.ConnectMs >= 35 {
+		t.Errorf("ConnectMs = %.1f: net.Dialer hook should only wrap the real TCP connect, not the dial delay", ct.ConnectMs)
 	}
 	if ct.TLSMs <= 0 {
 		t.Errorf("TLSMs = %.1f, want > 0 for an https probe target", ct.TLSMs)
@@ -102,13 +105,13 @@ func TestColdProbeTimingKeepsPartialOnFailure(t *testing.T) {
 		t.Errorf("Err = %q, want timeout classification", out.Err)
 	}
 	if out.Timing.TunnelMs <= 0 || out.Timing.TLSMs != 0 || out.Timing.FirstByteMs != 0 {
-		t.Errorf("Timing = %+v, want only TunnelMs captured", out.Timing)
+		t.Errorf("Timing = %+v, want TunnelMs (GetConn→TLS start) only, no TLS/first-byte", out.Timing)
 	}
 }
 
 func TestStage1DetailFormatting(t *testing.T) {
-	live := NodeReport{Alive: true, TTFBMs: 2051, ColdTiming: ProbeTiming{TunnelMs: 1800, TLSMs: 120, FirstByteMs: 230}}
-	if got, want := stage1Detail(&live), "TTFB 2051ms = 隧道建立 1800 + TLS 120 + 首包 230"; got != want {
+	live := NodeReport{Alive: true, TTFBMs: 2051, ColdTiming: ProbeTiming{TunnelMs: 1800, ConnectMs: 120, TLSMs: 120, FirstByteMs: 230}}
+	if got, want := stage1Detail(&live), "TTFB 2051ms = 隧道建立 1800（其中 TCP 连接 120） + TLS 120 + 首包 230"; got != want {
 		t.Errorf("live detail = %q, want %q", got, want)
 	}
 	dead := NodeReport{Alive: false, ErrorMsg: "TLS/握手失败", ColdTiming: ProbeTiming{TunnelMs: 1500}}
