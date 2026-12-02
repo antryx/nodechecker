@@ -165,7 +165,7 @@ func DefaultConfig() *Config {
 		Network: NetworkConfig{
 			Concurrent:      12,
 			SpeedConcurrent: 4,
-			NodeTimeoutSec:  90,
+			NodeTimeoutSec:  180,
 			EnableIPv6:      false,
 			Preflight:       true,
 			DNSServers: []string{
