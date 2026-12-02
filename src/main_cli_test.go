@@ -34,6 +34,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 		noSpeed:       true,
 		allPlatforms:  true,
 		noUnlock:      true, // Explicit skip remains higher priority than -all-platforms.
+		noPreflight:   true,
 		noRetry:       true,
 		crashLog:      true,
 		splitBySource: true,
@@ -60,12 +61,16 @@ func TestApplyCLIOverrides(t *testing.T) {
 	if !cfg.Unlock.EnableAllPlatforms {
 		t.Error("-all-platforms should set EnableAllPlatforms even when -no-unlock disables unlocking")
 	}
+	if cfg.Network.Preflight {
+		t.Error("-no-preflight should disable the server preflight")
+	}
 	if cfg.Advanced.Retry.Enabled || !cfg.Advanced.CrashLog.Enabled || !cfg.Advanced.CrashLog.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
 		t.Errorf("retry/crash/debug overrides not applied: %+v", cfg.Advanced)
 	}
 	if !cfg.Output.SplitBySource || cfg.Advanced.ProgressBar.Enabled || cfg.Advanced.ProgressBar.UseColor {
 		t.Errorf("split/progress overrides not applied: output=%+v progress=%+v", cfg.Output, cfg.Advanced.ProgressBar)
 	}
+
 }
 
 func TestSplitCLIValues(t *testing.T) {

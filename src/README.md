@@ -19,6 +19,7 @@
 |---|---|
 | `config` | `config.yaml` 读取、默认值、未知字段校验 |
 | `parser` | 订阅 / 本地节点文件的加载与解析，各类协议链接 ↔ mihomo 配置的转换，保持输入顺序与数量 |
+| `preflight` | 测速前对服务器域名做可达性预检：解析全部 IP、逐个 TCP 探测，把可达 IP 钉进 mihomo 全局 hosts；不改变节点数量与顺序 |
 | `proxyclient` | 初始化 mihomo 日志级别与 DNS、创建代理拨号连接 |
 | `tester` | 单节点连通性、延迟（TTFB / P95）、带宽测速与失败重试，产出 `NodeReport` |
 | `unlock` | 流媒体 / AI 解锁与 IP 归属检测器及其注册表 |

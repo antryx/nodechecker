@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/debuglog"
 	"github.com/antryx/nodechecker/internal/exporter"
 	"github.com/antryx/nodechecker/internal/parser"
+	"github.com/antryx/nodechecker/internal/preflight"
 	"github.com/antryx/nodechecker/internal/progressbar"
 	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/antryx/nodechecker/internal/tester"
@@ -40,6 +42,7 @@ type cliOverrides struct {
 	debug         bool
 	noProgress    bool
 	noColor       bool
+	noPreflight   bool
 }
 
 func main() {
@@ -61,6 +64,7 @@ func main() {
 		noRetry       bool
 		crashLog      bool
 		splitBySource bool
+		noPreflight   bool
 	)
 
 	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
@@ -79,6 +83,7 @@ func main() {
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
 	flag.BoolVar(&splitBySource, "split", false, "按订阅源拆分导出：每个订阅链接/本地文件各生成一份 CSV（也可在 config 的 output.split_by_source 开启）")
+	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认在测速前探测各域名解析出的全部 IP，只使用可达 IP 拨号；也可在 config 的 network.preflight 关闭）")
 	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
 	flag.Parse()
 
@@ -104,6 +109,7 @@ func main() {
 		noRetry:       noRetry,
 		crashLog:      crashLog,
 		splitBySource: splitBySource,
+		noPreflight:   noPreflight,
 		debug:         debugMode,
 		noProgress:    noProgress,
 		noColor:       noColor,
@@ -261,6 +267,19 @@ func main() {
 
 	runner := tester.NewRunner(cfg)
 	runner.SetDiagnostics(sink, debugMode || sink.Enabled())
+
+	// 服务器域名可达性预检：在 Mihomo 全局解析器就绪之后、任何节点拨号之前，
+	// 把各域名解析出的可达 IP 钉进全局 hosts，避免随机解析到被封锁的 IP 而误判节点不可用。
+	if cfg.Network.Preflight {
+		pfStart := time.Now()
+		pf := preflight.Run(ctx, entries, preflight.Options{
+			DNSServers: cfg.Network.DNSServers,
+			EnableIPv6: cfg.Network.EnableIPv6,
+		})
+		if summary := pf.Summary(); summary != "" {
+			fmt.Printf("[预检] %s（用时 %.1fs）\n", summary, time.Since(pfStart).Seconds())
+		}
+	}
 
 	bar := progressbar.New(os.Stdout, len(entries), cfg.Advanced.ProgressBar.Enabled && !noProgress, !noColor)
 	bar.Start()
@@ -529,6 +548,9 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	}
 	if opts.noColor {
 		cfg.Advanced.ProgressBar.UseColor = false
+	}
+	if opts.noPreflight {
+		cfg.Network.Preflight = false
 	}
 }
 
