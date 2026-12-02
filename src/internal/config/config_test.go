@@ -33,8 +33,10 @@ func TestDefaultOutputPathAndExplicitOverride(t *testing.T) {
 	}
 }
 
+// TestBundledAndFallbackDefaultsMatch 读取仓库根目录随包发布的 config.yaml（唯一真源，
+// 不在 src 下保留副本），并确认它与代码内的默认值一致。
 func TestBundledAndFallbackDefaultsMatch(t *testing.T) {
-	c, err := Load(filepath.Join("..", "..", "config.yaml"))
+	c, err := Load(filepath.Join("..", "..", "..", "config.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}

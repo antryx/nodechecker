@@ -40,7 +40,7 @@ inputs:
 
 ## 从源码编译
 
-`src` 包含源码、Go 模块文件和测试。安装 Go 1.27.0 或兼容的自动工具链后，在 `src` 目录运行 `go test ./...`，双击 `build.bat` 可构建 Windows 64 位程序；编译产物位于 `src\release`。
+`src` 包含源码、Go 模块文件和测试，开发者说明见 `src/README.md`。安装 Go（版本以 `src/go.mod` 为准）后，在 `src` 目录运行 `go test ./...`；双击 `build.bat` 可构建 Windows 64 位程序，编译产物位于 `src\release`，脚本同时会把仓库根目录的 `README.md`、`run.bat`、`config.yaml` 复制进去，因此 `src\release` 可直接双击 `run.bat` 运行，布局与 Release ZIP 一致。根目录的这三个文件是唯一真源，请勿在 `src` 下另放副本。
 
 自动展开的 provider 仅允许直接访问公网 HTTP(S) 地址，并在拨号时检查解析结果及重定向；配置订阅前置代理时出于安全原因不自动展开 provider。主动配置的本地或内网订阅仍可使用。
 

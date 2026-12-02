@@ -1,66 +1,67 @@
-# node-checker：Windows 节点测速
+# node-checker 源码说明（开发者）
 
-检测代理节点的连接、延迟、下载速度、IP 归属及媒体和 AI 服务解锁情况，结果保存为 Excel / WPS 可打开的 CSV。
+面向使用者的文档在仓库根目录的 `README.md`；本文件只讲开发相关的内容。
 
-## 开始使用
+## 目录
 
-1. 从 [GitHub Releases](https://github.com/antryx/nodechecker/releases/latest) 下载并完整解压 `node-checker-windows.zip`（程序包只作为 Release 附件发布，不放在仓库源码里）。编辑 `config.yaml`，在 `inputs.subscriptions` 下填写订阅链接，也可以填写本地节点文件。
-2. 双击 `run.bat`，程序先检查配置，再开始检测。也可拖入节点文件（包括 YAML）；拖入名为 `config.yaml` 或 `config.yml` 的文件会作为程序配置，其他名称的配置请通过命令行 `-c` 指定。
-3. 完成后在程序所在文件夹的 `output` 中查看结果。默认每个订阅或本地文件一份 CSV，不生成合并总表。
+| 路径 | 说明 |
+|---|---|
+| `go.mod` / `go.sum` | Go 模块定义（module `github.com/antryx/nodechecker`），Go 版本以 `go.mod` 为准 |
+| `main.go` | 命令行入口：参数解析、配置加载、调度各包完成测速与导出 |
+| `main_cli_test.go` / `main_source_log_test.go` | 覆盖 CLI 参数合并与来源日志 |
+| `build.bat` | Windows 一键编译，见下文 |
+| `nodes.example.txt` | 示例节点文件（占位地址），可拖给 `release\run.bat` 做冒烟测试 |
+| `internal/` | 业务包，`internal` 保证不会被外部模块导入 |
 
-```yaml
-inputs:
-  subscriptions:
-    - "https://example.com/your-subscription"
-  source_names:
-    "https://example.com/your-subscription": "我的订阅"
+`internal/` 各包职责：
+
+| 包 | 职责 |
+|---|---|
+| `config` | `config.yaml` 读取、默认值、未知字段校验 |
+| `parser` | 订阅 / 本地节点文件的加载与解析，各类协议链接 ↔ mihomo 配置的转换，保持输入顺序与数量 |
+| `proxyclient` | 初始化 mihomo 日志级别与 DNS、创建代理拨号连接 |
+| `tester` | 单节点连通性、延迟（TTFB / P95）、带宽测速与失败重试，产出 `NodeReport` |
+| `unlock` | 流媒体 / AI 解锁与 IP 归属检测器及其注册表 |
+| `exporter` | CSV 导出、按来源拆分、CSV 注入防护 |
+| `validate` | `-validate`：不发网络请求的静态配置检查 |
+| `debuglog` | `crash-logs/` 诊断日志；`ISSUE_TEMPLATE.md` 通过 `go:embed` 嵌入并复制到每次运行的日志目录 |
+| `redact` | 诊断文本脱敏（订阅链接、凭据等） |
+| `progressbar` | Windows / Linux / macOS 通用的单行进度条 |
+| `kernellog` | 采集 mihomo 内核日志流 |
+
+## 编译与本地运行
+
+安装 Go 后（版本以 `go.mod` 为准；若本机 Go 较旧，Go 会按 `go.mod` 自动下载匹配的工具链），在本目录执行：
+
+```bat
+build.bat
 ```
 
-一个来源输入 N 个节点，输出 N 行，原顺序保留；不可用节点和订阅中的提示节点也保留。不可用节点的地区及未检测的解锁列显示 `-`；平台请求出错也显示 `-`，`×` 表示检测判定未解锁。MetaAI 或 Claude 若返回挑战页则显示 `-`；TikTok 遇到登录页、验证页或缺少地区证据时也显示 `-`。ChatGPT 多端分别检测；地区证据冲突或移动端状态响应不明确时显示 `-`，不代表账号一定不能使用。开启 `-debug` 后，逐节点诊断记录可区分未知、网络错误和跳过，并在部分检测项注明证据来源；日志分享前请检查隐私信息。这些情况不代表锁区或可用。Disney+ 使用匿名设备和地区接口，明确限制才判 ×；Netflix 使用影片页面证据，影片缺失或不明确响应显示 -。Netflix 页面可用不等于完整片库，旧配置 `netflix_distinguish_originals` 已弃用并忽略，不再推断“仅自制”。这些网络侧信号均不等同于实际登录和播放。
+等价于：
 
-## 结果与文件名
-
-默认启用 9 项检测器：3 项 IP 归属和 6 项媒体/AI 解锁，CSV 默认包含 17 列。B站大陆、B站港澳台和B站台湾默认不检测；如需检测，可在 `config.yaml` 中取消相应条目的注释。可在 `config.yaml` 开启全部 42 个媒体/AI 检测项；连同 3 项 IP 归属时，CSV 包含 53 列。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；`丢包率(%)` 按计划采样数（默认 30 次）计算失败占比，延迟检测关闭时显示 `-`；结果反映测试时的网络状况。
-
-订阅配置了 `source_names` 别名时，CSV 使用别名命名；没有别名时只用订阅域名，不包含链接路径或参数。同一次测试中域名或别名相同时会加 `_2`、`_3` 等编号。不同次运行的同名文件可能被覆盖，需要保留历史结果时请先另存。诊断日志会尽量隐藏订阅链接，但仍可能含节点或本机信息，分享前请检查。为防止 Excel/WPS 把恶意节点名当作公式，以 `=`、`+`、`-` 或 `@` 等开头的外部文本可能会添加单引号前缀（单独的 `-` 占位符不变）。
-
-随包 `config.yaml` 的 `output.csv_file` 为 `output/{source}_{time}.csv`，按来源和导出时间分别命名；未配置时程序回退到 `output/{source}_{time}.csv`。分源导出的文件名自带秒级时间戳：模板含 `{time}` 时沿用模板时间戳，模板不含（例如 `-o output/result.csv`）时会在扩展名前补 `_YYYYMMDD_HHMMSS`。相对路径基于当前工作目录；双击 `run.bat` 时工作目录为脚本所在目录。显式设置其他路径或通过 `-o` 指定路径时，以指定路径为准（但分源导出时文件名仍会补时间戳，除非模板中已含 `{time}`）。诊断日志保存在 `crash-logs`（可配置），每个来源一个 `域名或文件名_时间戳` 目录；另有 `运行_时间戳` 目录存放程序级日志和全局失败摘要。时间戳冲突时自动增加序号。逐节点诊断中的内核日志来自进程级日志流，可能包含并发测试的其他节点，不能作为节点专属记录。
-
-## 常用命令
-
-在程序所在目录打开 PowerShell：
-
-```powershell
-.\node-checker-windows-amd64.exe -validate -c config.yaml
-.\node-checker-windows-amd64.exe -c config.yaml
-.\node-checker-windows-amd64.exe -list-platforms
+```bat
+set CGO_ENABLED=0
+set GOOS=windows
+set GOARCH=amd64
+go build -trimpath -ldflags="-s -w" -o release\node-checker-windows-amd64.exe .
 ```
 
-`-validate` 不测速，并会按正常运行时相同的规则先应用本次命令行参数，再校验最终生效配置。例如 `-c config.yaml -n 24 -no-speed -validate` 会校验 24 个节点并发且关闭带宽测速的配置。`-f` 和 `-u` 会在配置文件已有来源后追加；`-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发；`-no-speed`、`-no-unlock`、`-no-retry` 只负责关闭对应功能。若同时指定 `-all-platforms` 和 `-no-unlock`，以后者为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
+`build.bat` 编译完成后会把仓库根目录的 `README.md`、`run.bat`、`config.yaml` 一并复制到 `release\`，所以 `release\` 可以直接双击 `run.bat` 运行，布局与 Release ZIP 完全一致。
 
-## 从源码编译
+> 根目录的 `README.md` / `run.bat` / `config.yaml` 是唯一真源（CI 打包也直接读取它们），`src` 下不再保留副本；`internal/config` 的测试会加载根目录 `config.yaml` 并核对它与代码内默认值一致。修改默认配置请只改根目录那一份。
 
-`src` 包含源码、Go 模块文件和测试。安装 Go 1.27.0 或兼容的自动工具链后，在 `src` 目录运行 `go test ./...`，双击 `build.bat` 可构建 Windows 64 位程序；编译产物位于 `src\release`。
+## 测试与静态检查
 
-自动展开的 provider 仅允许直接访问公网 HTTP(S) 地址，并在拨号时检查解析结果及重定向；配置订阅前置代理时出于安全原因不自动展开 provider。主动配置的本地或内网订阅仍可使用。
+与 `.github/workflows/go-ci.yml` 保持一致的命令：
 
-## 校验发布包
-
-发布包 `node-checker-windows.zip` 和 `node-checker-windows.zip.sha256` 只放在 [GitHub Releases](https://github.com/antryx/nodechecker/releases/latest)，不会提交到仓库，因此 GitHub 自动生成的源码压缩包里不会再嵌套发布 ZIP。Windows 运行包只含 EXE、`run.bat`、`config.yaml` 和使用说明；源码请下载 Release 页面自动生成的 Source code 压缩包。下载运行包与校验文件到同一目录后，先核对 SHA-256；不一致说明文件损坏或被替换，请勿运行。
-
-Windows PowerShell：
-
-```powershell
-(Get-FileHash .\node-checker-windows.zip -Algorithm SHA256).Hash.ToLower()
-(Get-Content .\node-checker-windows.zip.sha256).Split(' ')[0]
+```bat
+go mod verify
+gofmt -l .
+go test ./...
+go test -race ./internal/unlock -run ^TestFirstStage
+go vet ./...
 ```
 
-Linux/macOS：
+## 发布流程
 
-```bash
-sha256sum -c node-checker-windows.zip.sha256
-```
-
-## 隐私与流量提示
-
-检测时会访问第三方服务，出口 IP 会暴露给相应服务。IP 查询为多源并发：ip-api.com 免费 HTTP 接口（未加密，可能被链路观察或篡改）与 ipinfo.io 免费 HTTPS 接口（加密、无需 key、约 5 万次/月，默认开启）并行查询、互相印证；另有 ippure 与 RIPEstat WHOIS。ip-api 结果不应作为高可信安全判断；介意明文 HTTP 无需付费——可注释 `unlock.platforms` 的 ip_native/ip_usage/ip_badges，或把 `unlock.ip_api_url` 换成 `https://pro.ip-api.com/json/?key=你的KEY&fields=...`（付费 Pro），或把 `unlock.ip_https_url` 设为 `off` 仅保留 HTTPS 伴生源（缺少 mobile/proxy/hosting 标记）。保留 `utf8_bom` 与 CSV 注入防护不变。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。
+Windows 发布包由 GitHub Actions 的 **Node Checker Run**（勾选 `build_package`）生成：在 `src` 下运行 `go test ./...` 并交叉编译，然后把根目录的 `README.md`、`run.bat`、`config.yaml` 与 EXE 一起打成 `node-checker-windows.zip`，同时生成 `.sha256` 校验文件。产物只作为 Actions artifact 或 Release 附件提供，不提交到仓库。
