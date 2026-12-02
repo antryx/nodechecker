@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/biter777/countries v1.7.5
-	github.com/goccy/go-json v0.10.5
+	github.com/goccy/go-json v0.12.0
 	github.com/goccy/go-yaml v1.19.2
 	github.com/juju/ratelimit v1.0.2
 	github.com/metacubex/mihomo v1.19.34
