@@ -17,7 +17,7 @@ inputs:
   subscriptions:
     # - "https://example.com/api/v1/client/subscribe?token=YOUR_TOKEN"
 
-  # 本地节点文件路径列表（支持 .yaml / .txt / .conf / .json 等任意后缀自动识别）
+  # 本地节点文件路径列表（支持 .yaml / .txt / .conf / .json 等任意后缀自动识别；UTF-8 / UTF-16 / GBK 编码自动识别）
   local_files:
     # - "nodes.txt"
     # - "clash.yaml"
