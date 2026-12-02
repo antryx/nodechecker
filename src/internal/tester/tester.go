@@ -342,10 +342,10 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		unlockCtx, cancelUnlock := budget.context(ctx)
 		env := &unlock.SharedEnv{
 			BaseTransport:  pClient.Transport,
-			LandingIP:       rep.LandingIP,
+			LandingIP:      rep.LandingIP,
 			LandingCountry: country,
-			IPApiURL:        r.cfg.Unlock.IPApiURL,
-			IPHTTPSURL:      r.cfg.Unlock.IPHTTPSURL,
+			IPApiURL:       r.cfg.Unlock.IPApiURL,
+			IPHTTPSURL:     r.cfg.Unlock.IPHTTPSURL,
 		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(

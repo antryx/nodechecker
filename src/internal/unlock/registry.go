@@ -99,7 +99,7 @@ type PlatformDef struct {
 	// Category 为 -list-platforms 的「所属分类」：行为分类用常量 CategoryAI / CategoryRisk
 	//（Risk 决定是否计入「全部媒体/AI 检测项」及默认列），其余为纯展示用的地区分组标签。
 	Category string
-	Detect  func(ctx context.Context, env *SharedEnv) Result
+	Detect   func(ctx context.Context, env *SharedEnv) Result
 }
 
 const (
@@ -226,7 +226,7 @@ func normalizePlatformAlias(id string) string {
 // SharedEnv 单节点内多平台共享的检测上下文（避免重复请求 Google/OpenAI 公共探测页）
 type SharedEnv struct {
 	BaseTransport  *http.Transport
-	LandingIP       string
+	LandingIP      string
 	LandingCountry string
 	// DistinguishNetflixOriginals 已弃用：没有任何检测器读取它（页面探针不能证明「仅自制」），
 	// 字段仅为回归测试确认该开关无效而保留，运行时不再赋值。
