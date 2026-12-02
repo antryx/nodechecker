@@ -43,6 +43,7 @@ type cliOverrides struct {
 	noProgress    bool
 	noColor       bool
 	noPreflight   bool
+	platforms     string
 }
 
 func main() {
@@ -65,6 +66,7 @@ func main() {
 		crashLog      bool
 		splitBySource bool
 		noPreflight   bool
+		cliPlatforms  string
 	)
 
 	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
@@ -84,6 +86,7 @@ func main() {
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
 	flag.BoolVar(&splitBySource, "split", false, "按订阅源拆分导出：每个订阅链接/本地文件各生成一份 CSV（也可在 config 的 output.split_by_source 开启）")
 	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认在测速前探测各域名解析出的全部 IP，只使用可达 IP 拨号；也可在 config 的 network.preflight 关闭）")
+	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的解锁检测平台，多个 ID 用英文逗号分隔（覆盖 unlock.platforms 并关闭 enable_all_platforms；可用 -list-platforms 查看 ID）")
 	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
 	flag.Parse()
 
@@ -110,6 +113,7 @@ func main() {
 		crashLog:      crashLog,
 		splitBySource: splitBySource,
 		noPreflight:   noPreflight,
+		platforms:     cliPlatforms,
 		debug:         debugMode,
 		noProgress:    noProgress,
 		noColor:       noColor,
@@ -525,6 +529,12 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.allPlatforms {
 		cfg.Unlock.Enabled = true
 		cfg.Unlock.EnableAllPlatforms = true
+	}
+	// -platforms 显式指定检测项：覆盖 unlock.platforms 并取消「一键全开」；-no-unlock 仍然优先。
+	if ids := splitCLIValues(opts.platforms); len(ids) > 0 {
+		cfg.Unlock.Enabled = true
+		cfg.Unlock.EnableAllPlatforms = false
+		cfg.Unlock.Platforms = ids
 	}
 	if opts.noUnlock {
 		cfg.Unlock.Enabled = false
