@@ -41,7 +41,7 @@ func TestFirstStageResultOutcomes(t *testing.T) {
 }
 
 func TestFirstStageRegionalAmbiguousHTTPAndChallenge(t *testing.T) {
-	ids := []string{"bilibili_cn", "bahamut", "kktv", "hamivideo", "linetv", "4gtv", "catchplay", "tvb", "viu", "hbogo_asia", "abema", "dmm", "unext", "tver", "telasa", "radiko", "hbomax", "hulu", "prime_video", "paramount", "discovery", "peacock", "dazn", "espn", "hotstar"}
+	ids := []string{"bilibili_cn", "bilibili_hkmctw", "bilibili_tw", "bahamut"}
 	for _, tc := range []struct {
 		name string
 		code int
@@ -74,12 +74,6 @@ func TestFirstStageStructuredRegionalEvidence(t *testing.T) {
 	}{
 		{"bilibili_cn", `{}`, StatusError},
 		{"bilibili_cn", `{"code":0}`, StatusUnlocked},
-		{"kktv", `{}`, StatusError},
-		{"kktv", `{"data":{"is_allowed":false}}`, StatusLocked},
-		{"kktv", `{"data":{"is_allowed":true,"country":"TW"}}`, StatusUnlocked},
-		{"dazn", `{}`, StatusError},
-		{"dazn", `{"Region":{"isAllowed":false}}`, StatusLocked},
-		{"dazn", `{"Region":{"isAllowed":true,"GeolocatedCountry":"JP"}}`, StatusUnlocked},
 	} {
 		env, close := localEnv(t, 200, tc.body)
 		def, _ := GetPlatform(tc.id)

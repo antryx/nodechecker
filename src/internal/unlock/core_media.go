@@ -21,9 +21,6 @@ var (
 	reYouTubeGL         = regexp.MustCompile(`"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"`)
 	reTikTokRegion      = regexp.MustCompile(`"region"\s*:\s*"([A-Z]{2})"`)
 	reSpotifyCountry    = regexp.MustCompile(`"country"\s*:\s*"([A-Z]{2})"`)
-	reSteamCurrency     = regexp.MustCompile(`<meta itemprop="priceCurrency" content="([A-Z]{3})"`)
-	reGooglePlayCountry = regexp.MustCompile(`"([A-Z]{2})","[a-z]{2}_[A-Z]{2}"`)
-	reYTCdnIATA         = regexp.MustCompile(`=>\s*([a-zA-Z]{3})`)
 )
 
 func init() {
@@ -56,24 +53,6 @@ func init() {
 		ColumnName: "Spotify",
 		Category:   "Global",
 		Detect:     detectSpotify,
-	})
-	Register(PlatformDef{
-		ID:         "steam",
-		ColumnName: "Steam",
-		Category:   "Global",
-		Detect:     detectSteam,
-	})
-	Register(PlatformDef{
-		ID:         "youtube_cdn",
-		ColumnName: "YouTube_CDN",
-		Category:   "Global",
-		Detect:     detectYouTubeCDN,
-	})
-	Register(PlatformDef{
-		ID:         "google_play",
-		ColumnName: "GooglePlay",
-		Category:   "Global",
-		Detect:     detectGooglePlay,
 	})
 }
 
@@ -411,81 +390,4 @@ func detectSpotify(ctx context.Context, env *SharedEnv) Result {
 		}
 	}
 	return fmtErr(fmt.Errorf("Spotify 页面缺少有效地区证据"))
-}
-
-// detectSteam 检测 Steam 商店定价货币/地区
-func detectSteam(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://store.steampowered.com/app/761830", nil)
-	if err != nil {
-		return fmtErr(fmt.Errorf("Steam 响应缺少有效商店证据"))
-	}
-	req.Header.Set("User-Agent", defaultDesktopUA)
-	resp, err := cli.Do(req)
-	if err != nil {
-		return fmtErr(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmtErr(fmt.Errorf("Steam HTTP %d，无法确认可用性", resp.StatusCode))
-	}
-
-	for _, c := range resp.Cookies() {
-		if c.Name == "steamCountry" && len(c.Value) >= 2 {
-			country := strings.ToUpper(c.Value[:2])
-			return fmtUnlocked(country)
-		}
-	}
-
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(http.MaxBytesReader(nil, resp.Body, 256*1024))
-	if m := reSteamCurrency.FindSubmatch(buf.Bytes()); len(m) > 1 {
-		return fmtUnlocked(string(m[1]))
-	}
-	return fmtErr(fmt.Errorf("Steam 响应缺少有效商店证据"))
-}
-
-// detectYouTubeCDN 检测 YouTube 视频缓存节点归属（IATA 机场码）
-func detectYouTubeCDN(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
-	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://redirector.googlevideo.com/report_mapping", nil, nil, 8*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	if code != http.StatusOK {
-		return fmtErr(fmt.Errorf("YouTube CDN HTTP %d，无法判断地区限制", code))
-	}
-	if m := reYTCdnIATA.FindSubmatch(body); len(m) > 1 {
-		return fmtUnlocked(string(m[1]))
-	}
-	line := strings.TrimSpace(strings.Split(string(body), "\n")[0])
-	if idx := strings.Index(line, "=>"); idx >= 0 {
-		rhs := strings.TrimSpace(line[idx+2:])
-		if fields := strings.Fields(rhs); len(fields) > 0 {
-			return fmtUnlocked(fields[0])
-		}
-	}
-	return fmtErr(fmt.Errorf("YouTube CDN 响应缺少节点信息"))
-}
-
-// detectGooglePlay 检测 Google Play 商店识别地区
-func detectGooglePlay(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
-	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://play.google.com/store/games", nil, nil, 512*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	if code != http.StatusOK {
-		return fmtErr(fmt.Errorf("Google Play HTTP %d，无法判断地区限制", code))
-	}
-	if m := reGooglePlayCountry.FindSubmatch(body); len(m) > 1 {
-		reg := string(m[1])
-		if reg != "CN" {
-			return fmtUnlocked(reg)
-		}
-	}
-	if g := env.GetGoogleCountry(ctx); g != "" && g != "CN" {
-		return fmtUnlocked(g)
-	}
-	return fmtErr(fmt.Errorf("Google Play 页面缺少有效地区证据"))
 }

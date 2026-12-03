@@ -204,10 +204,6 @@ func normalizePlatformAlias(id string) string {
 		return "chatgpt_web"
 	case "disney+", "disneyplus":
 		return "disney"
-	case "hbo", "max", "hbo_max":
-		return "hbomax"
-	case "prime", "primevideo":
-		return "prime_video"
 	case "bilibili":
 		return "bilibili_hkmctw"
 	case "ip_type", "iptype", "ip_class":
