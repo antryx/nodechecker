@@ -1,5 +1,8 @@
 name: Inspect paired comparison diagnostics
 on:
+  push:
+    paths:
+      - '.github/workflows/paired-debug.yml'
   workflow_dispatch:
     inputs:
       run_id:
@@ -18,7 +21,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: paired-unlock-${{ matrix.name }}
-          run-id: ${{ inputs.run_id }}
+          run-id: ${{ inputs.run_id || 47131290915 }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: diagnostics
       - name: Publish sanitized diagnostics and any partial results
