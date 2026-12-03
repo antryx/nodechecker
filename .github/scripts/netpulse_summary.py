@@ -19,10 +19,15 @@ allowed_base = {'unlocked','restricted','unknown','network_error','skipped','obs
 allowed_net = {'ok','negative','unknown','error','skipped'}
 pairs = collections.Counter()
 status = collections.Counter()
+identity_matches = 0
+identity_mismatches = 0
 per_node = []
 for row in rows:
     t = base.get(row['index'])
-    checks = {c['platform']:c.get('outcome') for c in (t or {}).get('unlock', [])}
+    same = bool(t and t.get('name') == row.get('name') and t.get('server') == row.get('server'))
+    identity_matches += int(same)
+    identity_mismatches += int(bool(t) and not same)
+    checks = {c['platform']:c.get('outcome') for c in (t if same else {}).get('unlock', [])}
     outcomes = {}
     for target, result in ((row.get('unlock') or {}).get('value') or {}).items():
         if target not in mapping or result.get('status') not in allowed_net: continue
@@ -40,6 +45,7 @@ summary = {
     'netpulse_exit_code':int((root/'netpulse-exit').read_text()),
     'baseline_trace_nodes':len(traces), 'netpulse_rows':len(rows),
     'matched_indices':len(set(base) & {r['index'] for r in rows}),
+    'matched_identity':identity_matches, 'identity_mismatches':identity_mismatches,
     'adapter_errors':sum('bridge_error' in r for r in rows),
     'netpulse_statuses':dict(status),
     'pairs':[{'target':t,'nodechecker':b,'netpulse':n,'count':v} for (t,b,n),v in sorted(pairs.items())],
