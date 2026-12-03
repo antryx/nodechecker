@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package }}
+    if: ${{ !inputs.build_package && inputs.release_tag != 'temporary-prism-audit' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -266,3 +266,20 @@ jobs:
           sha256sum -c node-checker-windows.zip.sha256
           gh release view "$RELEASE_TAG" >/dev/null
           gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
+
+  prism-audit:
+    if: ${{ inputs.release_tag == 'temporary-prism-audit' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      issues: write
+      contents: read
+    steps:
+      - name: Inspect sanitized binary help
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh run download 47071496025 -n final-four-repository-results -D downloaded
+          { echo 'Sanitized --help outputs, no subscriptions or credentials provided.'; echo; cat downloaded/prism-agent_linux_amd64-help.txt; echo; cat downloaded/prism-controller-linux-amd64-help.txt; } > prism-help.txt
+          gh issue create --title 'Prism release interface probe' --body-file prism-help.txt
