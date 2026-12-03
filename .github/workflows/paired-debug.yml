@@ -1,0 +1,40 @@
+name: Inspect paired comparison diagnostics
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Source workflow run ID
+        required: true
+permissions:
+  actions: read
+  contents: read
+jobs:
+  inspect:
+    strategy:
+      matrix:
+        name: [v2rayfree, shaoyouvip]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: paired-unlock-${{ matrix.name }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: diagnostics
+      - name: Publish sanitized diagnostics and any partial results
+        env:
+          SUBSCRIPTION_NAME: ${{ matrix.name }}
+        run: |
+          python3 - <<'PY'
+          import json,os,pathlib
+          d=pathlib.Path('diagnostics');name=os.environ['SUBSCRIPTION_NAME']
+          for target in ('automerge.log','gemini.log','socks.log'):
+              files=list(d.glob('**/'+target))
+              if files:
+                  lines=files[0].read_text(errors='replace').splitlines()
+                  print('::notice::PAIR_DEBUG '+json.dumps({'subscription':name,'file':target,'lines':lines[-12:]},ensure_ascii=True,separators=(',',':'))[:3800])
+          for target in ('automerge-results.json','gemini-results.json'):
+              files=list(d.glob('**/'+target))
+              if files:
+                  obj=json.loads(files[0].read_text()); print('::notice::PAIR_FILE '+json.dumps({'subscription':name,'file':target,'count':len(obj)},separators=(',',':')))
+          PY
