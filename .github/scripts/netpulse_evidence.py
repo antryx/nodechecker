@@ -27,6 +27,10 @@ for sub in ('v2rayfree','shaoyouvip'):
             code=check.get('evidence',{}).get('http_code')
             if not isinstance(code,int) or not 100 <= code <= 599: code=None
             values[target].append([row['index'],outcome,status,code])
-    text=json.dumps({'subscription':sub,'fields':['index','nodechecker_outcome','netpulse_status','netpulse_http_code'],'targets':values},ensure_ascii=False,separators=(',',':'))
-    print('::notice::NETPULSE_EVIDENCE '+text)
-    with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf8') as f: f.write(f'## {sub}\n```json\n{text}\n```\n')
+    # GitHub truncates an individual annotation at 4096 characters.
+    keys=list(mapping)
+    for group in (keys[:6],keys[6:]):
+        text=json.dumps({'subscription':sub,'fields':['index','nodechecker_outcome','netpulse_status','netpulse_http_code'],'targets':{k:values[k] for k in group}},ensure_ascii=False,separators=(',',':'))
+        if len(text)>4000: raise ValueError('evidence annotation would be truncated')
+        print('::notice::NETPULSE_EVIDENCE '+text)
+        with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf8') as f: f.write(f'## {sub}\n```json\n{text}\n```\n')

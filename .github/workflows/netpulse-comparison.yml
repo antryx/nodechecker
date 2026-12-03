@@ -3,7 +3,8 @@ on:
   push:
     paths:
       - '.github/workflows/netpulse-comparison.yml'
-      - '.github/scripts/netpulse*'
+      - '.github/scripts/netpulse_probe.py'
+      - '.github/scripts/netpulse_summary.py'
       - '.github/scripts/netpulse_bridge/**'
   workflow_dispatch:
 permissions:
