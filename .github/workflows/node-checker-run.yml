@@ -287,6 +287,13 @@ jobs:
           ref: 6c59f3d19ae0742d5a26e7c419548a2a3f8deb67
           path: neko
           persist-credentials: false
+      - name: Check out pinned nodescope
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ccc6yj/nodescope
+          ref: a57a3407239c88030aa88a524d47da88110ed802
+          path: scope
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -297,6 +304,10 @@ jobs:
           set -e
           (cd checker/src && go build -o ../../checker-bin .)
           (cd neko && go build -o ../neko-bin ./cmd/nekospeed)
+          python3 -m pip install --user -r scope/requirements.txt
+          curl -fsSL --retry 2 -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz
+          gzip -d mihomo.gz
+          chmod +x mihomo
       - name: Run both tools on the same immutable subscription
         run: |
           set +e
@@ -309,6 +320,10 @@ jobs:
           timeout 1200 ./neko-bin -sub "$SUB" -tests media,ai -concurrency 12 -preflight=false -font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf -o output-neko > neko-run.log 2>&1
           echo "neko_exit=$?" >> timings.txt
           echo "neko_seconds=$((SECONDS-START))" >> timings.txt
+          START=$SECONDS
+          NS_MIHOMO_BIN="$PWD/mihomo" timeout 1200 python3 scope/run.py "$SUB" --no-speed --concurrency 12 --json scope-results.json > scope-run.log 2>&1
+          echo "scope_exit=$?" >> timings.txt
+          echo "scope_seconds=$((SECONDS-START))" >> timings.txt
       - name: Summarize matched results without disclosing node details
         env:
           GH_TOKEN: ${{ github.token }}
@@ -346,6 +361,20 @@ jobs:
                       tally[(mine,value)]+=1
                   out += ['',f'{col}: Neko status counts (matched nodes): '+str(dict(sorted(raw.items()))),f'paired states: '+str(dict(sorted(tally.items())))]
           else: out.append('Comparison unavailable: missing output from one or both tools.')
+          if cf and pathlib.Path('scope-results.json').exists():
+              scope=json.loads(pathlib.Path('scope-results.json').read_text())
+              sr=collections.defaultdict(list)
+              for node in scope: sr[node.get('name','')].append(node)
+              scnames=[k for k in cr.keys() & sr.keys() if len(cr[k])==len(sr[k])==1]
+              out += ['',f'nodescope rows={len(scope)}, unique matched nodes={len(scnames)}', 'nodescope Claude checks API, not Claude web; false includes failures and restrictions.']
+              for col,pid in [('Claude','claude'),('B站港澳台','bilibili'),('巴哈姆特','bahamut')]:
+                  tally=collections.Counter()
+                  for name in scnames:
+                      cell=cr[name][0].get(col,'-'); mine='unknown' if cell=='-' else 'restricted' if '×' in cell else 'unlocked' if '√' in cell else 'other'
+                      unlock=sr[name][0].get('unlock') or {}; val=unlock.get(pid,'not_tested')
+                      tally[(mine,str(val))]+=1
+                  out += [f'nodescope {col} paired states: '+str(dict(sorted(tally.items())))]
+          else: out.append('nodescope comparison unavailable: missing output.')
           pathlib.Path('benchmark-summary.txt').write_text('\n'.join(out))
           PY
-          gh issue create --title 'Temporary same-subscription benchmark: NekoSpeed' --body-file benchmark-summary.txt
+          gh issue create --title 'Temporary same-subscription benchmark: NekoSpeed and nodescope' --body-file benchmark-summary.txt
