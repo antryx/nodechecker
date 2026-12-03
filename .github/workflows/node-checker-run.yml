@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package && inputs.release_tag != 'temporary-public-compare' }}
+    if: ${{ !inputs.build_package }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -266,78 +266,3 @@ jobs:
           sha256sum -c node-checker-windows.zip.sha256
           gh release view "$RELEASE_TAG" >/dev/null
           gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
-
-  public-compare:
-    if: ${{ inputs.release_tag == 'temporary-public-compare' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - name: Checkout harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          path: harness
-          persist-credentials: false
-      - name: Checkout streamprobe
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: Peters-Pans/streamprobe
-          ref: ea79a0531ce88ba33c84ef222aeb6fd7a44196c6
-          path: streamprobe
-          persist-credentials: false
-      - name: Checkout 1-stream
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: 1-stream/RegionRestrictionCheck
-          ref: ef841d0a2910a44a6ca565e3a03de0f2282d83b3
-          path: one-stream
-          persist-credentials: false
-      - name: Checkout lmc999
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: lmc999/RegionRestrictionCheck
-          ref: b6d4a6f9a87fc6eae6d3e62d0092ececcec8e844
-          path: lmc999
-          persist-credentials: false
-      - name: Checkout node adapter
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ccc6yj/nodescope
-          ref: a57a3407239c88030aa88a524d47da88110ed802
-          path: nodescope
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: harness/src/go.mod
-          cache: false
-      - name: Prepare pinned tools and snapshots
-        run: |
-          set -e
-          command -v jq
-          (cd streamprobe && go build -o ../streamprobe-bin .)
-          python3 -m pip install --user -r nodescope/requirements.txt
-          curl -fsSL --retry 2 -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz
-          gzip -d mihomo.gz && chmod +x mihomo
-          curl -fsSL --retry 2 'https://raw.githubusercontent.com/snakem982/proxypool/ac4052aeae37365a6655ea75a80492a98a49cc3f/source/clash-meta-2.yaml' -o source1.yaml
-          curl -fsSL --retry 2 'https://raw.githubusercontent.com/Barabama/FreeNodes/092bf6ce3ec28dd8cd3c46890d434387134ff5ee/nodes/cfmem.yaml' -o source2.yaml
-      - name: Run remaining projects on each node
-        env:
-          NS_MIHOMO_BIN: ${{ github.workspace }}/mihomo
-          PYTHONPATH: ${{ github.workspace }}/nodescope
-        run: python3 harness/.github/scripts/temporary_public_compare.py
-      - name: Publish aggregate report
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh issue create --title 'Two subscriptions: corrected Bilibili and lmc999 comparison' --body-file results/summary.txt
-      - name: Preserve per-node results
-        uses: actions/upload-artifact@v7
-        with:
-          name: corrected-public-subscription-comparison-results
-          path: results/
-          retention-days: 90
-          if-no-files-found: error
