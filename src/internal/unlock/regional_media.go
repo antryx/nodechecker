@@ -8,6 +8,8 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"strings"
 	"time"
 
@@ -95,6 +97,11 @@ func detectBilibiliTW(ctx context.Context, env *SharedEnv) Result {
 // 巴哈姆特动画疯 (ani.gamer.com.tw)
 func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(10*time.Second, 5)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return fmtErr(err)
+	}
+	cli.Jar = jar
 	_, devBody, _, err := regionalRequest(ctx, cli, http.MethodGet, "https://ani.gamer.com.tw/ajax/getdeviceid.php", nil, nil, 16*1024)
 	if err != nil {
 		return fmtErr(err)
@@ -106,17 +113,26 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("响应缺少明确地区限制证据"))
 	}
 
-	tokURL := fmt.Sprintf("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=14667&device=%s", dev.DeviceID)
+	tokURL := fmt.Sprintf("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=37783&device=%s", url.QueryEscape(dev.DeviceID))
 	_, tokBody, _, err2 := regionalRequest(ctx, cli, http.MethodGet, tokURL, nil, nil, 16*1024)
 	if err2 != nil {
 		return fmtErr(err2)
 	}
-	if strings.Contains(string(tokBody), "animeSn") {
-		reg := env.LandingCountry
-		if reg != "HK" && reg != "MO" {
-			reg = "TW"
-		}
-		return fmtUnlocked(reg)
+	var token struct {
+		AnimeSN int    `json:"animeSn"`
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(tokBody, &token) != nil {
+		return fmtErr(fmt.Errorf("巴哈姆特 token 响应格式无效"))
+	}
+	if token.AnimeSN > 0 {
+		// 内容可请求不代表 IP 地理位置一定在台湾。
+		return fmtUnlocked("")
+	}
+	const denied = "很抱歉！本節目因授權因素無法在您的所在地區播放。"
+	if strings.Contains(token.Error, denied) || strings.Contains(token.Message, denied) {
+		return fmtLocked()
 	}
 	return fmtErr(fmt.Errorf("响应缺少明确地区限制证据"))
 }

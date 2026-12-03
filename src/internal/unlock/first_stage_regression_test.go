@@ -209,3 +209,49 @@ func redirectToLocalServer(srv *httptest.Server) func(context.Context, string, s
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 	}
 }
+
+func TestBahamutDeviceCookieAndEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want Status
+	}{
+		{"unlocked", `{"animeSn":37783}`, StatusUnlocked},
+		{"empty animeSn", `{"animeSn":0}`, StatusError},
+		{"invalid json", `animeSn`, StatusError},
+		{"geo restriction", `{"error":"很抱歉！本節目因授權因素無法在您的所在地區播放。"}`, StatusLocked},
+		{"ambiguous error", `{"error":"裝置驗證異常"}`, StatusError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/ajax/getdeviceid.php":
+					http.SetCookie(w, &http.Cookie{Name: "device", Value: "test", Path: "/"})
+					io.WriteString(w, `{"deviceid":"a&b"}`)
+				case "/ajax/token.php":
+					cookie, err := r.Cookie("device")
+					if err != nil || cookie.Value != "test" || r.URL.Query().Get("device") != "a&b" || r.URL.Query().Get("sn") != "37783" {
+						t.Errorf("device cookie or query missing")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					io.WriteString(w, tc.body)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			tr := srv.Client().Transport.(*http.Transport).Clone()
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			tr.DialContext = redirectToLocalServer(srv)
+			defer tr.CloseIdleConnections()
+			got := detectBahamut(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
+			if got.Status != tc.want {
+				t.Fatalf("got %+v, want status %v", got, tc.want)
+			}
+			if got.Status == StatusUnlocked && got.Region != "" {
+				t.Fatalf("inferred region without service evidence: %+v", got)
+			}
+		})
+	}
+}
