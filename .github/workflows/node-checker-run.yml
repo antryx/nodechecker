@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package }}
+    if: ${{ !inputs.build_package && inputs.release_tag != 'temporary-public-compare' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -266,3 +266,81 @@ jobs:
           sha256sum -c node-checker-windows.zip.sha256
           gh release view "$RELEASE_TAG" >/dev/null
           gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
+
+  public-compare:
+    if: ${{ inputs.release_tag == 'temporary-public-compare' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: harness
+          persist-credentials: false
+      - name: Checkout Go regional checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: NyanChanMeow/region_restriction_check-go
+          ref: 402cb2dad86c95f23b3376d95b67fb613e451bd2
+          path: nyan
+          persist-credentials: false
+      - name: Checkout Egern widget
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: jiegebuy/egern-web-speed-widget
+          ref: 32c810f9a31cf451810af3e001a831b988211ff8
+          path: egern
+          persist-credentials: false
+      - name: Checkout JMS speedtest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: justmysocks-guide/jms-speedtest
+          ref: 92155fa4a148c33fc4e8595483622b794d2764a3
+          path: jms
+          persist-credentials: false
+      - name: Checkout node adapter
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ccc6yj/nodescope
+          ref: a57a3407239c88030aa88a524d47da88110ed802
+          path: nodescope
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: harness/src/go.mod
+          cache: false
+      - name: Prepare pinned tools and snapshots
+        run: |
+          set -e
+          command -v jq
+          mkdir -p adapter
+          npm install --prefix adapter --no-save --no-package-lock undici@6.21.3
+          cp harness/.github/scripts/temporary_nyan.go nyan/adapter.go
+          (cd nyan && go build -o ../nyan-adapter adapter.go)
+          python3 -m pip install --user -r nodescope/requirements.txt
+          curl -fsSL --retry 2 -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz
+          gzip -d mihomo.gz && chmod +x mihomo
+          curl -fsSL --retry 2 'https://raw.githubusercontent.com/snakem982/proxypool/ac4052aeae37365a6655ea75a80492a98a49cc3f/source/clash-meta-2.yaml' -o source1.yaml
+          curl -fsSL --retry 2 'https://raw.githubusercontent.com/Barabama/FreeNodes/092bf6ce3ec28dd8cd3c46890d434387134ff5ee/nodes/cfmem.yaml' -o source2.yaml
+      - name: Run remaining projects on each node
+        env:
+          NS_MIHOMO_BIN: ${{ github.workspace }}/mihomo
+          PYTHONPATH: ${{ github.workspace }}/nodescope
+        run: python3 harness/.github/scripts/temporary_public_compare.py
+      - name: Publish aggregate report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh issue create --title 'Two subscriptions: regional go Egern and JMS comparison' --body-file results/summary.txt
+      - name: Preserve per-node results
+        uses: actions/upload-artifact@v7
+        with:
+          name: regional-go-egern-jms-results
+          path: results/
+          retention-days: 90
+          if-no-files-found: error
