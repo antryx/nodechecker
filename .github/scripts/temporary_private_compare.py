@@ -80,7 +80,8 @@ try:
             for key, val in values.items():
                 if key not in ('Claude', 'Anthropic Claude', 'Bahamut Anime', 'BilibiliMainland', 'Bilibili Taiwan Only', 'Bilibili Taiwan', 'Bilibili Anime', 'BilibiliMainland', '_empty'):
                     key = 'other_provider'
-                if val not in ('YES','NO','ERR','RESTRICTED','BANNED','UNEXPECTED','FAILED','yes','no','err','restricted','banned','unexpected','failed','timeout','error','unparsed','unknown_or_invalid_selection'):
+                val = str(val).lower()
+                if val not in ('yes','no','err','restricted','banned','unexpected','failed','timeout','error','unparsed','unknown_or_invalid_selection','unknown','networkerror','ratelimited','dnsresolvefailed','noipv6support','cdn relay available'):
                     val = 'other_status'
                 counts[tool][(key,val)] += 1
                 if row is not None and key in ('Claude','Anthropic Claude','Bahamut Anime'):
