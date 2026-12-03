@@ -48,11 +48,11 @@ jobs:
           uid=$(id -u pairedbrowser)
           sudo iptables -I OUTPUT 1 -m owner --uid-owner "$uid" ! -o lo -j REJECT
           sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$uid" ! -o lo -j REJECT
-          mkdir -p "$RUNNER_TEMP/browser-config/GeminiConfigChecker/browser-profile"
-          chmod -R 777 "$RUNNER_TEMP/browser-config"
+          mkdir -p "/tmp/paired-browser-config/GeminiConfigChecker/browser-profile"
+          chmod -R 777 "/tmp/paired-browser-config"
           chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
           set +e
-          sudo -n -u pairedbrowser env HOME=/home/pairedbrowser XDG_CONFIG_HOME="$RUNNER_TEMP/browser-config" timeout 20 "$chrome" --headless=new --disable-quic --disable-background-networking --no-sandbox --user-data-dir="$RUNNER_TEMP/browser-config/GeminiConfigChecker/browser-profile" --dump-dom about:blank > "$RUNNER_TEMP/dom" 2> "$RUNNER_TEMP/chrome-stderr"
+          sudo -n -u pairedbrowser env HOME=/home/pairedbrowser XDG_CONFIG_HOME="/tmp/paired-browser-config" timeout 20 "$chrome" --headless=new --disable-quic --disable-background-networking --no-sandbox --user-data-dir="/tmp/paired-browser-config/GeminiConfigChecker/browser-profile" --dump-dom about:blank > "$RUNNER_TEMP/dom" 2> "$RUNNER_TEMP/chrome-stderr"
           rc=$?
           export rc
           python3 - <<'PY'
