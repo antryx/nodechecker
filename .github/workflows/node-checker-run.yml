@@ -309,3 +309,37 @@ jobs:
           pathlib.Path('audit.txt').write_text('\n'.join(out))
           PY
           gh issue create --title 'Temporary detector diagnostic summary' --body-file audit.txt
+      - name: Compare fixed public probe responses
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.error, json, pathlib
+          urls = {
+            'old_cn': 'https://api.bilibili.com/pgc/player/web/playurl?avid=0&cid=142717393&qn=0&type=&otype=json&ep_id=307247&fourk=1&fnver=0&fnval=16&session=test',
+            'reference_cn': 'https://api.bilibili.com/pgc/player/web/playurl?avid=82846771&qn=0&type=&otype=json&ep_id=307247&fourk=1&fnver=0&fnval=16&module=bangumi',
+            'old_hk': 'https://api.bilibili.com/pgc/player/web/playurl?avid=0&cid=32116299&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&session=test',
+            'reference_hk': 'https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&cid=29892777&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&module=bangumi',
+            'old_tw': 'https://api.bilibili.com/pgc/player/web/playurl?avid=0&cid=120453316&qn=0&type=&otype=json&ep_id=285145&fourk=1&fnver=0&fnval=16&session=test',
+            'reference_tw': 'https://api.bilibili.com/pgc/player/web/playurl?avid=50762638&cid=100279344&qn=0&type=&otype=json&ep_id=268176&fourk=1&fnver=0&fnval=16&module=bangumi',
+            'bahamut_device': 'https://ani.gamer.com.tw/ajax/getdeviceid.php',
+            'claude_login': 'https://claude.ai/login',
+          }
+          lines=[]
+          for name,url in urls.items():
+              try:
+                  req=urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36'})
+                  try: res=urllib.request.urlopen(req,timeout=15)
+                  except urllib.error.HTTPError as e: res=e
+                  code=res.status; data=res.read(65536)
+                  try: obj=json.loads(data); api=obj.get('code') if isinstance(obj,dict) else None
+                  except (ValueError,UnicodeDecodeError): api=None
+                  lower=data.lower()
+                  challenge=any(x in lower for x in (b'just a moment',b'cf_chl',b'challenge-platform'))
+                  lines.append(f'{name}: HTTP {code}, api_code={api if isinstance(api,int) else "none"}, challenge={challenge}')
+              except Exception:
+                  lines.append(f'{name}: request failed')
+          pathlib.Path('probe-summary.txt').write_text('\n'.join(lines))
+          PY
+          gh issue create --title 'Temporary fixed detector probe summary' --body-file probe-summary.txt
