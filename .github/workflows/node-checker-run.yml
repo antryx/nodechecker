@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package }}
+    if: ${{ !inputs.build_package && inputs.release_tag != 'temporary-benchmark' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -266,3 +266,83 @@ jobs:
           sha256sum -c node-checker-windows.zip.sha256
           gh release view "$RELEASE_TAG" >/dev/null
           gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
+
+  benchmark:
+    if: ${{ inputs.release_tag == 'temporary-benchmark' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out node-checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: checker
+          persist-credentials: false
+      - name: Check out pinned NekoSpeed
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: KaWaIDeSuNe/NekoSpeed
+          ref: 6c59f3d19ae0742d5a26e7c419548a2a3f8deb67
+          path: neko
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: checker/src/go.mod
+          cache: false
+      - name: Build both tools
+        run: |
+          set -e
+          (cd checker/src && go build -o ../../checker-bin .)
+          (cd neko && go build -o ../neko-bin ./cmd/nekospeed)
+      - name: Run both tools on the same immutable subscription
+        run: |
+          set +e
+          SUB='https://raw.githubusercontent.com/shaoyouvip/free/9dd0b89acca52ff19b41537df393a067ec498b13/all.yaml'
+          START=$SECONDS
+          timeout 1200 ./checker-bin -u "$SUB" -c checker/config.yaml -o output-checker/result.csv -no-progress -no-color -no-speed -no-preflight -platforms claude,bilibili_hkmctw,bahamut -debug > checker-run.log 2>&1
+          echo "checker_exit=$?" > timings.txt
+          echo "checker_seconds=$((SECONDS-START))" >> timings.txt
+          START=$SECONDS
+          timeout 1200 ./neko-bin -sub "$SUB" -tests media,ai -concurrency 12 -preflight=false -o output-neko > neko-run.log 2>&1
+          echo "neko_exit=$?" >> timings.txt
+          echo "neko_seconds=$((SECONDS-START))" >> timings.txt
+      - name: Summarize matched results without disclosing node details
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import collections,csv,glob,json,pathlib
+          out=['Pinned subscription: shaoyouvip/free commit 9dd0b89acca52ff19b41537df393a067ec498b13',
+               'NekoSpeed: 6c59f3d19ae0742d5a26e7c419548a2a3f8deb67',
+               'Sequential runs; same input does not guarantee identical exit IP, timing or detection semantics.', '', 'Timing / exit:',
+               pathlib.Path('timings.txt').read_text()]
+          cf=glob.glob('output-checker/*.csv'); nf=glob.glob('output-neko/*_result.json')
+          out.append(f'files: checker={len(cf)}, neko={len(nf)}')
+          if cf and nf:
+              rows=list(csv.DictReader(open(cf[0],encoding='utf-8-sig',newline='')))
+              doc=json.loads(pathlib.Path(nf[0]).read_text())
+              nodes=doc.get('nodes',[])
+              out.append(f'node rows: checker={len(rows)}, neko={len(nodes)}')
+              cr=collections.defaultdict(list); nr=collections.defaultdict(list)
+              for row in rows: cr[row['节点']].append(row)
+              for row in nodes: nr[row.get('name','')].append(row)
+              names=[k for k in cr.keys() & nr.keys() if len(cr[k])==len(nr[k])==1]
+              out.append(f'unique-name matched nodes: {len(names)}')
+              for col,pid in [('Claude','claude'),('B站港澳台','bilibili'),('巴哈姆特','bahamut')]:
+                  tally=collections.Counter(); raw=collections.Counter(); available=0
+                  for name in names:
+                      row=cr[name][0]; node=nr[name][0]
+                      vals=[r for r in node.get('media',[])+node.get('ai',[]) if r.get('platform')==pid]
+                      if not vals: raw['not_tested']+=1; continue
+                      available+=1; value=vals[0].get('status','unknown'); raw[value]+=1
+                      cell=row.get(col,'-'); mine='unknown' if cell=='-' else 'restricted' if '×' in cell else 'unlocked' if '√' in cell else 'other'
+                      tally[(mine,value)]+=1
+                  out += ['',f'{col}: Neko status counts (matched nodes): '+str(dict(sorted(raw.items()))),f'paired states: '+str(dict(sorted(tally.items())))]
+          else: out.append('Comparison unavailable: missing output from one or both tools.')
+          pathlib.Path('benchmark-summary.txt').write_text('\n'.join(out))
+          PY
+          gh issue create --title 'Temporary same-subscription benchmark: NekoSpeed' --body-file benchmark-summary.txt
