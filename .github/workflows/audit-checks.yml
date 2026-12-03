@@ -78,7 +78,12 @@ jobs:
             wg.Wait()
           }
           EOF
-          go test -race ./internal/preflight -run '^TestAuditConcurrentPinHost$' -count=1
+          set +e
+          go test -race ./internal/preflight -run '^TestAuditConcurrentPinHost$' -count=1 2>&1 | tee "$RUNNER_TEMP/preflight-audit.log"
+          rc=${PIPESTATUS[0]}
+          detail=$(grep -m 1 -E 'WARNING: DATA RACE|fatal error:|panic:' "$RUNNER_TEMP/preflight-audit.log")
+          if [ -n "$detail" ]; then echo "::error::Preflight reproduction: $detail"; fi
+          exit "$rc"
 
   parser-reproduction:
     runs-on: ubuntu-latest
@@ -110,4 +115,9 @@ jobs:
             if entries[1].ParseError == "" { t.Fatal("malformed row has no parse error") }
           }
           EOF
-          go test ./internal/parser -run '^TestAuditMalformedSurgeRow$' -count=1
+          set +e
+          go test ./internal/parser -run '^TestAuditMalformedSurgeRow$' -count=1 2>&1 | tee "$RUNNER_TEMP/parser-audit.log"
+          rc=${PIPESTATUS[0]}
+          detail=$(grep -m 1 'got .* rows, want' "$RUNNER_TEMP/parser-audit.log")
+          if [ -n "$detail" ]; then echo "::error::Parser reproduction: $detail"; fi
+          exit "$rc"
