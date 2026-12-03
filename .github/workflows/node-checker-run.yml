@@ -69,7 +69,7 @@ jobs:
         working-directory: src
         shell: bash -o pipefail {0}
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ../node-checker-linux-amd64 . 2>&1 | tee ../build.log
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -cover -coverpkg=./... -trimpath -ldflags='-s -w' -o ../node-checker-linux-amd64 . 2>&1 | tee ../build.log
           ls -lh ../node-checker-linux-amd64
 
       - name: Validate config
@@ -82,8 +82,10 @@ jobs:
           INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
           DIAGNOSTICS: ${{ inputs.diagnostics }}
           COMPARE_PREFLIGHT: ${{ inputs.compare_preflight }}
+          GOCOVERDIR: ${{ runner.temp }}/nodechecker-coverage
         run: |
           # 手动填写的参数优先于 Secret：触发者显式给出的链接才是本次要测的。
+          mkdir -p "$GOCOVERDIR"
           EFFECTIVE_SUB_URL="${INPUT_SUBSCRIPTION_URL:-$SUBSCRIPTION_URL}"
           EXTRA=()
           if [ "$DIAGNOSTICS" = "true" ]; then EXTRA+=(-debug); fi
@@ -100,6 +102,43 @@ jobs:
           fi
           echo "--- output 目录 ---"
           ls -R output || true
+
+      - name: Publish coverage and diagnostic summary
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          if go tool covdata textfmt -i="$RUNNER_TEMP/nodechecker-coverage" -o "$RUNNER_TEMP/coverage.txt" && go tool cover -func="$RUNNER_TEMP/coverage.txt" > "$RUNNER_TEMP/coverage-functions.txt"; then
+            python3 - <<'PY'
+          import collections, glob, json, os, pathlib
+          report = pathlib.Path(os.environ['RUNNER_TEMP']) / 'coverage-functions.txt'
+          lines = report.read_text().splitlines()
+          zero = [line for line in lines if line.rstrip().endswith('0.0%') and not line.rstrip().endswith('100.0%')]
+          parts = [f"运行：{os.environ['RUN_URL']}", "", f"函数覆盖报告 {len(lines)-1} 条；零覆盖 {len(zero)} 条（仅本次输入和配置）", "", "```text", *lines, "```", ""]
+          tracefiles = glob.glob('crash-logs/*/node-traces/*.json')
+          groups = collections.Counter()
+          for path in tracefiles:
+              data = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+              for stage in data.get('stages', []):
+                  name = stage.get('name', '')
+                  kind = next((f'stage{i}' for i in range(1,5) if name.startswith(f'阶段{i} ')), None)
+                  if kind:
+                      groups[(kind, 'ok' if stage.get('ok') else 'failed')] += 1
+          parts += [f'诊断记录数量：{len(tracefiles)}（重试会使阶段数量多于节点数）', '', '```text']
+          parts += [f'{stage} {outcome}: {count}' for (stage, outcome), count in sorted(groups.items())]
+          parts += ['```']
+          text = '\n'.join(parts)
+          if len(text) > 60000:
+              text = text[:60000] + '\n[截断]'
+          pathlib.Path('coverage-audit.md').write_text(text, encoding='utf-8')
+          PY
+            gh issue create --title "Coverage audit ${{ github.run_id }}" --body-file coverage-audit.md
+          else
+            echo '::warning::Coverage data unavailable'
+          fi
 
       - name: Publish results to issue
         if: always()
