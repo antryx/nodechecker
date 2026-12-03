@@ -269,6 +269,9 @@ jobs:
 
   audit:
     if: ${{ inputs.release_tag == 'temporary-trace-audit' }}
+    permissions:
+      actions: read
+      issues: write
     runs-on: ubuntu-latest
     steps:
       - name: Download prior diagnostics and summarize safe categories
