@@ -59,10 +59,18 @@ func probeBilibiliBangumi(ctx context.Context, env *SharedEnv, epID, cid, defaul
 	var res struct {
 		Code *int `json:"code"`
 	}
-	if json.Unmarshal(body, &res) == nil && res.Code != nil && *res.Code == 0 {
-		return fmtUnlocked(defaultRegion)
+	if err := json.Unmarshal(body, &res); err != nil || res.Code == nil {
+		return fmtErr(fmt.Errorf("Bilibili 响应缺少有效状态码"))
 	}
-	return fmtErr(fmt.Errorf("响应缺少明确地区限制证据"))
+	switch *res.Code {
+	case 0:
+		return fmtUnlocked(defaultRegion)
+	case -10403:
+		// 番剧播放接口的地区限制码；HTTP 风控和其他业务错误不可按锁区处理。
+		return fmtLocked()
+	default:
+		return fmtErr(fmt.Errorf("Bilibili 接口状态码 %d，无法判断地区限制", *res.Code))
+	}
 }
 
 // B站大陆限定番剧 (ep_id=307247 / cid=142717393)

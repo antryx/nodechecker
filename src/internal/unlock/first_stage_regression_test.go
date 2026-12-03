@@ -74,6 +74,11 @@ func TestFirstStageStructuredRegionalEvidence(t *testing.T) {
 	}{
 		{"bilibili_cn", `{}`, StatusError},
 		{"bilibili_cn", `{"code":0}`, StatusUnlocked},
+		{"bilibili_cn", `{"code":-10403}`, StatusLocked},
+		{"bilibili_hkmctw", `{"code":-10403}`, StatusLocked},
+		{"bilibili_tw", `{"code":-10403}`, StatusLocked},
+		{"bilibili_cn", `{"code":-400}`, StatusError},
+		{"bilibili_cn", `{"code":-412}`, StatusError},
 	} {
 		env, close := localEnv(t, 200, tc.body)
 		def, _ := GetPlatform(tc.id)

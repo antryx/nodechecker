@@ -137,7 +137,7 @@ jobs:
               data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
               for item in data.get("unlock", []):
                   platform = item.get("platform", "")
-                  if platform not in ("chatgpt_web", "chatgpt_android", "chatgpt_ios"):
+                  if platform not in ("chatgpt_web", "chatgpt_android", "chatgpt_ios", "claude", "bilibili_cn", "bilibili_hkmctw", "bilibili_tw", "bahamut"):
                       continue
                   error = item.get("error", "")
                   reason = next((label for fragment, label in [
@@ -148,6 +148,13 @@ jobs:
                       ("静态名单", "static_region"),
                       ("遇到验证", "challenge_or_forbidden"),
                       ("HTTP 429", "rate_limited"),
+                      ("HTTP 403", "http_403"),
+                      ("HTTP 412", "http_412"),
+                      ("状态码 -400", "bili_bad_request"),
+                      ("状态码 -412", "bili_risk_control"),
+                      ("Bilibili 接口状态码", "bili_other_code"),
+                      ("Bilibili 响应缺少有效状态码", "bili_invalid_response"),
+                      ("响应缺少明确地区限制证据", "missing_evidence"),
                   ] if fragment in error), "other")
                   groups[(platform, item.get("outcome", "unknown"), reason)] += 1
           if groups:
