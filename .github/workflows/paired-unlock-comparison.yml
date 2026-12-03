@@ -86,11 +86,11 @@ jobs:
           sudo ip6tables -I OUTPUT 1 -m owner --uid-owner "$uid" ! -o lo -j REJECT
           sudo iptables -C OUTPUT -m owner --uid-owner "$uid" ! -o lo -j REJECT
           sudo ip6tables -C OUTPUT -m owner --uid-owner "$uid" ! -o lo -j REJECT
-          mkdir -p "$RUNNER_TEMP/browser-config/GeminiConfigChecker/browser-profile"
-          chmod -R 777 "$RUNNER_TEMP/browser-config"
+          mkdir -p /tmp/paired-browser-config/GeminiConfigChecker/browser-profile
+          chmod -R 777 /tmp/paired-browser-config
           chrome=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
           test -n "$chrome"
-          printf '#!/bin/sh\nexec sudo -n -u pairedbrowser env HOME=/home/pairedbrowser XDG_CONFIG_HOME="%s/browser-config" "%s" "$@"\n' "$RUNNER_TEMP" "$chrome" > "$RUNNER_TEMP/chrome-wrapper"
+          printf '#!/bin/sh\nexec sudo -n -u pairedbrowser env HOME=/home/pairedbrowser XDG_CONFIG_HOME="/tmp/paired-browser-config" "%s" "$@"\n' "$chrome" > "$RUNNER_TEMP/chrome-wrapper"
           chmod +x "$RUNNER_TEMP/chrome-wrapper"
           env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/snapshot" "$RUNNER_TEMP/bridge-manifest.json" > "$RUNNER_TEMP/bridge.log" 2>&1 &
           bridge=$!
@@ -104,7 +104,7 @@ jobs:
           set +e
           PYTHONPATH="$GITHUB_WORKSPACE/automerge" RUNNER_TEMP="$RUNNER_TEMP" python3 nodechecker/.github/scripts/paired-checks/automerge.py > "$RUNNER_TEMP/automerge.log" 2>&1
           arc=$?;echo "$arc" > "$RUNNER_TEMP/automerge-exit"
-          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" XDG_CONFIG_HOME="$RUNNER_TEMP/browser-config" GCC_BROWSER="$RUNNER_TEMP/chrome-wrapper" timeout 12m "$RUNNER_TEMP/gemini-guest" "$RUNNER_TEMP/socks-manifest.json" "$RUNNER_TEMP/gemini-results.json" > "$RUNNER_TEMP/gemini.log" 2>&1
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" XDG_CONFIG_HOME="/tmp/paired-browser-config" GCC_BROWSER="$RUNNER_TEMP/chrome-wrapper" timeout 12m "$RUNNER_TEMP/gemini-guest" "$RUNNER_TEMP/socks-manifest.json" "$RUNNER_TEMP/gemini-results.json" > "$RUNNER_TEMP/gemini.log" 2>&1
           grc=$?;echo "$grc" > "$RUNNER_TEMP/gemini-exit"
           if [ "$arc" -ne 0 ] || [ "$grc" -ne 0 ]; then exit 1; fi
       - name: Summarize indexed results
