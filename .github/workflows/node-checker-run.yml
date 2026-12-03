@@ -325,7 +325,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh issue create --title 'Two subscriptions: additional project benchmark' --body-file results/summary.txt
+        run: |
+          gh issue create --title 'Two subscriptions: additional project benchmark' --body-file results/summary.txt
       - name: Preserve per-node results
         uses: actions/upload-artifact@v7
         with:
