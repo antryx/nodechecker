@@ -294,6 +294,13 @@ jobs:
           ref: dc6c6e6cc490315824d485c668f059535e97ea94
           path: mediaunlocktest
           persist-credentials: false
+      - name: Checkout legacy MediaUnlockTest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: nkeonkeo/MediaUnlockTest
+          ref: 3b9399c4292ca3709615303a5c32f717e3086d50
+          path: legacy
+          persist-credentials: false
       - name: Checkout nodescope adapter
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -322,6 +329,9 @@ jobs:
           (cd checker/src && go build -o ../../checker-bin .)
           (cd unlocktests && go build -o ../ut-bin ./cmd)
           (cd mediaunlocktest && go build -o ../mut-bin ./cli)
+          mkdir -p legacy/cmd-compare
+          cp checker/.github/scripts/temporary_legacy_main.go.txt legacy/cmd-compare/main.go
+          (cd legacy && go build -o ../legacy-bin ./cmd-compare)
           python3 -m pip install --user -r nodescope/requirements.txt
           curl -fsSL --retry 2 -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz
           gzip -d mihomo.gz

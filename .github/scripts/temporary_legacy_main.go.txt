@@ -1,0 +1,32 @@
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "net/url"
+    "os"
+    "time"
+
+    unlock "MediaUnlockTest"
+)
+
+type result struct {
+    Name string `json:"name"`
+    Status string `json:"status"`
+}
+
+func main() {
+    p, err := url.Parse(os.Args[1])
+    if err != nil { os.Exit(2) }
+    t := http.DefaultTransport.(*http.Transport).Clone()
+    t.Proxy = http.ProxyURL(p)
+    defer t.CloseIdleConnections()
+    c := http.Client{Transport:t, Timeout:15*time.Second}
+    labels := map[int]string{1:"yes", -1:"networkerror", -2:"error", 2:"restricted", 3:"no", 4:"banned", 5:"failed", 6:"unexpected"}
+    values := []result{
+        {"Bahamut Anime", labels[unlock.BahamutAnime(c).Status]},
+        {"Bilibili HKMC", labels[unlock.BilibiliHKMC(c).Status]},
+        {"Bilibili TW", labels[unlock.BilibiliTW(c).Status]},
+    }
+    json.NewEncoder(os.Stdout).Encode(map[string]any{"results":values})
+}

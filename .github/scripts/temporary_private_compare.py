@@ -31,12 +31,13 @@ def test_one(item):
     commands = {
         'UnlockTests': ['./ut-bin', '-http-proxy', proxy, '-json', '-m', '4', '-test', 'Claude,BahamutAnime,BilibiliAnime', '-timeout', '35s'],
         'MediaUnlockTest': ['./mut-bin', '-http-proxy', proxy, '-m', '4', '-test', 'Claude,BahamutAnime,BilibiliAnime'],
+        'LegacyMediaUnlockTest': ['./legacy-bin', proxy],
     }
     outputs = {}
     for tool, cmd in commands.items():
         try:
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=50, env={k:v for k,v in os.environ.items() if k not in ('GITHUB_TOKEN','GH_TOKEN')})
-            if tool == 'UnlockTests':
+            if tool in ('UnlockTests', 'LegacyMediaUnlockTest'):
                 data = json.loads(proc.stdout)
                 results = data.get('results', [])
                 outputs[tool] = {r.get('name', ''): r.get('status', '') for r in results}
@@ -69,8 +70,8 @@ try:
         report.append(f'Proxy listeners: {len(items)}; rejected by adapter: {len(runner.rejected)}')
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             outputs = list(pool.map(test_one, items))
-    counts = {'UnlockTests': collections.Counter(), 'MediaUnlockTest': collections.Counter()}
-    paired = {'UnlockTests': collections.Counter(), 'MediaUnlockTest': collections.Counter()}
+    counts = {'UnlockTests': collections.Counter(), 'MediaUnlockTest': collections.Counter(), 'LegacyMediaUnlockTest': collections.Counter()}
+    paired = {'UnlockTests': collections.Counter(), 'MediaUnlockTest': collections.Counter(), 'LegacyMediaUnlockTest': collections.Counter()}
     matched = 0
     for name, results in outputs:
         row = checker[name][0] if len(checker[name]) == 1 else None
@@ -78,7 +79,7 @@ try:
             matched += 1
         for tool, values in results.items():
             for key, val in values.items():
-                if key not in ('Claude', 'Anthropic Claude', 'Bahamut Anime', 'BilibiliMainland', 'Bilibili Taiwan Only', 'Bilibili Taiwan', 'Bilibili Anime', 'BilibiliMainland', '_empty'):
+                if key not in ('Claude', 'Anthropic Claude', 'Bahamut Anime', 'BilibiliMainland', 'Bilibili Taiwan Only', 'Bilibili Taiwan', 'Bilibili Anime', 'BilibiliMainland', 'Bilibili HKMC', 'Bilibili TW', '_empty'):
                     key = 'other_provider'
                 val = str(val).lower()
                 if val not in ('yes','no','err','restricted','banned','unexpected','failed','timeout','error','unparsed','unknown_or_invalid_selection','unknown','networkerror','ratelimited','dnsresolvefailed','noipv6support','cdn relay available'):
