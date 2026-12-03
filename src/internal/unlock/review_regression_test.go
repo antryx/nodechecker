@@ -21,16 +21,6 @@ func localEnv(t *testing.T, status int, body string) (*SharedEnv, func()) {
 	}}
 	return &SharedEnv{LandingCountry: "US", BaseTransport: tr}, func() { tr.CloseIdleConnections(); srv.Close() }
 }
-func TestMetaChallengeUnknown(t *testing.T) {
-	e, close := localEnv(t, 403, "executeChallenge")
-	defer close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
-	defer cancel()
-	r := detectMetaAI(ctx, e)
-	if r.Status != StatusError || r.FormatCell("√", "×") != "-" {
-		t.Fatalf("challenge reported as %+v", r)
-	}
-}
 func TestChatGPTMobileHTTP429NotUnlocked(t *testing.T) {
 	e, close := localEnv(t, 429, "rate limited")
 	defer close()
@@ -138,6 +128,12 @@ func TestClaudeChallengeUnknownAndBlocked(t *testing.T) {
 			r := detectClaude(ctx, e)
 			if r.Status != tc.want {
 				t.Fatalf("got %+v want %v", r, tc.want)
+			}
+			if tc.name == "challenge forbidden" && r.Reason != "challenge" {
+				t.Fatalf("challenge reason missing: %+v", r)
+			}
+			if tc.name == "normal" && !strings.Contains(r.Evidence, "未验证登录和对话") {
+				t.Fatalf("Claude evidence scope missing: %+v", r)
 			}
 		})
 	}
@@ -261,7 +257,7 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 
 func TestAuditAmbiguousHTTPStatusIsNotLocked(t *testing.T) {
 	for _, detect := range []func(context.Context, *SharedEnv) Result{
-		detectBilibiliCN, detectYouTube, detectYouTubeCDN, detectGooglePlay,
+		detectBilibiliCN, detectYouTube,
 	} {
 		env, close := localEnv(t, 429, "rate limited")
 		got := detect(context.Background(), env)

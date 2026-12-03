@@ -38,6 +38,7 @@ type Result struct {
 	Region       string // 解锁地区码，如 US / SG / TW / USA
 	Note         string // 补充说明，如 自制 / 无会员 / 仅网页
 	Evidence     string // 简短、非敏感的判断依据，不包含响应体或凭据
+	Reason       string // 诊断原因分类，不改变 CSV 的解锁状态
 	RegionSource string // 地区证据来源
 	RawValue     string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
 	Err          error
@@ -204,10 +205,6 @@ func normalizePlatformAlias(id string) string {
 		return "chatgpt_web"
 	case "disney+", "disneyplus":
 		return "disney"
-	case "hbo", "max", "hbo_max":
-		return "hbomax"
-	case "prime", "primevideo":
-		return "prime_video"
 	case "bilibili":
 		return "bilibili_hkmctw"
 	case "ip_type", "iptype", "ip_class":

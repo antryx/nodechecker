@@ -12,7 +12,19 @@ on:
         type: string
 
       diagnostics:
-        description: "收集脱敏的诊断类别汇总（不上传逐节点日志）"
+        description: "启用详细诊断并上传短期保留的逐节点日志（可能包含敏感信息）"
+        required: false
+        type: boolean
+        default: false
+
+      no_speed:
+        description: "跳过下载带宽测速（保留延迟和解锁检测）"
+        required: false
+        type: boolean
+        default: false
+
+      compare_preflight:
+        description: "对同一订阅依次运行预检开启和关闭（耗时与流量约为两倍）"
         required: false
         type: boolean
         default: false
@@ -75,12 +87,28 @@ jobs:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
           INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
           DIAGNOSTICS: ${{ inputs.diagnostics }}
+          NO_SPEED: ${{ inputs.no_speed }}
+          COMPARE_PREFLIGHT: ${{ inputs.compare_preflight }}
         run: |
           # 手动填写的参数优先于 Secret：触发者显式给出的链接才是本次要测的。
           EFFECTIVE_SUB_URL="${INPUT_SUBSCRIPTION_URL:-$SUBSCRIPTION_URL}"
           EXTRA=()
+          if [ "$NO_SPEED" = "true" ]; then
+            EXTRA+=(-no-speed)
+            echo "本次已关闭下载带宽测速（-no-speed）；仍会进行延迟和解锁请求。"
+          fi
           if [ "$DIAGNOSTICS" = "true" ]; then EXTRA+=(-debug); fi
-          ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
+          if [ "$COMPARE_PREFLIGHT" = "true" ]; then
+            for mode in on off; do
+              MODE_EXTRA=()
+              if [ "$mode" = "off" ]; then MODE_EXTRA+=(-no-preflight); fi
+              start=$SECONDS
+              ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o "output/$mode/result.csv" -no-progress -no-color "${EXTRA[@]}" "${MODE_EXTRA[@]}" 2>&1 | tee "checker-$mode.log"
+              echo "$mode elapsed_seconds=$((SECONDS-start))" | tee -a comparison-timing.txt
+            done
+          else
+            ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
+          fi
           echo "--- output 目录 ---"
           ls -R output || true
 
@@ -98,7 +126,7 @@ jobs:
           MAX = 55_000
           parts = [f"运行：{os.environ['RUN_URL']}", ""]
 
-          files = sorted(glob.glob("output/*.csv"))
+          files = sorted(glob.glob("output/**/*.csv", recursive=True))
           if not files:
               parts += ["### 结果", "", "未生成 CSV。", ""]
           for path in files:
@@ -138,10 +166,33 @@ jobs:
               parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(groups.items())]
               parts += ["```", ""]
 
-          log = pathlib.Path("checker.log")
-          if log.exists():
-              tail = log.read_text(errors="replace").splitlines()[-60:]
-              parts += ["### checker.log（末尾 60 行）", "", "```text", "\n".join(tail), "```", ""]
+          # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
+          focus = {"claude", "bilibili_cn", "bilibili_hkmctw", "bilibili_tw", "bahamut"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence"}
+          allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
+          summary = collections.Counter()
+          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
+              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              for item in data.get("unlock", []):
+                  platform = item.get("platform", "")
+                  if platform not in focus:
+                      continue
+                  outcome = item.get("outcome", "unknown")
+                  reason = item.get("reason", "")
+                  summary[(platform, outcome if outcome in allowed_outcomes else "unknown", reason if reason in allowed_reasons else "none")] += 1
+          if summary:
+              parts += ["### 重点服务诊断汇总", "", "```text"]
+              parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(summary.items())]
+              parts += ["```", ""]
+
+          timing = pathlib.Path("comparison-timing.txt")
+          if timing.exists():
+              parts += ["### 比较耗时", "", "```text", timing.read_text().strip(), "```", ""]
+          for log in sorted(pathlib.Path(".").glob("checker*.log")):
+              lines = log.read_text(errors="replace").splitlines()
+              preflight = [line for line in lines if "[预检]" in line]
+              tail = lines[-60:]
+              parts += [f"### {log}（预检摘要和末尾 60 行）", "", "```text", "\n".join(preflight + tail), "```", ""]
 
           pathlib.Path("issue-body.md").write_text("\n".join(parts), encoding="utf-8")
           PY
@@ -156,9 +207,21 @@ jobs:
           name: node-checker-result
           path: |
             output/
-            checker.log
+            checker*.log
+            comparison-timing.txt
           if-no-files-found: warn
           retention-days: 14
+
+      # Diagnostic traces may contain node endpoints, names, and SNI. Keep
+      # them in a separate, short-lived artifact only when explicitly enabled.
+      - name: Upload diagnostic logs
+        if: ${{ always() && inputs.diagnostics }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-checker-diagnostics
+          path: crash-logs/
+          if-no-files-found: warn
+          retention-days: 3
 
   package:
     if: ${{ inputs.build_package }}

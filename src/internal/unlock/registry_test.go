@@ -56,3 +56,34 @@ func TestActivePlatformIDsAllModeExcludesImplicitRisk(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedPlatformCatalog(t *testing.T) {
+	want := map[string]bool{
+		"ip_native": true, "ip_usage": true, "ip_badges": true,
+		"chatgpt_web": true, "chatgpt_android": true, "chatgpt_ios": true,
+		"gemini": true, "claude": true, "youtube": true, "tiktok": true,
+		"netflix": true, "spotify": true, "disney": true,
+		"bilibili_cn": true, "bilibili_hkmctw": true, "bilibili_tw": true, "bahamut": true,
+	}
+	ids := AllPlatformIDs()
+	if len(ids) != len(want) {
+		t.Fatalf("catalog has %d platforms, want %d: %v", len(ids), len(want), ids)
+	}
+	for _, id := range ids {
+		if !want[id] {
+			t.Errorf("unexpected platform %q", id)
+		}
+		delete(want, id)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing platforms: %v", want)
+	}
+	if len(MediaPlatformIDs()) != 14 {
+		t.Fatal("expected 14 media/AI detectors")
+	}
+	for _, id := range []string{"copilot", "meta_ai", "steam", "youtube_cdn", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
+		if _, ok := GetPlatform(id); ok {
+			t.Errorf("removed detector %q is still registered", id)
+		}
+	}
+}

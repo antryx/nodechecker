@@ -423,3 +423,24 @@ unlock:
 		t.Fatalf("全开模式下重复的显式平台 ID 也应告警，got %+v", res.Issues)
 	}
 }
+
+func TestRemovedPlatformsWarnInsteadOfBlockingOldConfig(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Unlock.Platforms = []string{"ip_native", "chatgpt_web", "hulu", "primevideo", "youtube_cdn"}
+	res := &Result{}
+	checkUnlock(res, cfg)
+	for _, i := range res.Issues {
+		if i.Level == LevelError {
+			t.Fatalf("old platform blocked configuration: %+v", i)
+		}
+	}
+	warns := 0
+	for _, i := range res.Issues {
+		if i.Level == LevelWarn && strings.Contains(i.Problem, "已移除") {
+			warns++
+		}
+	}
+	if warns != 3 {
+		t.Fatalf("expected 3 removal warnings, got %d: %+v", warns, res.Issues)
+	}
+}

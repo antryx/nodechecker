@@ -77,11 +77,11 @@ func TestApplyCLIOverrides(t *testing.T) {
 	cfg.Unlock.Enabled = false
 	cfg.Unlock.EnableAllPlatforms = true
 	cfg.Unlock.Platforms = []string{"netflix", "disney"}
-	applyCLIOverrides(cfg, cliOverrides{platforms: " Netflix ,, youtube_cdn "})
+	applyCLIOverrides(cfg, cliOverrides{platforms: " Netflix ,, youtube "})
 	if !cfg.Unlock.Enabled || cfg.Unlock.EnableAllPlatforms {
 		t.Errorf("-platforms should enable unlock and clear enable_all_platforms: %+v", cfg.Unlock)
 	}
-	if want := []string{"Netflix", "youtube_cdn"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
+	if want := []string{"Netflix", "youtube"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms = %#v, want %#v", cfg.Unlock.Platforms, want)
 	}
 	if !cfg.Network.Preflight {

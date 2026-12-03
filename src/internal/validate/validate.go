@@ -376,7 +376,40 @@ func checkSpeed(res *Result, cfg *config.Config) {
 // 加了它们只给 LevelWarn 而不是 LevelError —— 用户升级后旧配置里往往还留着
 // 这些 ID，若按「未知平台」报错会让整份配置不可用（参考 print_table 的处理方式）。
 var retiredPlatforms = map[string]string{
-	"ai_studio": "AI Studio（Google 地区判定无法在无凭据时准确检测）",
+	"ai_studio":   "AI Studio（Google 地区判定无法在无凭据时准确检测）",
+	"copilot":     "此版本已移除该检测器",
+	"meta_ai":     "此版本已移除该检测器",
+	"steam":       "此版本已移除该检测器",
+	"youtube_cdn": "此版本已移除该检测器",
+	"google_play": "此版本已移除该检测器",
+	"kktv":        "此版本已移除该检测器",
+	"hamivideo":   "此版本已移除该检测器",
+	"linetv":      "此版本已移除该检测器",
+	"4gtv":        "此版本已移除该检测器",
+	"catchplay":   "此版本已移除该检测器",
+	"tvb":         "此版本已移除该检测器",
+	"viu":         "此版本已移除该检测器",
+	"hbogo_asia":  "此版本已移除该检测器",
+	"abema":       "此版本已移除该检测器",
+	"dmm":         "此版本已移除该检测器",
+	"unext":       "此版本已移除该检测器",
+	"tver":        "此版本已移除该检测器",
+	"telasa":      "此版本已移除该检测器",
+	"radiko":      "此版本已移除该检测器",
+	"hbomax":      "此版本已移除该检测器",
+	"hulu":        "此版本已移除该检测器",
+	"prime_video": "此版本已移除该检测器",
+	"paramount":   "此版本已移除该检测器",
+	"discovery":   "此版本已移除该检测器",
+	"peacock":     "此版本已移除该检测器",
+	"dazn":        "此版本已移除该检测器",
+	"espn":        "此版本已移除该检测器",
+	"hotstar":     "此版本已移除该检测器",
+	"hbo":         "此版本已移除该检测器",
+	"max":         "此版本已移除该检测器",
+	"hbo_max":     "此版本已移除该检测器",
+	"prime":       "此版本已移除该检测器",
+	"primevideo":  "此版本已移除该检测器",
 }
 
 func checkUnlock(res *Result, cfg *config.Config) {
@@ -410,7 +443,7 @@ func checkUnlock(res *Result, cfg *config.Config) {
 			// 用户升级后旧配置里可能还留着这些 ID，直接报错会让配置整体不可用。
 			if name, retired := retiredPlatforms[strings.ToLower(trimmed)]; retired {
 				res.add(LevelWarn, field,
-					fmt.Sprintf("平台 %q 已下线（%s），该行会被忽略", trimmed, name),
+					fmt.Sprintf("平台 %q 已移除（%s），该行会被忽略", trimmed, name),
 					"直接从 unlock.platforms 里删除这一行")
 				continue
 			}
@@ -560,7 +593,7 @@ func suggestPlatform(input string) string {
 		"bilibili": "bilibili_hkmctw", "b站": "bilibili_hkmctw", "bili": "bilibili_hkmctw",
 		"bahamut_anime": "bahamut", "动画疯": "bahamut",
 		"ip": "ip_usage", "ip_type": "ip_usage", "ipcategory": "ip_usage",
-		"youtube_premium": "youtube", "primevideo": "prime_video",
+		"youtube_premium": "youtube",
 	}
 	if v, ok := aliases[lower]; ok {
 		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看全部 ID 与列名）", v)
