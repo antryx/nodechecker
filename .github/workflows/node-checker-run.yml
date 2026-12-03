@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package && inputs.release_tag != "temporary-trace-audit" }}
+    if: ${{ !inputs.build_package && inputs.release_tag != 'temporary-trace-audit' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -268,7 +268,7 @@ jobs:
           gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
 
   audit:
-    if: ${{ inputs.release_tag == "temporary-trace-audit" }}
+    if: ${{ inputs.release_tag == 'temporary-trace-audit' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download prior diagnostics and summarize safe categories
