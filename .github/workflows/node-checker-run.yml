@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package && inputs.release_tag != 'temporary-public-compare' }}
+    if: ${{ !inputs.build_package }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -266,85 +266,3 @@ jobs:
           sha256sum -c node-checker-windows.zip.sha256
           gh release view "$RELEASE_TAG" >/dev/null
           gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
-
-  public-compare:
-    if: ${{ inputs.release_tag == 'temporary-public-compare' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - name: Checkout harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          path: harness
-          persist-credentials: false
-      - name: Checkout Shadowrocket resources
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: yifanxz/shadowrocket-first
-          ref: aac485aa97a85e77e1ffa2f444fd367494e17951
-          path: shadowrocket
-          persist-credentials: false
-      - name: Checkout referenced Shadowrocket module
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: huskydsb/Shadowrocket
-          ref: e9e7a069903d6021572b0c66c30e635492b39b9b
-          path: sage
-          persist-credentials: false
-      - name: Checkout Prism metadata
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: mslxi/Liquid-Glass-Prism-dns
-          ref: 607e1c3860eb49f0d68741d15b719e12136f9cb7
-          path: prism
-          persist-credentials: false
-      - name: Checkout node adapter
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          repository: ccc6yj/nodescope
-          ref: a57a3407239c88030aa88a524d47da88110ed802
-          path: nodescope
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: harness/src/go.mod
-          cache: false
-      - name: Prepare pinned tools and snapshots
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -e
-          command -v jq
-          mkdir -p adapter prism-release
-          npm install --prefix adapter --no-save --no-package-lock undici@6.21.3
-          gh release download v1.3 -R mslxi/Liquid-Glass-Prism-dns -p prism-agent_linux_amd64 -p prism-controller-linux-amd64 -D prism-release
-          echo '1b6b545f2220c8c944128a17eb9a6c5cfc402c2faa931dc3c5e695a43d22d81f  prism-release/prism-agent_linux_amd64' | sha256sum -c -
-          echo '8090586138dfe5f70d177ca8eaaa92baa401b223a3e45697433888da0708e524  prism-release/prism-controller-linux-amd64' | sha256sum -c -
-          chmod +x prism-release/*
-          python3 -m pip install --user -r nodescope/requirements.txt
-          curl -fsSL --retry 2 -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz
-          gzip -d mihomo.gz && chmod +x mihomo
-          curl -fsSL --retry 2 'https://raw.githubusercontent.com/snakem982/proxypool/ac4052aeae37365a6655ea75a80492a98a49cc3f/source/clash-meta-2.yaml' -o source1.yaml
-          curl -fsSL --retry 2 'https://raw.githubusercontent.com/Barabama/FreeNodes/092bf6ce3ec28dd8cd3c46890d434387134ff5ee/nodes/cfmem.yaml' -o source2.yaml
-      - name: Run remaining projects on each node
-        env:
-          NS_MIHOMO_BIN: ${{ github.workspace }}/mihomo
-          PYTHONPATH: ${{ github.workspace }}/nodescope
-        run: python3 harness/.github/scripts/temporary_public_compare.py
-      - name: Publish aggregate report
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh issue create --title 'Two subscriptions: final four repository investigation' --body-file results/summary.txt
-      - name: Preserve per-node results
-        uses: actions/upload-artifact@v7
-        with:
-          name: final-four-repository-results
-          path: results/
-          retention-days: 90
-          if-no-files-found: error
