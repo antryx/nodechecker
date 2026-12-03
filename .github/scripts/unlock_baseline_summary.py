@@ -24,13 +24,16 @@ for path in sorted((root / 'diagnostics').glob('**/node-traces/*.json')):
         checks.append({'platform': platform, 'outcome': outcome})
     nodes.append({'index': trace['index'], 'checks': checks,
                   'kernel_log_lines': len(trace.get('kernel_logs', []))})
-report = root / 'report.csv'
-rows = list(csv.DictReader(report.open(encoding='utf-8-sig', newline=''))) if report.exists() else []
+reports = list(root.glob('**/*.csv'))
+rows = []
+for report in reports:
+    with report.open(encoding='utf-8-sig', newline='') as f:
+        rows.extend(csv.DictReader(f))
 summary = {
     'subscription': name,
     'snapshot_sha256': hashlib.sha256((root / 'snapshot').read_bytes()).hexdigest(),
     'exit_code': int((root / 'exit-code').read_text()),
-    'csv_rows': len(rows), 'trace_nodes': len(nodes),
+    'csv_files': len(reports), 'csv_rows': len(rows) if reports else None, 'trace_nodes': len(nodes),
     'nodes_with_checks': sum(bool(n['checks']) for n in nodes),
     'outcomes': dict(counts),
     'kernel_log_lines': sum(n['kernel_log_lines'] for n in nodes),
