@@ -277,7 +277,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -e
-          gh run download 47022978694 -n node-checker-diagnostics -D traces
+          if ! gh run download 47022978694 -n node-checker-diagnostics -D traces > download.out 2>&1; then
+            if grep -qiE '403|not accessible' download.out; then reason='access denied'; elif grep -qi '404' download.out; then reason='not found'; else reason='download failed (other)'; fi
+            gh issue create --title 'Temporary detector audit failure' --body "$reason"
+            exit 1
+          fi
           python3 - <<'PY'
           import collections, glob, json, pathlib, re
           groups = collections.Counter()
