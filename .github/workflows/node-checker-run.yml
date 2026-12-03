@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package && inputs.release_tag != 'temporary-trace-audit' }}
+    if: ${{ !inputs.build_package }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -137,7 +137,7 @@ jobs:
               data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
               for item in data.get("unlock", []):
                   platform = item.get("platform", "")
-                  if platform not in ("chatgpt_web", "chatgpt_android", "chatgpt_ios", "claude", "bilibili_cn", "bilibili_hkmctw", "bilibili_tw", "bahamut"):
+                  if platform not in ("chatgpt_web", "chatgpt_android", "chatgpt_ios"):
                       continue
                   error = item.get("error", "")
                   reason = next((label for fragment, label in [
@@ -148,13 +148,6 @@ jobs:
                       ("静态名单", "static_region"),
                       ("遇到验证", "challenge_or_forbidden"),
                       ("HTTP 429", "rate_limited"),
-                      ("HTTP 403", "http_403"),
-                      ("HTTP 412", "http_412"),
-                      ("状态码 -400", "bili_bad_request"),
-                      ("状态码 -412", "bili_risk_control"),
-                      ("Bilibili 接口状态码", "bili_other_code"),
-                      ("Bilibili 响应缺少有效状态码", "bili_invalid_response"),
-                      ("响应缺少明确地区限制证据", "missing_evidence"),
                   ] if fragment in error), "other")
                   groups[(platform, item.get("outcome", "unknown"), reason)] += 1
           if groups:
@@ -273,80 +266,3 @@ jobs:
           sha256sum -c node-checker-windows.zip.sha256
           gh release view "$RELEASE_TAG" >/dev/null
           gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
-
-  audit:
-    if: ${{ inputs.release_tag == 'temporary-trace-audit' }}
-    permissions:
-      actions: read
-      issues: write
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download prior diagnostics and summarize safe categories
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -e
-          if ! gh run download 47022978694 -n node-checker-diagnostics -D traces > download.out 2>&1; then
-            if grep -qiE '403|not accessible' download.out; then reason='access denied'; elif grep -qi '404' download.out; then reason='not found'; else reason='download failed (other)'; fi
-            gh issue create --title 'Temporary detector audit failure' --body "$reason"
-            exit 1
-          fi
-          python3 - <<'PY'
-          import collections, glob, json, pathlib, re
-          groups = collections.Counter()
-          platforms = {'claude', 'bilibili_cn', 'bilibili_hkmctw', 'bilibili_tw', 'bahamut'}
-          count = 0
-          for path in glob.glob('traces/**/node-traces/*.json', recursive=True):
-              count += 1
-              data = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
-              for item in data.get('unlock', []):
-                  platform = item.get('platform', '')
-                  if platform not in platforms:
-                      continue
-                  err = item.get('error', '').lower()
-                  reason = 'other'
-                  for fragment, label in [('http 403','http_403'), ('http 412','http_412'), ('http 429','http_429'), ('http 404','http_404'), ('http 500','http_500'), ('http 502','http_502'), ('http 503','http_503'), ('http 200','http_200_challenge'), ('验证页','challenge'), ('缺少明确地区限制证据','missing_evidence'), ('静态名单','static_region'), ('deadline exceeded','timeout'), ('timeout','timeout'), ('context canceled','canceled')]:
-                      if fragment in err:
-                          reason = label
-                          break
-                  groups[(platform, item.get('outcome','unknown'), reason)] += 1
-          out = [f'Safe aggregate from run 47022978694; trace files: {count}', '']
-          out += [f'{p} {o} {r}: {n}' for (p,o,r),n in sorted(groups.items())]
-          pathlib.Path('audit.txt').write_text('\n'.join(out))
-          PY
-          gh issue create --title 'Temporary detector diagnostic summary' --body-file audit.txt
-      - name: Compare fixed public probe responses
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          python3 - <<'PY'
-          import urllib.request, urllib.error, json, pathlib
-          urls = {
-            'old_cn': 'https://api.bilibili.com/pgc/player/web/playurl?avid=0&cid=142717393&qn=0&type=&otype=json&ep_id=307247&fourk=1&fnver=0&fnval=16&session=test',
-            'reference_cn': 'https://api.bilibili.com/pgc/player/web/playurl?avid=82846771&qn=0&type=&otype=json&ep_id=307247&fourk=1&fnver=0&fnval=16&module=bangumi',
-            'old_hk': 'https://api.bilibili.com/pgc/player/web/playurl?avid=0&cid=32116299&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&session=test',
-            'reference_hk': 'https://api.bilibili.com/pgc/player/web/playurl?avid=18281381&cid=29892777&qn=0&type=&otype=json&ep_id=183799&fourk=1&fnver=0&fnval=16&module=bangumi',
-            'old_tw': 'https://api.bilibili.com/pgc/player/web/playurl?avid=0&cid=120453316&qn=0&type=&otype=json&ep_id=285145&fourk=1&fnver=0&fnval=16&session=test',
-            'reference_tw': 'https://api.bilibili.com/pgc/player/web/playurl?avid=50762638&cid=100279344&qn=0&type=&otype=json&ep_id=268176&fourk=1&fnver=0&fnval=16&module=bangumi',
-            'bahamut_device': 'https://ani.gamer.com.tw/ajax/getdeviceid.php',
-            'claude_login': 'https://claude.ai/login',
-          }
-          lines=[]
-          for name,url in urls.items():
-              try:
-                  req=urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36'})
-                  try: res=urllib.request.urlopen(req,timeout=15)
-                  except urllib.error.HTTPError as e: res=e
-                  code=res.status; data=res.read(65536)
-                  try: obj=json.loads(data); api=obj.get('code') if isinstance(obj,dict) else None
-                  except (ValueError,UnicodeDecodeError): api=None
-                  lower=data.lower()
-                  challenge=any(x in lower for x in (b'just a moment',b'cf_chl',b'challenge-platform'))
-                  lines.append(f'{name}: HTTP {code}, api_code={api if isinstance(api,int) else "none"}, challenge={challenge}')
-              except Exception:
-                  lines.append(f'{name}: request failed')
-          pathlib.Path('probe-summary.txt').write_text('\n'.join(lines))
-          PY
-          gh issue create --title 'Temporary fixed detector probe summary' --body-file probe-summary.txt
