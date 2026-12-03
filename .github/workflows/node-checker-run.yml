@@ -160,6 +160,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      # Diagnostic traces may contain node endpoints, names, and SNI. Keep
+      # them in a separate, short-lived artifact only when explicitly enabled.
+      - name: Upload diagnostic logs
+        if: ${{ always() && inputs.diagnostics }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-checker-diagnostics
+          path: crash-logs/
+          if-no-files-found: warn
+          retention-days: 3
+
   package:
     if: ${{ inputs.build_package }}
     permissions:
