@@ -24,7 +24,7 @@ def task(item):
  name,port=item;proxy=f'http://127.0.0.1:{port}';rec={'node_sha256':hashlib.sha256(name.encode()).hexdigest(),'results':{}}
  env={k:v for k,v in os.environ.items() if k.lower() not in ('gh_token','github_token','http_proxy','https_proxy','all_proxy','no_proxy')};env['NO_PROXY']=''
  with tempfile.TemporaryDirectory(prefix='probe-') as work:
-  shell='source "$1"; PROXY_OPTS="-x $2"; CURL_OPTS="--max-time 8 -sL"; check_bahamut; check_claude; check_openai; check_netflix; check_tiktok; check_youtube; check_disney_plus'
+  shell='source "$1"; PROXY_OPTS="-x $2"; CURL_OPTS="--max-time 8 -sL"; check_bahamut; check_claude; check_openai; check_netflix; check_tiktok; check_youtube_premium; check_disney_plus'
   rec['results']['vpscheck']=run(['bash','-c',shell,'adapter',str(root/'adapter/vps-functions.sh'),proxy],work,env,120)
   rec['results']['worker_media']=run(['node','--disable-warning=ExperimentalWarning',str(root/'adapter/worker-runner.mjs'),proxy],work,env,35)
  return rec
