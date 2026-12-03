@@ -166,18 +166,18 @@ unlock:
     - "chatgpt_android"   # ChatGPT安卓
     - "chatgpt_ios"       # ChatGPT_iOS
     - "gemini"            # Gemini
-    # - "claude"           # Claude
+    - "claude"           # Claude
 
     # --- 流媒体与综合平台 ---
-    # - "youtube"          # YouTube (含送中识别；无会员时标记 √(无会员))
-    # - "tiktok"           # TikTok
+    - "youtube"          # YouTube (含送中识别；无会员时标记 √(无会员))
+    - "tiktok"           # TikTok
     - "netflix"           # Netflix
-    # - "bilibili_cn"      # B站大陆
-    # - "bilibili_hkmctw"  # B站港澳台
-    # - "bilibili_tw"      # B站台湾
-    # - "spotify"          # Spotify
+    - "bilibili_cn"      # B站大陆
+    - "bilibili_hkmctw"  # B站港澳台
+    - "bilibili_tw"      # B站台湾
+    - "spotify"          # Spotify
     - "disney"            # Disney+
-    # - "bahamut"          # 巴哈姆特动画疯
+    - "bahamut"          # 巴哈姆特动画疯
 
 # ------------------------------------------------------------------------------
 # 6. 高级功能：失败自动重测 / 崩溃日志 / 实时进度条
