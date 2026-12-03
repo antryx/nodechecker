@@ -23,12 +23,6 @@ on:
         type: boolean
         default: false
 
-      deadcode_audit:
-        description: "运行 Go 死代码可达性审计"
-        required: false
-        type: boolean
-        default: false
-
       build_package:
         description: "构建 Windows 发布包（无需订阅；只上传 Actions artifact，不提交到仓库）"
         required: false
@@ -46,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package && !inputs.deadcode_audit }}
+    if: ${{ !inputs.build_package }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -199,52 +193,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
 
-  deadcode-audit:
-    if: ${{ inputs.deadcode_audit }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version-file: src/go.mod
-          cache: true
-          cache-dependency-path: src/go.sum
-      - name: Analyze Linux and Windows
-        working-directory: src
-        shell: bash
-        run: |
-          set -euo pipefail
-          go install golang.org/x/tools/cmd/deadcode@latest
-          for platform in linux windows; do
-            GOOS="$platform" GOARCH=amd64 "$(go env GOPATH)/bin/deadcode" -filter '^github.com/antryx/nodechecker' -json . > "$RUNNER_TEMP/deadcode-$platform.json"
-          done
-      - name: Publish audit results
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          python3 - <<'PY'
-          import json, os, pathlib
-          result = [f"运行: {os.environ['RUN_URL']}\n"]
-          for platform in ('linux', 'windows'):
-              path = pathlib.Path(os.environ['RUNNER_TEMP']) / ('deadcode-' + platform + '.json')
-              result.append(f'## {platform}\n')
-              if path.exists():
-                  result.append('```json\n' + path.read_text() + '\n```\n')
-              else:
-                  result.append('分析未完成。\n')
-          pathlib.Path('deadcode-audit.md').write_text('\n'.join(result), encoding='utf-8')
-          PY
-          gh issue create --title "Deadcode audit ${{ github.run_id }}" --body-file deadcode-audit.md
-
   package:
-    if: ${{ inputs.build_package && !inputs.deadcode_audit }}
+    if: ${{ inputs.build_package }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
