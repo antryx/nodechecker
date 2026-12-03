@@ -306,7 +306,7 @@ jobs:
           echo "checker_exit=$?" > timings.txt
           echo "checker_seconds=$((SECONDS-START))" >> timings.txt
           START=$SECONDS
-          timeout 1200 ./neko-bin -sub "$SUB" -tests media,ai -concurrency 12 -preflight=false -o output-neko > neko-run.log 2>&1
+          timeout 1200 ./neko-bin -sub "$SUB" -tests media,ai -concurrency 12 -preflight=false -font /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf -o output-neko > neko-run.log 2>&1
           echo "neko_exit=$?" >> timings.txt
           echo "neko_seconds=$((SECONDS-START))" >> timings.txt
       - name: Summarize matched results without disclosing node details
@@ -322,6 +322,9 @@ jobs:
                pathlib.Path('timings.txt').read_text()]
           cf=glob.glob('output-checker/*.csv'); nf=glob.glob('output-neko/*_result.json')
           out.append(f'files: checker={len(cf)}, neko={len(nf)}')
+          log=pathlib.Path('neko-run.log').read_text(errors='replace')
+          for fragment,label in [('未找到可用中文字体','font missing'),('字体加载失败','font invalid'),('加载订阅失败','subscription failed'),('没有可用节点','no nodes'),('渲染流媒体图失败','media render failed'),('渲染 AI 图失败','AI render failed'),('panic:','panic')]:
+              if fragment in log: out.append(f'Neko diagnostic category: {label}')
           if cf and nf:
               rows=list(csv.DictReader(open(cf[0],encoding='utf-8-sig',newline='')))
               doc=json.loads(pathlib.Path(nf[0]).read_text())
