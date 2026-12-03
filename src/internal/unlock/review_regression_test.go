@@ -129,6 +129,12 @@ func TestClaudeChallengeUnknownAndBlocked(t *testing.T) {
 			if r.Status != tc.want {
 				t.Fatalf("got %+v want %v", r, tc.want)
 			}
+			if tc.name == "challenge forbidden" && r.Reason != "challenge" {
+				t.Fatalf("challenge reason missing: %+v", r)
+			}
+			if tc.name == "normal" && !strings.Contains(r.Evidence, "未验证登录和对话") {
+				t.Fatalf("Claude evidence scope missing: %+v", r)
+			}
 		})
 	}
 }

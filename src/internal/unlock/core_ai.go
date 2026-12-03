@@ -339,13 +339,13 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	}
 	// 挑战页只能证明受到验证，不能推断已解锁或地区被封。
 	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
-		return fmtErr(fmt.Errorf("Claude 返回验证页，无法确认可用性"))
+		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}
 	}
 	if claudeBlockedCountries[loc] {
-		return fmtErr(fmt.Errorf("Claude 地区 %s 需进一步确认，静态名单不构成限制证据", loc))
+		return Result{Status: StatusError, Reason: "static_region_inconclusive", Err: fmt.Errorf("Claude 地区 %s 需进一步确认，静态名单不构成限制证据", loc)}
 	}
 	if code == http.StatusOK {
-		return fmtUnlocked(loc)
+		return Result{Status: StatusUnlocked, Region: loc, Evidence: "Claude 登录页返回 HTTP 200，未验证登录和对话"}
 	}
-	return fmtErr(fmt.Errorf("Claude 接口 HTTP %d，无法确认可用性", code))
+	return Result{Status: StatusError, Reason: "http_error", Err: fmt.Errorf("Claude 登录页 HTTP %d，无法确认网页可用性", code)}
 }

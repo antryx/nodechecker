@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -25,6 +26,21 @@ func init() {
 
 }
 
+type regionalResponseError struct {
+	reason  string
+	message string
+}
+
+func (e *regionalResponseError) Error() string { return e.message }
+
+func regionalError(err error) Result {
+	var response *regionalResponseError
+	if errors.As(err, &response) {
+		return Result{Status: StatusError, Reason: response.reason, Err: err}
+	}
+	return fmtErr(err)
+}
+
 // regionalRequest 把泛化的 HTTP 错误或挑战页视为「证据不足」；
 // 是否构成地区限制由各检测器随后的地区专属证据判断。
 func regionalRequest(ctx context.Context, client *http.Client, method, targetURL string, headers map[string]string, body io.Reader, maxBytes int64) (int, []byte, string, error) {
@@ -33,8 +49,18 @@ func regionalRequest(ctx context.Context, client *http.Client, method, targetURL
 		return code, data, finalURL, err
 	}
 	lower := strings.ToLower(string(data))
-	if code >= 400 || strings.Contains(lower, "cf_chl_") || strings.Contains(lower, "just a moment") {
-		return code, nil, finalURL, fmt.Errorf("地区媒体接口 HTTP %d 或验证页，无法确认可用性", code)
+	if strings.Contains(lower, "cf_chl_") || strings.Contains(lower, "just a moment") {
+		return code, nil, finalURL, &regionalResponseError{"challenge", fmt.Sprintf("地区媒体接口 HTTP %d 验证页，无法确认可用性", code)}
+	}
+	if code >= 400 {
+		reason := "http_error"
+		if code == http.StatusForbidden {
+			reason = "forbidden_ambiguous"
+		}
+		if code == http.StatusTooManyRequests {
+			reason = "rate_limited"
+		}
+		return code, nil, finalURL, &regionalResponseError{reason, fmt.Sprintf("地区媒体接口 HTTP %d，无法确认可用性", code)}
 	}
 	return code, data, finalURL, nil
 }
@@ -53,7 +79,7 @@ func probeBilibiliBangumi(ctx context.Context, env *SharedEnv, epID, cid, defaul
 	)
 	code, body, _, err := regionalRequest(ctx, cli, http.MethodGet, apiURL, nil, nil, 32*1024)
 	if err != nil {
-		return fmtErr(err)
+		return regionalError(err)
 	}
 	if code != http.StatusOK {
 		return fmtErr(fmt.Errorf("Bilibili HTTP %d，无法判断地区限制", code))
@@ -62,16 +88,16 @@ func probeBilibiliBangumi(ctx context.Context, env *SharedEnv, epID, cid, defaul
 		Code *int `json:"code"`
 	}
 	if err := json.Unmarshal(body, &res); err != nil || res.Code == nil {
-		return fmtErr(fmt.Errorf("Bilibili 响应缺少有效状态码"))
+		return Result{Status: StatusError, Reason: "invalid_response", Err: fmt.Errorf("Bilibili 响应缺少有效状态码")}
 	}
 	switch *res.Code {
 	case 0:
-		return fmtUnlocked(defaultRegion)
+		return Result{Status: StatusUnlocked, Region: defaultRegion, Evidence: "B站限定番剧播放接口 code=0"}
 	case -10403:
 		// 番剧播放接口的地区限制码；HTTP 风控和其他业务错误不可按锁区处理。
-		return fmtLocked()
+		return Result{Status: StatusLocked, Evidence: "B站限定番剧播放接口 code=-10403"}
 	default:
-		return fmtErr(fmt.Errorf("Bilibili 接口状态码 %d，无法判断地区限制", *res.Code))
+		return Result{Status: StatusError, Reason: "business_error", Err: fmt.Errorf("Bilibili 接口状态码 %d，无法判断地区限制", *res.Code)}
 	}
 }
 
@@ -104,19 +130,19 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 	cli.Jar = jar
 	_, devBody, _, err := regionalRequest(ctx, cli, http.MethodGet, "https://ani.gamer.com.tw/ajax/getdeviceid.php", nil, nil, 16*1024)
 	if err != nil {
-		return fmtErr(err)
+		return regionalError(err)
 	}
 	var dev struct {
 		DeviceID string `json:"deviceid"`
 	}
 	if json.Unmarshal(devBody, &dev) != nil || dev.DeviceID == "" {
-		return fmtErr(fmt.Errorf("响应缺少明确地区限制证据"))
+		return Result{Status: StatusError, Reason: "insufficient_evidence", Err: fmt.Errorf("响应缺少明确地区限制证据")}
 	}
 
 	tokURL := fmt.Sprintf("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=37783&device=%s", url.QueryEscape(dev.DeviceID))
 	_, tokBody, _, err2 := regionalRequest(ctx, cli, http.MethodGet, tokURL, nil, nil, 16*1024)
 	if err2 != nil {
-		return fmtErr(err2)
+		return regionalError(err2)
 	}
 	var token struct {
 		AnimeSN int    `json:"animeSn"`
@@ -124,15 +150,15 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 		Message string `json:"message"`
 	}
 	if json.Unmarshal(tokBody, &token) != nil {
-		return fmtErr(fmt.Errorf("巴哈姆特 token 响应格式无效"))
+		return Result{Status: StatusError, Reason: "invalid_response", Err: fmt.Errorf("巴哈姆特 token 响应格式无效")}
 	}
 	if token.AnimeSN > 0 {
 		// 内容可请求不代表 IP 地理位置一定在台湾。
-		return fmtUnlocked("")
+		return Result{Status: StatusUnlocked, Evidence: "巴哈姆特 token 返回正数 animeSn，未验证实际播放"}
 	}
 	const denied = "很抱歉！本節目因授權因素無法在您的所在地區播放。"
 	if strings.Contains(token.Error, denied) || strings.Contains(token.Message, denied) {
-		return fmtLocked()
+		return Result{Status: StatusLocked, Evidence: "巴哈姆特 token 返回明确地区授权拒绝文案"}
 	}
-	return fmtErr(fmt.Errorf("响应缺少明确地区限制证据"))
+	return Result{Status: StatusError, Reason: "insufficient_evidence", Err: fmt.Errorf("响应缺少明确地区限制证据")}
 }

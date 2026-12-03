@@ -255,3 +255,25 @@ func TestBahamutDeviceCookieAndEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestFirstStageRegionalDiagnosticReasons(t *testing.T) {
+	for _, tc := range []struct {
+		code   int
+		body   string
+		reason string
+	}{
+		{403, "Forbidden", "forbidden_ambiguous"},
+		{429, "slow down", "rate_limited"},
+		{503, "server error", "http_error"},
+		{200, "Just a moment... cf_chl_token", "challenge"},
+		{200, `{}`, "invalid_response"},
+		{200, `{"code":-400}`, "business_error"},
+	} {
+		env, close := localEnv(t, tc.code, tc.body)
+		got := detectBilibiliCN(context.Background(), env)
+		close()
+		if got.Status != StatusError || got.Reason != tc.reason || got.Outcome() != "unknown" {
+			t.Errorf("code=%d body=%q got=%+v want reason=%s", tc.code, tc.body, got, tc.reason)
+		}
+	}
+}

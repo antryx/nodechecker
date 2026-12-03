@@ -382,6 +382,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 					Column:       res.ColumnName,
 					Status:       statusText,
 					Outcome:      res.Outcome(),
+					Reason:       res.Reason,
 					Evidence:     res.Evidence,
 					RegionSource: res.RegionSource,
 					Region:       res.Region,

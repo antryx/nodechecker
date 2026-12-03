@@ -247,6 +247,7 @@ type UnlockTraceLine struct {
 	Column       string  `json:"column"`
 	Status       string  `json:"status"`
 	Outcome      string  `json:"outcome,omitempty"`
+	Reason       string  `json:"reason,omitempty"`
 	Evidence     string  `json:"evidence,omitempty"`
 	RegionSource string  `json:"region_source,omitempty"`
 	Region       string  `json:"region,omitempty"`
@@ -283,6 +284,7 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	clean.Unlock = append([]UnlockTraceLine(nil), tr.Unlock...)
 	for i := range clean.Unlock {
 		clean.Unlock[i].Error = redact.Text(clean.Unlock[i].Error)
+		clean.Unlock[i].Reason = redact.Text(clean.Unlock[i].Reason)
 		clean.Unlock[i].Note = redact.Text(clean.Unlock[i].Note)
 		clean.Unlock[i].Evidence = redact.Text(clean.Unlock[i].Evidence)
 		clean.Unlock[i].RegionSource = redact.Text(clean.Unlock[i].RegionSource)

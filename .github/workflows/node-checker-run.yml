@@ -17,6 +17,12 @@ on:
         type: boolean
         default: false
 
+      no_speed:
+        description: "跳过下载带宽测速（保留延迟和解锁检测）"
+        required: false
+        type: boolean
+        default: false
+
       compare_preflight:
         description: "对同一订阅依次运行预检开启和关闭（耗时与流量约为两倍）"
         required: false
@@ -81,11 +87,16 @@ jobs:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
           INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
           DIAGNOSTICS: ${{ inputs.diagnostics }}
+          NO_SPEED: ${{ inputs.no_speed }}
           COMPARE_PREFLIGHT: ${{ inputs.compare_preflight }}
         run: |
           # 手动填写的参数优先于 Secret：触发者显式给出的链接才是本次要测的。
           EFFECTIVE_SUB_URL="${INPUT_SUBSCRIPTION_URL:-$SUBSCRIPTION_URL}"
           EXTRA=()
+          if [ "$NO_SPEED" = "true" ]; then
+            EXTRA+=(-no-speed)
+            echo "本次已关闭下载带宽测速（-no-speed）；仍会进行延迟和解锁请求。"
+          fi
           if [ "$DIAGNOSTICS" = "true" ]; then EXTRA+=(-debug); fi
           if [ "$COMPARE_PREFLIGHT" = "true" ]; then
             for mode in on off; do
@@ -153,6 +164,25 @@ jobs:
           if groups:
               parts += ["### ChatGPT 诊断类别汇总", "", "```text"]
               parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(groups.items())]
+              parts += ["```", ""]
+
+          # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
+          focus = {"claude", "bilibili_cn", "bilibili_hkmctw", "bilibili_tw", "bahamut"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence"}
+          allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
+          summary = collections.Counter()
+          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
+              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              for item in data.get("unlock", []):
+                  platform = item.get("platform", "")
+                  if platform not in focus:
+                      continue
+                  outcome = item.get("outcome", "unknown")
+                  reason = item.get("reason", "")
+                  summary[(platform, outcome if outcome in allowed_outcomes else "unknown", reason if reason in allowed_reasons else "none")] += 1
+          if summary:
+              parts += ["### 重点服务诊断汇总", "", "```text"]
+              parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(summary.items())]
               parts += ["```", ""]
 
           timing = pathlib.Path("comparison-timing.txt")
