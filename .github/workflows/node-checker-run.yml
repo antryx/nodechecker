@@ -111,7 +111,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: |
-          if go tool covdata textfmt -i="$RUNNER_TEMP/nodechecker-coverage" -o "$RUNNER_TEMP/coverage.txt" && go tool cover -func="$RUNNER_TEMP/coverage.txt" > "$RUNNER_TEMP/coverage-functions.txt"; then
+          if go tool covdata textfmt -i="$RUNNER_TEMP/nodechecker-coverage" -o "$RUNNER_TEMP/coverage.txt" 2> "$RUNNER_TEMP/coverage-error.txt" && (cd src && go tool cover -func="$RUNNER_TEMP/coverage.txt" > "$RUNNER_TEMP/coverage-functions.txt" 2>> "$RUNNER_TEMP/coverage-error.txt"); then
             python3 - <<'PY'
           import collections, glob, json, os, pathlib
           report = pathlib.Path(os.environ['RUNNER_TEMP']) / 'coverage-functions.txt'
@@ -138,6 +138,8 @@ jobs:
             gh issue create --title "Coverage audit ${{ github.run_id }}" --body-file coverage-audit.md
           else
             echo '::warning::Coverage data unavailable'
+            { echo "运行：$RUN_URL"; echo '```'; cat "$RUNNER_TEMP/coverage-error.txt"; ls -l "$RUNNER_TEMP/nodechecker-coverage"; echo '```'; } > coverage-error.md
+            gh issue create --title "Coverage error ${{ github.run_id }}" --body-file coverage-error.md
           fi
 
       - name: Publish results to issue
