@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   run-checker:
-    if: ${{ !inputs.build_package }}
+    if: ${{ !inputs.build_package && inputs.release_tag != 'temporary-private-benchmark' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -266,3 +266,78 @@ jobs:
           sha256sum -c node-checker-windows.zip.sha256
           gh release view "$RELEASE_TAG" >/dev/null
           gh release upload "$RELEASE_TAG" node-checker-windows.zip node-checker-windows.zip.sha256 --clobber
+
+  private-benchmark:
+    if: ${{ inputs.release_tag == 'temporary-private-benchmark' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: checker
+          persist-credentials: false
+      - name: Checkout UnlockTests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: oneclickvirt/UnlockTests
+          ref: 4be4ecff21551721624a414fa6c13e8889695341
+          path: unlocktests
+          persist-credentials: false
+      - name: Checkout MediaUnlockTest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: HsukqiLee/MediaUnlockTest
+          ref: dc6c6e6cc490315824d485c668f059535e97ea94
+          path: mediaunlocktest
+          persist-credentials: false
+      - name: Checkout nodescope adapter
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ccc6yj/nodescope
+          ref: a57a3407239c88030aa88a524d47da88110ed802
+          path: nodescope
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: checker/src/go.mod
+          cache: false
+      - name: Fetch one private snapshot
+        env:
+          SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
+        run: |
+          set -e
+          echo "::add-mask::$SUBSCRIPTION_URL"
+          umask 077
+          curl -fsSL --max-time 40 -A 'clash.meta/v1.19.34' "$SUBSCRIPTION_URL" -o snapshot
+          [ -s snapshot ]
+          echo 'Snapshot downloaded successfully; contents withheld.'
+      - name: Build and prepare
+        run: |
+          set -e
+          (cd checker/src && go build -o ../../checker-bin .)
+          (cd unlocktests && go build -o ../ut-bin ./cmd)
+          (cd mediaunlocktest && go build -o ../mut-bin ./cli)
+          python3 -m pip install --user -r nodescope/requirements.txt
+          curl -fsSL --retry 2 -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1.19.34.gz
+          gzip -d mihomo.gz
+          chmod +x mihomo
+      - name: Run checker on snapshot
+        run: |
+          set +e
+          timeout 2400 ./checker-bin -f snapshot -c checker/config.yaml -o comparison/result.csv -no-progress -no-color -no-speed -no-preflight -platforms claude,bilibili_cn,bilibili_hkmctw,bilibili_tw,bahamut -debug > checker.log 2>&1
+          echo "checker_exit=$?" > benchmark-status.txt
+      - name: Run third-party probes through same snapshot nodes
+        env:
+          NS_MIHOMO_BIN: ${{ github.workspace }}/mihomo
+          PYTHONPATH: ${{ github.workspace }}/nodescope
+        run: python3 checker/.github/scripts/temporary_private_compare.py
+      - name: Publish aggregate only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh issue create --title 'Private subscription benchmark aggregate' --body-file benchmark-summary.txt
