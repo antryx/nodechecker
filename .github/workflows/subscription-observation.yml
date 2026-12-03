@@ -1,0 +1,137 @@
+name: Public subscription observation
+
+on:
+  push:
+    paths:
+      - '.github/workflows/subscription-observation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Record public subscription snapshots
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/subscription-snapshots"
+          curl -fsSL --max-time 30 'https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub' -o "$RUNNER_TEMP/subscription-snapshots/v2rayfree"
+          curl -fsSL --max-time 30 'https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml' -o "$RUNNER_TEMP/subscription-snapshots/shaoyouvip.yaml"
+          sha256sum "$RUNNER_TEMP/subscription-snapshots/"*
+      - name: Build
+        working-directory: src
+        run: go build -o "$RUNNER_TEMP/node-checker" .
+      - name: Test both subscriptions
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/observation.yaml" <<'EOF'
+          inputs:
+            subscriptions:
+              - https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub
+              - https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml
+            expand_providers: false
+            source_names:
+              https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub: v2rayfree
+              https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml: shaoyouvip
+          network:
+            concurrent: 8
+            speed_concurrent: 2
+            node_timeout_sec: 60
+            preflight: true
+          latency:
+            ping_count: 5
+            timeout_ms: 3500
+          speedtest:
+            download_mb: 1
+            timeout_sec: 6
+            streams: 1
+          unlock:
+            concurrent: 8
+            timeout_sec: 6
+            retries: 0
+          advanced:
+            retry:
+              enabled: false
+            crash_log:
+              enabled: true
+              dir: observation-logs
+              capture_panic: true
+              capture_node_error: true
+          output:
+            csv_file: observation-output/{source}_{time}.csv
+            include_status_column: true
+          EOF
+          set +e
+          "$RUNNER_TEMP/node-checker" -c "$RUNNER_TEMP/observation.yaml" -debug -no-progress -no-color > "$RUNNER_TEMP/observation.log" 2>&1
+          rc=$?
+          echo "$rc" > "$RUNNER_TEMP/observation-exit"
+          exit "$rc"
+      - name: Summarize results
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, collections, csv, glob, hashlib, json, os, pathlib, re
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          lines = []
+          for path in sorted((root / 'subscription-snapshots').glob('*')):
+              data = path.read_bytes()
+              lines.append(f'snapshot={path.name} sha256={hashlib.sha256(data).hexdigest()} bytes={len(data)}')
+              if path.name == 'v2rayfree':
+                  try:
+                      decoded = base64.b64decode(data, validate=True)
+                      count = sum(bool(line.strip()) for line in decoded.splitlines())
+                      lines.append(f'snapshot_v2rayfree_decoded_nonempty_lines={count}')
+                  except ValueError:
+                      lines.append('snapshot_v2rayfree_decoded_nonempty_lines=unavailable')
+              else:
+                  count = sum(line.lstrip().startswith(b'name:') for line in data.splitlines())
+                  lines.append(f'snapshot_shaoyouvip_yaml_name_lines={count}')
+          log = root / 'observation.log'
+          if log.exists():
+              for line in log.read_text(errors='replace').splitlines():
+                  if '[就绪]' in line or '[预检]' in line or '[完成]' in line or '[错误]' in line:
+                      lines.append(line)
+          for name in sorted(glob.glob('observation-output/*.csv')):
+              with open(name, encoding='utf-8-sig', newline='') as f:
+                  rows = list(csv.DictReader(f))
+              statuses = collections.Counter(row.get('状态备注', '') for row in rows)
+              lines.append(f'csv={pathlib.Path(name).name} rows={len(rows)} status_counts={dict(statuses)}')
+              lines.append(f'csv={pathlib.Path(name).name} unknown_region={sum(row.get("地区", "") in ("", "-") for row in rows)}')
+          outcomes = collections.Counter()
+          hidden = 0
+          for name in glob.glob('observation-logs/*/node-traces/*.json'):
+              trace = json.loads(pathlib.Path(name).read_text(encoding='utf-8'))
+              for item in trace.get('unlock', []):
+                  outcomes[item.get('outcome', 'unknown')] += 1
+          lines.append(f'unlock_trace_outcomes={dict(outcomes)}')
+          exit_path = root / 'observation-exit'
+          if exit_path.exists(): lines.append('process_exit=' + exit_path.read_text().strip())
+          print('\n'.join(lines))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              out.write('## Public subscription observation\n\n```\n' + '\n'.join(lines) + '\n```\n')
+          for line in lines:
+              if line.startswith(('csv=', 'unlock_trace_outcomes=', 'process_exit=', 'snapshot_v2rayfree_', 'snapshot_shaoyouvip_', '[就绪]', '[预检]', '[完成]', '[错误]')):
+                  print('::notice::' + line.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
+          PY
+      - name: Upload CSV reports and execution log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-subscription-observation
+          path: |
+            observation-output/
+            ${{ runner.temp }}/observation.log
+          if-no-files-found: warn
+          retention-days: 7
