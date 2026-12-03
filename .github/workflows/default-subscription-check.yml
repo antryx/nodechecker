@@ -1,0 +1,96 @@
+name: Default-config subscription check
+
+on:
+  push:
+    paths:
+      - '.github/workflows/default-subscription-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Record subscription snapshots
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/subscription-snapshots"
+          curl -fsSL --max-time 30 'https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub' -o "$RUNNER_TEMP/subscription-snapshots/v2rayfree"
+          curl -fsSL --max-time 30 'https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml' -o "$RUNNER_TEMP/subscription-snapshots/shaoyouvip.yaml"
+      - name: Build
+        working-directory: src
+        run: go build -o "$RUNNER_TEMP/node-checker" .
+      - name: Run with repository config and both subscriptions
+        shell: bash
+        run: |
+          set +e
+          "$RUNNER_TEMP/node-checker" -u 'https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub,https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml' > "$RUNNER_TEMP/default-check.log" 2>&1
+          rc=$?
+          echo "$rc" > "$RUNNER_TEMP/default-check-exit"
+          exit "$rc"
+      - name: Summarize results
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, collections, csv, glob, hashlib, json, os, pathlib, statistics
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          summary = {'snapshots': {}, 'reports': {}}
+          for path in sorted((root / 'subscription-snapshots').glob('*')):
+              data = path.read_bytes()
+              entry = {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
+              if path.name == 'v2rayfree':
+                  try:
+                      entry['nonempty_decoded_lines'] = sum(bool(x.strip()) for x in base64.b64decode(data, validate=True).splitlines())
+                  except ValueError:
+                      entry['nonempty_decoded_lines'] = None
+              else:
+                  entry['yaml_proxy_items'] = sum(x.startswith(b'    - ') for x in data.splitlines())
+              summary['snapshots'][path.name] = entry
+          for name in sorted(glob.glob('output/*.csv')):
+              with open(name, encoding='utf-8-sig', newline='') as f:
+                  rows = list(csv.DictReader(f))
+              success = sum(row.get('状态备注', '').startswith('正常') for row in rows)
+              speeds = [float(row.get('带宽(MB/s)', '0') or 0) for row in rows]
+              summary['reports'][pathlib.Path(name).name] = {
+                  'rows': len(rows), 'alive': success, 'other': len(rows)-success,
+                  'truncated': sum('超出单节点总预算' in row.get('状态备注', '') for row in rows),
+                  'positive_speed': sum(x > 0 for x in speeds),
+                  'median_positive_MBps': round(statistics.median([x for x in speeds if x > 0]), 2) if any(x > 0 for x in speeds) else None,
+                  'p95_available': sum(row.get('P95(ms)', '-') not in ('', '-') for row in rows),
+                  'unknown_region': sum(row.get('地区', '') in ('', '-') for row in rows),
+              }
+          log = root / 'default-check.log'
+          if log.exists():
+              text = log.read_text(errors='replace')
+              summary['retested_progress_lines'] = text.count('↻重测')
+              summary['preflight_lines'] = [x for x in text.splitlines() if '[预检]' in x]
+          exit_file = root / 'default-check-exit'
+          if exit_file.exists(): summary['exit_code'] = int(exit_file.read_text())
+          text = json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
+          print(text)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as out:
+              out.write('## Default-config subscription check\n\n```json\n' + json.dumps(summary, ensure_ascii=False, indent=2) + '\n```\n')
+          print('::notice::DEFAULT_CHECK_SUMMARY ' + text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
+          PY
+      - name: Upload CSV reports and execution log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: default-subscription-check
+          path: |
+            output/
+            ${{ runner.temp }}/default-check.log
+          if-no-files-found: warn
+          retention-days: 7
