@@ -45,7 +45,7 @@ def task(item):
    r=run(cmd,work,env,85);p=run(['node',str(root/'komari/parse-bench.cjs')],work,env,10,stdin=r['stdout'])
    kr={'exit':r['exit'],'proxy_connections':server.count-before,'stdout_bytes':len(r['stdout']),'stderr_bytes':len(r['stderr']),'parser_exit':p['exit'],'ip_precheck_failed':('无法获取 IPv4 地址' in ansi.sub('',r['stdout']))}
    try:
-    parsed=json.loads(p['stdout']);kr['parsed_count']=len(parsed);kr['services']=[{'name':v['name'],'region_id':v['regionId'],'ipv4':{kk:v['ipv4'].get(kk) for kk in ('status','region','info')} if v.get('ipv4') else None,'auto':{kk:v['auto'].get(kk) for kk in ('status','region','info')} if v.get('auto') else None} for v in parsed]
+    parsed=json.loads(p['stdout']);kr['parsed_count']=len(parsed);kr['services']=[{'name':v['name'],'region_id':v['regionId'],'ipv4':{kk:v['ipv4'].get(kk) for kk in ('status','region')} if v.get('ipv4') else None,'auto':{kk:v['auto'].get(kk) for kk in ('status','region')} if v.get('auto') else None} for v in parsed]
    except (ValueError,KeyError,TypeError):kr['parse_error']=True
    kr['source_provider_lines']=[clean(l) for l in r['stdout'].splitlines() if re.search('Bahamut|Bilibili|Claude|ChatGPT',l,re.I)][:25]
    rec['komari_plugin_adapter']=kr
