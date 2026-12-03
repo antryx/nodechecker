@@ -29,7 +29,7 @@ def test_one(item):
     name, port = item
     proxy = f'http://127.0.0.1:{port}'
     commands = {
-        'UnlockTests': ['./ut-bin', '-http-proxy', proxy, '-json', '-m', '4', '-test', 'Claude,BahamutAnime,BilibiliMainland,BilibiliTW', '-timeout', '35s', '-s=false', '-b=false'],
+        'UnlockTests': ['./ut-bin', '-http-proxy', proxy, '-json', '-m', '4', '-test', 'Claude,BahamutAnime,BilibiliAnime', '-timeout', '35s'],
         'MediaUnlockTest': ['./mut-bin', '-http-proxy', proxy, '-m', '4', '-test', 'Claude,BahamutAnime,BilibiliAnime'],
     }
     outputs = {}
@@ -46,7 +46,7 @@ def test_one(item):
                 lines = ansi.sub('', proc.stdout).splitlines()
                 vals = {}
                 for line in lines:
-                    for label in ('Claude', 'Bahamut Anime', 'Bilibili Anime'):
+                    for label in ('Anthropic Claude', 'Bahamut Anime', 'Bilibili Anime'):
                         if line.startswith(label):
                             tail = line[len(label):].strip()
                             m = re.match(r'(YES|NO|ERR|Restricted|Banned|Unexpected|Failed)\b', tail, re.I)
