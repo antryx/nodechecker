@@ -405,13 +405,19 @@ func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialF
 	return alive, probes
 }
 
+// pinMu 仅保护本包中的并发写入。Mihomo 的 DomainTrie 并不支持并发读写，
+// Run 必须仍在所有节点拨号之前完成。
+var pinMu sync.Mutex
+
 // pinHost 把可达 IP 写入 Mihomo 全局 hosts；之后本进程内对该域名的解析只返回这些 IP。
-// 必须在任何节点拨号之前调用（DomainTrie 的写入没有加锁）。
+// 必须在任何节点拨号之前调用。
 func pinHost(host string, ips []netip.Addr) error {
 	hv, err := resolver.NewHostValueByIPs(ips)
 	if err != nil {
 		return err
 	}
+	pinMu.Lock()
+	defer pinMu.Unlock()
 	return resolver.DefaultHosts.Insert(host, hv)
 }
 

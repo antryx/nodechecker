@@ -173,3 +173,41 @@ func TestInlineBase64PaddingAndPlusName(t *testing.T) {
 		t.Fatalf("entries: %+v", entries)
 	}
 }
+
+func TestMalformedBracketRowsRemainInOrder(t *testing.T) {
+	data := `[General]
+loglevel = notify
+[Proxy]
+DIRECT = direct
+first = http, example.com, 80
+bad-port = http, example.com, invalid, password=secret
+missing-host = trojan, , 443
+missing-port = socks5, example.com
+unknown = imaginary, example.com, invalid
+last = http, example.org, 8080
+[Proxy Group]
+Group = select, first, last
+[server_local]
+http=example.com:bad, tag=quanx-broken, password=secret
+`
+	entries, err := ParseContentOrderPreserving([]byte(data), "test", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"first", "bad-port", "missing-host", "missing-port", "unknown", "last", "quanx-broken"}
+	if len(entries) != len(want) {
+		t.Fatalf("got %d entries: %+v", len(entries), entries)
+	}
+	for i, name := range want {
+		if entries[i].Name != name {
+			t.Errorf("entry %d name %q, want %q", i, entries[i].Name, name)
+		}
+		broken := i != 0 && i != 5
+		if (entries[i].ParseError != "") != broken {
+			t.Errorf("entry %d error %q, broken=%v", i, entries[i].ParseError, broken)
+		}
+		if broken && entries[i].RawConfig != nil {
+			t.Errorf("broken entry %d retained credentials", i)
+		}
+	}
+}

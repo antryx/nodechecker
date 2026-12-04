@@ -618,6 +618,11 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 				entries = append(entries, mapsToEntries(kvNodes, source)...)
 				return
 			}
+			// 只保留能识别为节点的损坏键值行，策略动作及非代理配置不生成节点。
+			if entry, ok := brokenBracketProxyEntry(lineStr, currentSection, source); ok {
+				entries = append(entries, entry)
+				return
+			}
 		}
 	}
 
@@ -630,6 +635,46 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		return nil, fmt.Errorf("未识别到有效行级节点")
 	}
 	return entries, nil
+}
+
+// brokenBracketProxyEntry 保留无效 Surge/QuanX 节点的行位，不保留凭据。
+func brokenBracketProxyEntry(line, section, source string) (NodeEntry, bool) {
+	left, right, ok := strings.Cut(line, "=")
+	if !ok {
+		return NodeEntry{}, false
+	}
+	left = strings.Trim(strings.TrimSpace(left), "\"'")
+	parts := strings.Split(right, ",")
+	if left == "" || len(parts) == 0 {
+		return NodeEntry{}, false
+	}
+	typ := strings.ToLower(strings.TrimSpace(parts[0]))
+	name := left
+	// server_local 中键是协议名；tag 是可选显示名。
+	if section == "server_local" && isQuanXType(strings.ToLower(left)) {
+		typ = strings.ToLower(left)
+		name = typ
+		for _, arg := range parts[1:] {
+			key, value, found := strings.Cut(arg, "=")
+			if found && strings.EqualFold(strings.TrimSpace(key), "tag") {
+				if value = strings.Trim(strings.TrimSpace(value), "\"'"); value != "" {
+					name = value
+				}
+			}
+		}
+	} else {
+		if _, policy := nonProxyTypes[typ]; policy {
+			return NodeEntry{}, false
+		}
+		// 无 section 时必须是已知协议，避免把普通键值配置误认为节点。
+		if section == "" && !isQuanXType(typ) && typ != "socks5-tls" && !IsKnownLinkScheme(typ) {
+			return NodeEntry{}, false
+		}
+		if typ == "" {
+			return NodeEntry{}, false
+		}
+	}
+	return NodeEntry{Source: source, Name: name, Type: typ, ParseError: "节点配置字段缺失或不合法"}, true
 }
 
 // parseSingleURIOrderPreserving 单条解析分享链接（绝不合并重复 IP/UUID，解析失败也保留该行填报错误）
