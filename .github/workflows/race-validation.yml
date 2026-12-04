@@ -1,0 +1,35 @@
+name: Parser preflight and unlock race validation
+on:
+  push:
+    paths:
+      - 'src/internal/parser/**'
+      - 'src/internal/preflight/**'
+      - 'src/internal/unlock/**'
+      - '.github/workflows/race-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Run complete package suites under race detector
+        working-directory: src
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race ./internal/preflight ./internal/parser ./internal/unlock -count=1 2>&1 | tee "$RUNNER_TEMP/race.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            while IFS= read -r line; do echo "::error::${line//'%'/'%25'}"; done < <(tail -40 "$RUNNER_TEMP/race.log")
+          fi
+          exit "$rc"
