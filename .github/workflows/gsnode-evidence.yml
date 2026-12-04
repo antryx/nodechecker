@@ -35,7 +35,7 @@ jobs:
                   text=json.dumps(value,ensure_ascii=False,separators=(',',':'))
                   assert len(text.encode())<3800
                   print('::notice::GSNODE_SHARD '+text)
-          PY
               http=json.dumps({'subscription':summary['subscription'],'counts':doc['http']},ensure_ascii=False,separators=(',',':'))
               assert len(http.encode())<3800
               print('::notice::GSNODE_HTTP '+http)
+          PY
