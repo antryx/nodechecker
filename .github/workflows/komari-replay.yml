@@ -1,0 +1,50 @@
+name: Komari parser offline and historical evidence replay
+on:
+  push:
+    paths:
+      - '.github/workflows/komari-replay.yml'
+      - '.github/scripts/komari/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  offline:
+    strategy:
+      fail-fast: false
+      matrix:
+        subscription: [v2rayfree, shaoyouvip]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: nodechecker
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: livingfree2023/Komari-Plugin-UnlockTest
+          ref: 8b4af6172376229d5fab46ed67bbfd2c656df455
+          path: komari
+          persist-credentials: false
+      - name: Test original parser with synthetic data
+        run: node nodechecker/.github/scripts/komari/offline.cjs komari
+      - name: Retrieve previous sanitized provider evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: mediaunlock-comparison-${{ matrix.subscription }}
+          path: evidence
+          run-id: 47124423739
+          github-token: ${{ github.token }}
+      - name: Replay subset of prior results through original parser
+        run: |
+          find evidence -name mediaunlock-summary.json -print
+          f=$(find evidence -name mediaunlock-summary.json -print -quit)
+          test -n "$f"
+          node nodechecker/.github/scripts/komari/replay.cjs komari "$f" "$RUNNER_TEMP/replay.json"
+          echo '::notice::Historical provider results replayed as synthetic Auto lines; no Komari Agent, complete CLI, subscription, IP lookup or network probes ran in this workflow.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: komari-replay-${{ matrix.subscription }}
+          path: ${{ runner.temp }}/replay.json
+          retention-days: 7
