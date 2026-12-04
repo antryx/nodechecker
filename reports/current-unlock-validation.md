@@ -1,5 +1,13 @@
 # 现有媒体/AI 检测改进：双订阅验证记录
 
+## 最新复测（仍未达到发布条件）
+
+- [Go CI 47391129692](https://github.com/antryx/nodechecker/actions/runs/47391129692) 的全量测试、格式、detector race、vet 和 Windows 构建通过；[47391129690](https://github.com/antryx/nodechecker/actions/runs/47391129690) 的 parser/preflight/unlock 全包 race 和 [47391129678](https://github.com/antryx/nodechecker/actions/runs/47391129678) 的历史 race、损坏行复现均通过。以上包含最新 Claude 地区页规则及其模拟回归。
+- [当前双订阅 47391167449](https://github.com/antryx/nodechecker/actions/runs/47391167449) 在最新代码及开启预检下完成，快照仍分别为 `7f8d410ae3fa6c65a17f80e5b49c1b163cd89bc245b29c878ce953a0c266fa2b`、`fe9f5e6195365148310a8222eb62a683cbad8d76fbd1b2e5201df25082cf657d`：24/13 行，336/182 条平台记录。Claude 和 Gemini 分别在两个订阅得到 11/4 个未知及 13/9 个网络错误，仍无真实正向。所有平台汇总分别为正向/受限/未知/网络错误 46/44/77/169 和 26/15/24/117；这些是平台记录，不是节点成功数或准确率。
+- **Claude 真实受限样本（额外公开订阅抽样，已实测）**：[47391129732](https://github.com/antryx/nodechecker/actions/runs/47391129732) 从 haiwanai 的 122 个公开节点抽取 40 个（内容 SHA-256 `344cdeafc8ede25368a1efb158f5e3df57aac98ee9b3b51b5e1a06dbd9d7b4fe`）。1 个到达 `https://claude.com/app-unavailable-in-region` 并得到 200，新规则识别为受限；36 个遇验证页，3 个网络错误。该专用页面的[官方内容](https://claude.com/app-unavailable-in-region)说明地区不可用；普通 `claude.com` 页面仍不当作成功。此样本是地区提示的真实证据，不是独立账号级验证，也不是正向解锁样本。
+- **Gemini 额外抽样（已实测，仍无正向/明确受限真值）**：同一运行中 36 个未知、4 个网络错误；其中 23 个是 200 页面，但旧功能标记缺失，不能仅凭状态码或静态地区名单证明可用。[47387678973](https://github.com/antryx/nodechecker/actions/runs/47387678973) 另外抽测 longyang、haiwanai 各 40 个公开节点，亦无可信正向。公开节点会变化，抽样不代表所有节点或所有地区。
+- **结论：暂不合并 main、暂不发布。** Claude/Gemini 的正向规则仍只有模拟覆盖，无法证明当前真实可用页面能被识别；Gemini 的真实明确限制样本也缺失。应继续寻找可独立验证的匿名真实样本，不把挑战页、HTTP 200 或地区名单包装成验收通过。发布前还须审查本分支约 179 个变更文件中的历史研究资产，避免将临时工作流和报告不加筛选带入主线，同时保留现有工作。
+
 ## 继续排查：已修复与仍需验证
 
 - **预检并发（已修复并复测）**：多个 worker 会同时修改 Mihomo 的非线程安全 hosts trie；现对本包内写入加互斥锁。`Run` 仍须在节点拨号开始之前结束，锁并不使外部读写并发安全。原 race 复现与新增 640 条并发写入及写后检索测试通过。
