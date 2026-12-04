@@ -1,0 +1,33 @@
+name: Clash Verge Rev full sanitized matrix
+on:
+  push:
+    paths:
+      - '.github/workflows/clashverge-evidence.yml'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47347431086
+          github-token: ${{ github.token }}
+          path: data
+      - name: Emit complete evidence in compact shards
+        run: |
+          python3 - <<'PY'
+          import json,pathlib
+          for group in sorted(pathlib.Path('data').glob('clashverge-comparison-*')):
+              files=list(group.rglob('clashverge-summary.json'))
+              assert len(files)==1, (group,files)
+              doc=json.loads(files[0].read_text()); summary=doc['summary']; targets=doc['targets']
+              assert summary['target_count']==12 and summary['records']==12*summary['nodes']
+              names=sorted(targets)
+              for start in range(0,len(names),4):
+                  value={'subscription':summary['subscription'],'targets':{k:targets[k] for k in names[start:start+4]}}
+                  text=json.dumps(value,ensure_ascii=False,separators=(',',':'))
+                  assert len(text.encode())<3800
+                  print('::notice::CLASHVERGE_SHARD '+text)
+          PY
