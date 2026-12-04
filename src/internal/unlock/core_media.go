@@ -246,7 +246,7 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 	return fmtUnlocked(strings.ToUpper(response.Extensions.SDK.Session.Location.Country))
 }
 
-// detectYouTube 检测 YouTube 可用性、送中情况及 Premium 会员区域（复用并校准 2026 页面体积）
+// detectYouTube 使用 YouTube 页面信号检测可用性及 Premium 会员区域。
 func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(12*time.Second, 5)
 	headers := map[string]string{
