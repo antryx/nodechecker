@@ -1,0 +1,33 @@
+name: SubLinkPro checker boundary tests
+on:
+  push:
+    paths:
+      - '.github/workflows/sublink-regression.yml'
+      - '.github/scripts/sublink/regression_test.go'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: nodechecker
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ZeroDeng01/sublinkPro
+          ref: 16c46d93cf1221ee18c9cdd01c3e184a30469a25
+          path: sublink
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: nodechecker/src/go.mod
+          cache: false
+      - name: Test original checker boundary behavior
+        run: |
+          cp nodechecker/.github/scripts/sublink/regression_test.go sublink/services/unlock/comparison_boundary_test.go
+          cd sublink
+          go test ./services/unlock -run '^TestComparisonBoundaryBehavior$' -count=1 -v
+          echo '::notice::Observed original evaluator behavior: Claude 403 same URL -> available; OpenAI two HTTP 500 error pages -> available; Gemini generic page without marker -> restricted; Netflix two blocked titles -> partial.'
