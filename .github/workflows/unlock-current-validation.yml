@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - '.github/workflows/unlock-current-validation.yml'
+      - 'src/internal/unlock/core_ai.go'
       - '.github/scripts/unlock_baseline_summary.py'
   workflow_dispatch:
 permissions:
