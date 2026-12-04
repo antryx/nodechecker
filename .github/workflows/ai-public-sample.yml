@@ -1,0 +1,81 @@
+name: Anonymous AI positive evidence public node sample
+on:
+  push:
+    paths:
+      - '.github/workflows/ai-public-sample.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: haiwanai
+            url: https://raw.githubusercontent.com/haiwanai/free-nodes/refs/heads/main/sub.yaml
+          - name: longyang
+            url: https://raw.githubusercontent.com/longyang1233/free-nodes-sub/refs/heads/main/clash.yaml
+    env:
+      SUBSCRIPTION_NAME: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Download and sample anonymous public nodes
+        env:
+          URL: ${{ matrix.url }}
+        run: |
+          curl -fsSL --max-time 60 "$URL" -o "$RUNNER_TEMP/full.yaml"
+          python3 -m pip install --quiet PyYAML
+          python3 - <<'PY'
+          import os, pathlib, random, yaml
+          r = pathlib.Path(os.environ['RUNNER_TEMP'])
+          d = yaml.safe_load((r/'full.yaml').read_text())
+          nodes = d['proxies']
+          assert isinstance(nodes, list) and nodes
+          indices = sorted(random.Random(42).sample(range(len(nodes)), min(40, len(nodes))))
+          (r/'snapshot').write_text(yaml.safe_dump({'proxies': [nodes[i] for i in indices]}, allow_unicode=True, sort_keys=False))
+          print(f'::notice::PUBLIC_SAMPLE total_nodes={len(nodes)} sample_nodes={len(indices)}')
+          PY
+      - name: Configure AI-only checks
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          s = pathlib.Path('config.yaml').read_text()
+          for a,b in [('latency:\n  enabled: true','latency:\n  enabled: false'), ('speedtest:\n  enabled: true','speedtest:\n  enabled: false'), ('concurrent: 12','concurrent: 6')]:
+              assert s.count(a) == 1
+              s = s.replace(a,b)
+          s = re.sub(r'^(    - "(?!claude"|gemini")[a-z0-9_]+")', r'    # \1', s, flags=re.M)
+          s = s.replace('dir: "crash-logs"', 'dir: "'+str(root/'diagnostics')+'"')
+          (root/'config.yaml').write_text(s)
+          PY
+      - name: Build with temporary safe response fingerprints
+        run: |
+          python3 .github/scripts/ai-validation/instrument.py
+          (cd src && go build -o "$RUNNER_TEMP/checker" .)
+      - name: Run anonymous checks and publish aggregate only
+        shell: bash
+        run: |
+          set +e
+          "$RUNNER_TEMP/checker" -c "$RUNNER_TEMP/config.yaml" -f "$RUNNER_TEMP/snapshot" -o "$RUNNER_TEMP/report.csv" -debug -crash-log -no-progress -no-color -no-preflight -no-retry > "$RUNNER_TEMP/raw-run.log" 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > "$RUNNER_TEMP/exit-code"
+          python3 .github/scripts/unlock_baseline_summary.py
+          python3 - <<'PY'
+          import collections, json, os, pathlib, re
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          pattern = re.compile(r'AI_FP kind=(claude|gemini) status=\d{3} trusted=(true|false) challenge=(true|false) region=(absent|static-listed|other) ed=(absent|true|false) xg=(absent|true|false) claude_marker=(true|false) login_marker=(true|false)')
+          counts = collections.Counter(line for line in (root/'raw-run.log').read_text(errors='replace').splitlines() if pattern.fullmatch(line))
+          print('::notice::PUBLIC_AI_FINGERPRINT '+json.dumps(dict(counts), separators=(',', ':')))
+          PY
+          exit "$rc"
