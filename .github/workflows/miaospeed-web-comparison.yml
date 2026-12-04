@@ -43,7 +43,10 @@ jobs:
           go-version-file: nodechecker/src/go.mod
           cache: false
       - name: Install pinned Python dependencies
-        run: python3 -m pip install --disable-pip-version-check 'miaospeedlib==0.1.2' 'PyYAML==6.0.2' 'fastapi==0.115.6' 'aiohttp==3.11.11' 'pillow==11.1.0' 'httpx==0.28.1'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check 'miaospeedlib==0.1.2' 'PyYAML==6.0.2' 'fastapi==0.115.6' 'aiohttp==3.11.11' 'pillow==11.1.0' 'httpx==0.28.1'
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - name: Prepare fixed subscription and unlock-only config
         env:
           INPUT_URL: ${{ matrix.url }}
