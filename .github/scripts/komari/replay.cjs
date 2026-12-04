@@ -39,4 +39,9 @@ for (const [idx, rows] of [...nodes].sort((a,b)=>a[0]-b[0])) {
 const result = {source:summary.summary, groups, counts, fields:['index','nodechecker','historical_provider_code','replayed_parser_status','replayed_region'], values};
 fs.writeFileSync(process.argv[4],JSON.stringify(result,null,2));
 console.log('::notice::KOMARI_REPLAY_SUMMARY '+JSON.stringify({subscription:summary.summary.subscription,nodes:nodes.size,services:Object.keys(values).length,counts}));
-for (const [name,rows] of Object.entries(values)) console.log('::notice::KOMARI_REPLAY '+JSON.stringify({subscription:summary.summary.subscription,name,rows}));
+const entries = Object.entries(values);
+for (let i=0; i<entries.length; i+=3) {
+  const payload = JSON.stringify({subscription:summary.summary.subscription,values:Object.fromEntries(entries.slice(i,i+3))});
+  if (payload.length > 3900) throw Error('Evidence annotation too large');
+  console.log('::notice::KOMARI_REPLAY '+payload);
+}
