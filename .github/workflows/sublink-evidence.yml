@@ -1,5 +1,8 @@
 name: SubLinkPro sanitized HTTP evidence
 on:
+  push:
+    paths:
+      - '.github/workflows/sublink-evidence.yml'
   workflow_dispatch:
 permissions:
   actions: read
