@@ -1,0 +1,107 @@
+name: ipcheck-plus unlock-only comparison
+on:
+  push:
+    paths:
+      - '.github/workflows/ipcheck-comparison.yml'
+      - '.github/scripts/ipcheck/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: v2rayfree
+            url: https://raw.githubusercontent.com/free-nodes/v2rayfree/ac2c63ca545f475d73cc9f866b971dcff26c6f2d/sub
+            sha256: 2ee58f3d84bad46e694e2a84181704ba7c05a3427d56344b5f63c1e6e0375a1b
+          - name: shaoyouvip
+            url: https://raw.githubusercontent.com/shaoyouvip/free/adeb1549f09651d4e5e9343b6c150c33ca37b523/all.yaml
+            sha256: fe9f5e6195365148310a8222eb62a683cbad8d76fbd1b2e5201df25082cf657d
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      SUBSCRIPTION_NAME: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: nodechecker
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: dy0422/ipcheck-plus
+          ref: a4cddbb57103c1e948bf281fd15c73af1fc04334
+          path: ipcheck
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: nodechecker/src/go.mod
+          cache: false
+      - name: Prepare fixed input and baseline
+        env:
+          INPUT_URL: ${{ matrix.url }}
+          EXPECTED_SHA: ${{ matrix.sha256 }}
+        run: |
+          curl -fsSL --max-time 60 "$INPUT_URL" -o "$RUNNER_TEMP/snapshot"
+          echo "$EXPECTED_SHA  $RUNNER_TEMP/snapshot" | sha256sum -c -
+          python3 - <<'PY'
+          import os,pathlib
+          s=pathlib.Path('nodechecker/config.yaml').read_text()
+          for old,new in [('latency:\n  enabled: true','latency:\n  enabled: false'),('speedtest:\n  enabled: true','speedtest:\n  enabled: false'),('enable_all_platforms: false','enable_all_platforms: true'),('debug_log_max_per_node: 200','debug_log_max_per_node: 5000')]:
+              assert s.count(old)==1,old
+              s=s.replace(old,new)
+          for ident in ('ip_native','ip_usage','ip_badges'):
+              s=s.replace('    - "'+ident+'"','    # - "'+ident+'"')
+          s=s.replace('dir: "crash-logs"','dir: "'+os.environ['RUNNER_TEMP']+'/diagnostics"')
+          pathlib.Path(os.environ['RUNNER_TEMP'],'config.yaml').write_text(s)
+          PY
+          cp -r nodechecker/.github/scripts/netpulse_bridge nodechecker/src/netpulse_bridge
+      - name: Build baseline and bridge
+        run: |
+          (cd nodechecker/src && go build -o "$RUNNER_TEMP/node-checker" . && go build -o "$RUNNER_TEMP/bridge" ./netpulse_bridge)
+          bash -n ipcheck/ipcheck-plus.sh nodechecker/.github/scripts/ipcheck/check.sh
+      - name: Smoke test broken proxy
+        run: |
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" TMPDIR="$RUNNER_TEMP" bash nodechecker/.github/scripts/ipcheck/check.sh "$PWD/ipcheck/ipcheck-plus.sh" 127.0.0.1:1 ChatGPT > "$RUNNER_TEMP/failclosed.txt"
+          python3 - <<'PY2'
+          import os,pathlib
+          row=pathlib.Path(os.environ['RUNNER_TEMP'],'failclosed.txt').read_text().strip().split('\t')
+          assert row[:2]==['ChatGPT','UNKNOWN'],row
+          PY2
+      - name: Test synthetic decision boundaries
+        run: bash nodechecker/.github/scripts/ipcheck/boundary.sh "$PWD/ipcheck/ipcheck-plus.sh"
+      - name: Run node-checker baseline without latency or bandwidth
+        run: |
+          set +e
+          "$RUNNER_TEMP/node-checker" -c "$RUNNER_TEMP/config.yaml" -f "$RUNNER_TEMP/snapshot" -o "$RUNNER_TEMP/report.csv" -debug -crash-log -no-progress -no-color -no-preflight -no-retry > "$RUNNER_TEMP/baseline.log" 2>&1
+          rc=$?; echo "$rc" > "$RUNNER_TEMP/baseline-exit"; exit "$rc"
+      - name: Run original unlock checkers through indexed bridges
+        run: |
+          set -e
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" "$RUNNER_TEMP/bridge" "$RUNNER_TEMP/snapshot" "$RUNNER_TEMP/bridge-manifest.json" > "$RUNNER_TEMP/bridge.log" 2>&1 &
+          pid=$!; trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do test -f "$RUNNER_TEMP/bridge-manifest.json" && break; kill -0 "$pid"; sleep 1; done
+          test -f "$RUNNER_TEMP/bridge-manifest.json"
+          set +e
+          env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" RUNNER_TEMP="$RUNNER_TEMP" IPCHECK_SRC="$PWD/ipcheck/ipcheck-plus.sh" IPCHECK_HARNESS="$PWD/nodechecker/.github/scripts/ipcheck/check.sh" PYTHONUNBUFFERED=1 timeout 12m python3 nodechecker/.github/scripts/ipcheck/probe.py > "$RUNNER_TEMP/ipcheck-run.log" 2>&1
+          rc=$?; echo "$rc" > "$RUNNER_TEMP/ipcheck-exit"; exit "$rc"
+      - name: Summarize indexed results
+        if: ${{ !cancelled() }}
+        run: |
+          if test -f "$RUNNER_TEMP/ipcheck-results.json" && test -f "$RUNNER_TEMP/baseline-exit" && test -f "$RUNNER_TEMP/ipcheck-exit"; then python3 nodechecker/.github/scripts/ipcheck/summary.py; fi
+      - name: Upload sanitized diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipcheck-comparison-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/ipcheck-summary.json
+            ${{ runner.temp }}/ipcheck-results.json
+            ${{ runner.temp }}/ipcheck-run.log
+            ${{ runner.temp }}/failclosed.txt
+            ${{ runner.temp }}/bridge.log
+            ${{ runner.temp }}/baseline.log
+            ${{ runner.temp }}/diagnostics/
+          if-no-files-found: warn
+          retention-days: 2
