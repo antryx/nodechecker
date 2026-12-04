@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/goccy/go-json"
 	"github.com/biter777/countries"
+	"github.com/goccy/go-json"
 )
 
 // OpenAI 明确不提供服务的国家/地区集合（ISO-2）
@@ -295,7 +295,7 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
 	}
 
-// 地区代码和静态地区表本身不是服务可用/限制证据。只有匹配完整
+	// 地区代码和静态地区表本身不是服务可用/限制证据。只有匹配完整
 	// 功能开关的正向值才作网页可用推断；矛盾或未知地区保留未知。
 	region := ""
 	if m := reGeminiRegion.FindSubmatch(body); len(m) > 1 {
@@ -328,7 +328,7 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	if err != nil {
 		return fmtErr(err)
 	}
-lowerBody := strings.ToLower(string(body))
+	lowerBody := strings.ToLower(string(body))
 	// 挑战和通用错误页不因出现地区字样就当成明确限制。
 	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
 		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}

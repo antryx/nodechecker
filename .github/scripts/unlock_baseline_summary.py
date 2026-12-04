@@ -11,6 +11,7 @@ root = Path(os.environ['RUNNER_TEMP'])
 name = os.environ['SUBSCRIPTION_NAME']
 counts = collections.Counter()
 by_platform = collections.defaultdict(collections.Counter)
+reasons = collections.defaultdict(collections.Counter)
 nodes = []
 for path in sorted((root / 'diagnostics').glob('**/node-traces/*.json')):
     trace = json.loads(path.read_text(encoding='utf-8'))
@@ -23,6 +24,20 @@ for path in sorted((root / 'diagnostics').glob('**/node-traces/*.json')):
             outcome = 'unknown'
         counts[outcome] += 1
         by_platform[platform][outcome] += 1
+        if platform in {'claude', 'gemini', 'youtube', 'netflix', 'disney'}:
+            reason = check.get('reason', '')
+            error = check.get('error', '')
+            if reason not in {'challenge', 'static_region_inconclusive', 'http_error', 'invalid_response'}:
+                if '页面缺少地区及可用性证据' in error: reason = 'missing_feature_evidence'
+                elif '功能标记不明确' in error: reason = 'conflicting_feature_evidence'
+                elif '静态名单' in error: reason = 'static_region_inconclusive'
+                elif '验证页' in error: reason = 'challenge'
+                elif '重定向到其他站点' in error: reason = 'other_host'
+                elif 'HTTP' in error: reason = 'http_error'
+                elif outcome == 'network_error': reason = 'network_error'
+                elif outcome in {'unlocked', 'restricted'}: reason = outcome
+                else: reason = 'other_unknown'
+            reasons[platform][reason] += 1
         checks.append({'platform': platform, 'outcome': outcome})
     nodes.append({'index': trace['index'], 'checks': checks,
                   'kernel_log_lines': len(trace.get('kernel_logs', []))})
@@ -39,6 +54,7 @@ summary = {
     'nodes_with_checks': sum(bool(n['checks']) for n in nodes),
     'outcomes': dict(counts),
     'by_platform': {k: dict(v) for k, v in sorted(by_platform.items())},
+    'selected_reason_counts': {k: dict(v) for k, v in sorted(reasons.items())},
     'kernel_log_lines': sum(n['kernel_log_lines'] for n in nodes),
     'trace_platform_records': sum(len(n['checks']) for n in nodes),
 }

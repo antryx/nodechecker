@@ -20,19 +20,6 @@ jobs:
           go-version-file: src/go.mod
           cache: true
           cache-dependency-path: src/go.sum
-      - name: Output formatted changed files as annotations if necessary
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import base64, pathlib, subprocess
-          for name in ['core_ai.go', 'core_media.go', 'accuracy_regression_test.go', 'media_evidence_test.go', 'review_regression_test.go']:
-              p = pathlib.Path('src/internal/unlock') / name
-              formatted = subprocess.check_output(['gofmt', str(p)])
-              if p.read_bytes() != formatted:
-                  b64 = base64.b64encode(formatted).decode()
-                  for i in range(0, len(b64), 4000):
-                      print(f'::notice::GOFMT {name} {i//4000} {b64[i:i+4000]}')
-          PY
       - name: Run accuracy tests with race detector
         working-directory: src
         shell: bash
