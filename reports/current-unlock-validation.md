@@ -10,7 +10,7 @@
 
 - [Go CI 47381294739](https://github.com/antryx/nodechecker/actions/runs/47381294739)：模块验证、格式、全量 Go 测试、FirstStage race、vet、Windows amd64 构建通过。
 - [准确性专项 47381294644](https://github.com/antryx/nodechecker/actions/runs/47381294644)：新增 AI/媒体合成边界及重定向测试、Disney/Netflix 相关测试的 race 通过。这些都是本地模拟 HTTP 响应，不代表平台真实页面已通过。
-- 首次 Go CI 因格式失败，格式修复后上述运行通过；最终分支提交的 [Go CI 47382079947](https://github.com/antryx/nodechecker/actions/runs/47382079947) 和 [准确性专项 47382079724](https://github.com/antryx/nodechecker/actions/runs/47382079724) 也通过。
+- 首次 Go CI 因格式失败，格式修复后上述运行通过；代码和配置最后修改提交的 [Go CI 47382079947](https://github.com/antryx/nodechecker/actions/runs/47382079947) 和 [准确性专项 47382079724](https://github.com/antryx/nodechecker/actions/runs/47382079724) 也通过。
 - 分支保留的历史审计工作流 [47382079695](https://github.com/antryx/nodechecker/actions/runs/47382079695) 中，preflight 并发 race 复现和损坏 Surge 行复现仍失败；它们不属于此次媒体检测范围，但分支并非所有检查全绿。旧比较研究还带有大量报告和工作流，合并前需避免将无关审计资产误带入发布。
 
 ## 当前订阅真实探测（已运行，不等于全部验收）
