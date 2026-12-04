@@ -1,0 +1,72 @@
+name: AI current subscription evidence
+on:
+  push:
+    paths:
+      - '.github/workflows/ai-current-evidence.yml'
+      - '.github/scripts/ai-validation/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: v2rayfree
+            url: https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub
+          - name: shaoyouvip
+            url: https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml
+    env:
+      SUBSCRIPTION_NAME: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Fetch current subscription once
+        env:
+          URL: ${{ matrix.url }}
+        run: curl -fsSL --max-time 60 "$URL" -o "$RUNNER_TEMP/snapshot"
+      - name: Prepare fixed same-input AI-only config
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, shutil
+          root = pathlib.Path(os.environ['RUNNER_TEMP'])
+          s = pathlib.Path('config.yaml').read_text()
+          for old, new in [('latency:\n  enabled: true', 'latency:\n  enabled: false'), ('speedtest:\n  enabled: true', 'speedtest:\n  enabled: false')]:
+              assert s.count(old) == 1
+              s = s.replace(old, new)
+          s = re.sub(r'^(    - "(?!claude"|gemini")[a-z0-9_]+")', r'    # \1', s, flags=re.M)
+          for mode in ('current', 'main'):
+              d = root / mode
+              d.mkdir()
+              shutil.copyfile(root / 'snapshot', d / 'snapshot')
+              (d / 'config.yaml').write_text(s.replace('dir: "crash-logs"', 'dir: "' + str(d / 'diagnostics') + '"'))
+          PY
+      - name: Build both detector versions with temporary safe fingerprints
+        run: |
+          python3 .github/scripts/ai-validation/instrument.py
+          (cd src && go build -o "$RUNNER_TEMP/current/checker" .)
+          git show 8550780e6e4eb228b07e8a3d61457f0fce815bf0:src/internal/unlock/core_ai.go > src/internal/unlock/core_ai.go
+          (cd src && go build -o "$RUNNER_TEMP/main/checker" .)
+      - name: Run both against identical downloaded nodes
+        run: |
+          for mode in current main; do
+            d="$RUNNER_TEMP/$mode"
+            set +e
+            "$d/checker" -c "$d/config.yaml" -f "$d/snapshot" -o "$d/report.csv" -debug -crash-log -no-progress -no-color -no-preflight -no-retry > "$d/raw.log" 2>&1
+            rc=$?
+            set -e
+            echo "$rc" > "$d/exit-code"
+            RUNNER_TEMP="$d" python3 .github/scripts/unlock_baseline_summary.py
+            if [ "$rc" -ne 0 ]; then echo "::error::$mode checker failed with exit $rc"; exit "$rc"; fi
+          done
+          python3 .github/scripts/ai-validation/summarize.py

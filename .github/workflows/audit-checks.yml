@@ -24,18 +24,6 @@ jobs:
           go-version-file: src/go.mod
           cache: true
           cache-dependency-path: src/go.sum
-      - name: Format changed source for inspection
-        run: |
-          python3 - <<'PYFMT'
-          import base64, pathlib, subprocess
-          for name in ['internal/preflight/preflight.go', 'internal/preflight/preflight_test.go', 'internal/parser/loader.go', 'internal/parser/loader_test.go']:
-              path = pathlib.Path(name)
-              formatted = subprocess.check_output(['gofmt', name])
-              if path.read_bytes() != formatted:
-                  data = base64.b64encode(formatted).decode()
-                  for i in range(0, len(data), 4000):
-                      print(f'::notice::FORMAT {name} {i//4000} {data[i:i+4000]}')
-          PYFMT
       - name: Verify modules
         run: go mod verify
       - name: Test all packages

@@ -1,0 +1,30 @@
+"""Temporarily instrument the CI build, emitting only fixed response fingerprints."""
+from pathlib import Path
+
+p = Path('src/internal/unlock/registry.go')
+s = p.read_text()
+needle = '''\treturn resp.StatusCode, data, finalURL, nil
+}'''
+insert = r'''
+	// Temporary CI instrumentation: fixed booleans only, no URLs, response bodies or node data.
+	if targetURL == "https://gemini.google.com/" || targetURL == "https://claude.ai/login" {
+		kind := "claude"
+		trusted := resp.Request != nil && resp.Request.URL != nil && strings.EqualFold(resp.Request.URL.Hostname(), "claude.ai")
+		lower := strings.ToLower(string(data))
+		challenge := strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment")
+		region := "absent"
+		ed, xg := "absent", "absent"
+		if targetURL == "https://gemini.google.com/" {
+			kind = "gemini"
+			trusted = resp.Request != nil && resp.Request.URL != nil && strings.EqualFold(resp.Request.URL.Hostname(), "gemini.google.com")
+			if m := reGeminiRegion.FindSubmatch(data); len(m) > 1 {
+				if geminiBlockedAlpha3[string(m[1])] { region = "static-listed" } else { region = "other" }
+			}
+			if m := reGeminiEdHLke.FindSubmatch(data); len(m) > 1 { ed = string(m[1]) }
+			if m := reGeminiXgpeRd.FindSubmatch(data); len(m) > 1 { xg = string(m[1]) }
+		}
+		fmt.Fprintf(os.Stderr, "AI_FP kind=%s status=%d trusted=%t challenge=%t region=%s ed=%s xg=%s claude_marker=%t login_marker=%t\n", kind, resp.StatusCode, trusted, challenge, region, ed, xg, strings.Contains(lower, "claude"), strings.Contains(lower, "sign in") || strings.Contains(lower, "log in") || strings.Contains(lower, "login") || strings.Contains(lower, "__next_data__"))
+	}
+'''
+assert s.count(needle) == 1
+p.write_text(s.replace(needle, insert + needle))
