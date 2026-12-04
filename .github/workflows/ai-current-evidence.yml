@@ -110,12 +110,30 @@ jobs:
                   fmt.Printf("DIRECT_CONTROL platform=%s status=%d\n", item.name, result.Status)
               }
           }
+          func TestLiveGeminiPublicVariants(t *testing.T) {
+              tr := &http.Transport{Proxy: nil}
+              defer tr.CloseIdleConnections()
+              cli := &http.Client{Transport: tr}
+              for _, item := range []struct { name, target string }{
+                  {"home_en", "https://gemini.google.com/?hl=en"},
+                  {"app", "https://gemini.google.com/app"},
+                  {"app_en", "https://gemini.google.com/app?hl=en"},
+              } {
+                  ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+                  code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, item.target, nil, nil, 1024*1024)
+                  cancel()
+                  ed := reGeminiEdHLke.FindSubmatch(body)
+                  xg := reGeminiXgpeRd.FindSubmatch(body)
+                  flag := func(m [][]byte) string { if len(m) > 1 { return string(m[1]) }; return "absent" }
+                  fmt.Printf("GEMINI_VARIANT variant=%s status=%d error=%t ed=%s xg=%s\n", item.name, code, err != nil, flag(ed), flag(xg))
+              }
+          }
           GOTEST
-          (cd src && go test ./internal/unlock -run '^TestLiveDirectAIControl$' -count=1 -v) > "$RUNNER_TEMP/control.log" 2>&1
+          (cd src && go test ./internal/unlock -run '^TestLive(DirectAIControl|GeminiPublicVariants)$' -count=1 -v) > "$RUNNER_TEMP/control.log" 2>&1
           python3 - <<'PY'
           import os, pathlib, re
           lines = pathlib.Path(os.environ['RUNNER_TEMP'], 'control.log').read_text().splitlines()
           for line in lines:
-              if re.fullmatch(r'DIRECT_CONTROL platform=(claude|gemini) status=[0-3]', line) or re.fullmatch(r'AI_FP kind=(claude|gemini) status=\d{3} trusted=(true|false) challenge=(true|false) region=(absent|static-listed|other) ed=(absent|true|false) xg=(absent|true|false) claude_marker=(true|false) login_marker=(true|false)', line):
+              if re.fullmatch(r'GEMINI_VARIANT variant=(home_en|app|app_en) status=\d{1,3} error=(true|false) ed=(absent|true|false) xg=(absent|true|false)', line) or re.fullmatch(r'DIRECT_CONTROL platform=(claude|gemini) status=[0-3]', line) or re.fullmatch(r'AI_FP kind=(claude|gemini) status=\d{3} trusted=(true|false) challenge=(true|false) region=(absent|static-listed|other) ed=(absent|true|false) xg=(absent|true|false) claude_marker=(true|false) login_marker=(true|false)', line):
                   print('::notice::' + line)
           PY
