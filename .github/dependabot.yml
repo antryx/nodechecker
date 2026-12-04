@@ -16,7 +16,7 @@ updates:
         patterns:
           - "metacubex/**"
           - "github.com/metacubex/**"
-      x/*:
+      golang-x: # 组名只能是标识符（字母开头，可含 - _ ），不能用 x/*
         patterns:
           - "golang.org/x/*"
   # GitHub Actions（actions/checkout、setup-go、upload-artifact 等）

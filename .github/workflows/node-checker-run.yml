@@ -1,18 +1,30 @@
 name: Node Checker Run
 
 # 手动触发的云端测速：在 GitHub Runner（完整公网）上编译 Linux 版并运行 node-checker。
-# 订阅链接优先取仓库 Secrets 中的 SUBSCRIPTION_URL；未设置时可通过手动触发参数传入。
+# 订阅链接：手动触发时填写的 subscription_url 优先；留空则回退到仓库 Secrets 中的 SUBSCRIPTION_URL。
 # 注意：触发参数会出现在运行记录中，请勿在公开仓库使用；本仓库为私有仓库。
 on:
   workflow_dispatch:
     inputs:
       subscription_url:
-        description: "订阅链接（留空则使用 Secrets 中的 SUBSCRIPTION_URL）"
+        description: "订阅链接，多个用英文逗号分隔（留空则使用 Secrets 中的 SUBSCRIPTION_URL）"
         required: false
         type: string
 
       diagnostics:
-        description: "收集脱敏的诊断类别汇总（不上传逐节点日志）"
+        description: "启用详细诊断并上传短期保留的逐节点日志（可能包含敏感信息）"
+        required: false
+        type: boolean
+        default: false
+
+      no_speed:
+        description: "跳过下载带宽测速（保留延迟和解锁检测）"
+        required: false
+        type: boolean
+        default: false
+
+      compare_preflight:
+        description: "对同一订阅依次运行预检开启和关闭（耗时与流量约为两倍）"
         required: false
         type: boolean
         default: false
@@ -39,10 +51,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Check out repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go.mod
           cache: true
@@ -75,11 +87,28 @@ jobs:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
           INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
           DIAGNOSTICS: ${{ inputs.diagnostics }}
+          NO_SPEED: ${{ inputs.no_speed }}
+          COMPARE_PREFLIGHT: ${{ inputs.compare_preflight }}
         run: |
-          EFFECTIVE_SUB_URL="${SUBSCRIPTION_URL:-$INPUT_SUBSCRIPTION_URL}"
+          # 手动填写的参数优先于 Secret：触发者显式给出的链接才是本次要测的。
+          EFFECTIVE_SUB_URL="${INPUT_SUBSCRIPTION_URL:-$SUBSCRIPTION_URL}"
           EXTRA=()
+          if [ "$NO_SPEED" = "true" ]; then
+            EXTRA+=(-no-speed)
+            echo "本次已关闭下载带宽测速（-no-speed）；仍会进行延迟和解锁请求。"
+          fi
           if [ "$DIAGNOSTICS" = "true" ]; then EXTRA+=(-debug); fi
-          ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv --no-progress --no-color "${EXTRA[@]}" 2>&1 | tee checker.log
+          if [ "$COMPARE_PREFLIGHT" = "true" ]; then
+            for mode in on off; do
+              MODE_EXTRA=()
+              if [ "$mode" = "off" ]; then MODE_EXTRA+=(-no-preflight); fi
+              start=$SECONDS
+              ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o "output/$mode/result.csv" -no-progress -no-color "${EXTRA[@]}" "${MODE_EXTRA[@]}" 2>&1 | tee "checker-$mode.log"
+              echo "$mode elapsed_seconds=$((SECONDS-start))" | tee -a comparison-timing.txt
+            done
+          else
+            ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
+          fi
           echo "--- output 目录 ---"
           ls -R output || true
 
@@ -97,7 +126,7 @@ jobs:
           MAX = 55_000
           parts = [f"运行：{os.environ['RUN_URL']}", ""]
 
-          files = sorted(glob.glob("output/*.csv"))
+          files = sorted(glob.glob("output/**/*.csv", recursive=True))
           if not files:
               parts += ["### 结果", "", "未生成 CSV。", ""]
           for path in files:
@@ -137,10 +166,33 @@ jobs:
               parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(groups.items())]
               parts += ["```", ""]
 
-          log = pathlib.Path("checker.log")
-          if log.exists():
-              tail = log.read_text(errors="replace").splitlines()[-60:]
-              parts += ["### checker.log（末尾 60 行）", "", "```text", "\n".join(tail), "```", ""]
+          # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
+          focus = {"claude", "bilibili_cn", "bilibili_hkmctw", "bilibili_tw", "bahamut"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence"}
+          allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
+          summary = collections.Counter()
+          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
+              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              for item in data.get("unlock", []):
+                  platform = item.get("platform", "")
+                  if platform not in focus:
+                      continue
+                  outcome = item.get("outcome", "unknown")
+                  reason = item.get("reason", "")
+                  summary[(platform, outcome if outcome in allowed_outcomes else "unknown", reason if reason in allowed_reasons else "none")] += 1
+          if summary:
+              parts += ["### 重点服务诊断汇总", "", "```text"]
+              parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(summary.items())]
+              parts += ["```", ""]
+
+          timing = pathlib.Path("comparison-timing.txt")
+          if timing.exists():
+              parts += ["### 比较耗时", "", "```text", timing.read_text().strip(), "```", ""]
+          for log in sorted(pathlib.Path(".").glob("checker*.log")):
+              lines = log.read_text(errors="replace").splitlines()
+              preflight = [line for line in lines if "[预检]" in line]
+              tail = lines[-60:]
+              parts += [f"### {log}（预检摘要和末尾 60 行）", "", "```text", "\n".join(preflight + tail), "```", ""]
 
           pathlib.Path("issue-body.md").write_text("\n".join(parts), encoding="utf-8")
           PY
@@ -150,14 +202,26 @@ jobs:
 
       - name: Upload result artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: node-checker-result
           path: |
             output/
-            checker.log
+            checker*.log
+            comparison-timing.txt
           if-no-files-found: warn
           retention-days: 14
+
+      # Diagnostic traces may contain node endpoints, names, and SNI. Keep
+      # them in a separate, short-lived artifact only when explicitly enabled.
+      - name: Upload diagnostic logs
+        if: ${{ always() && inputs.diagnostics }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-checker-diagnostics
+          path: crash-logs/
+          if-no-files-found: warn
+          retention-days: 3
 
   package:
     if: ${{ inputs.build_package }}
@@ -166,12 +230,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out selected branch
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name }}
 
       - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/go.mod
           cache: true
@@ -209,7 +273,7 @@ jobs:
           cat node-checker-windows.zip.sha256
 
       - name: Upload package as workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: node-checker-windows-package
           path: |

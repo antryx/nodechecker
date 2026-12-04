@@ -1,3 +1,5 @@
+// Package tester 负责单节点检测：代理拨号、延迟采样（TTFB / P95）、落地识别、
+// 媒体/AI 解锁检测、带宽测速、失败自动重测与单节点总预算，产出与输入严格 1:1 的 NodeReport。
 package tester
 
 import (
@@ -97,29 +99,11 @@ func NewRunner(cfg *config.Config) *Runner {
 	}
 }
 
-// ActivePlatformIDs 返回当前配置实际启用的平台 ID 列表
-// enable_all_platforms 只全开「媒体解锁」项；风险/归属类（Risk）必须显式列在 platforms 里，
-// 显式列出的项与全开项合并（显式优先，避免重复）
+// ActivePlatformIDs 返回当前配置实际启用的平台 ID 列表。
+// 口径统一由 unlock.ActivePlatformIDs 定义：enable_all_platforms / -all-platforms 只全开「媒体/AI」项，
+// 风险/归属类（Risk）必须在 unlock.platforms 显式列出；显式列出的项与全开项合并且不重复。
 func ActivePlatformIDs(cfg *config.Config) []string {
-	if !cfg.Unlock.Enabled {
-		return nil
-	}
-	if !cfg.Unlock.EnableAllPlatforms {
-		return cfg.Unlock.Platforms
-	}
-	ids := unlock.MediaPlatformIDs()
-	seen := make(map[string]struct{}, len(ids)+len(cfg.Unlock.Platforms))
-	for _, id := range ids {
-		seen[id] = struct{}{}
-	}
-	for _, id := range cfg.Unlock.Platforms {
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	return ids
+	return unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.EnableAllPlatforms, cfg.Unlock.Platforms)
 }
 
 // RunAll 并发测试全部节点，返回与 entries 等长且顺序严格一致的结果切片（绝不丢弃任何节点）
@@ -168,7 +152,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 	return reports
 }
 
-// testSingleNodeSafely confines a detector panic to the affected input row.
+// testSingleNodeSafely 把单节点检测中的 panic 限制在该节点：记录失败原因后继续，不影响其他节点。
 func (r *Runner) testSingleNodeSafely(ctx context.Context, entry parser.NodeEntry) (rep NodeReport) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -357,12 +341,11 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		unlockStart := time.Now()
 		unlockCtx, cancelUnlock := budget.context(ctx)
 		env := &unlock.SharedEnv{
-			BaseTransport:               pClient.Transport,
-			LandingIP:                   rep.LandingIP,
-			LandingCountry:              country,
-			DistinguishNetflixOriginals: r.cfg.Unlock.NetflixDistinguishOriginals,
-			IPApiURL:                    r.cfg.Unlock.IPApiURL,
-			IPHTTPSURL:                  r.cfg.Unlock.IPHTTPSURL,
+			BaseTransport:  pClient.Transport,
+			LandingIP:      rep.LandingIP,
+			LandingCountry: country,
+			IPApiURL:       r.cfg.Unlock.IPApiURL,
+			IPHTTPSURL:     r.cfg.Unlock.IPHTTPSURL,
 		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(
@@ -399,6 +382,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 					Column:       res.ColumnName,
 					Status:       statusText,
 					Outcome:      res.Outcome(),
+					Reason:       res.Reason,
 					Evidence:     res.Evidence,
 					RegionSource: res.RegionSource,
 					Region:       res.Region,
@@ -1019,7 +1003,7 @@ func speedTestURLOrder(cfg config.SpeedTestConfig, shuffle func(n int, swap func
 	return urls
 }
 
-// downloadStreamBudget bounds response body bytes per attempt, excluding protocol overhead.
+// downloadStreamBudget 限制单次测速尝试读取的响应体字节数（不含协议开销，见 download_mb 说明）。
 func downloadStreamBudget(maxBytes int64, streams int) (int, int64) {
 	streams = max(streams, 1)
 	if int64(streams) > maxBytes {
@@ -1028,7 +1012,7 @@ func downloadStreamBudget(maxBytes int64, streams int) (int, int64) {
 	return streams, maxBytes / int64(streams)
 }
 
-// Reject recognizable HTML documents, not all text: some legitimate test files are text.
+// looksLikeHTMLResponse 只拒绝可识别的 HTML 文档，而不是所有文本：部分合法测速文件本身就是纯文本。
 func looksLikeHTMLResponse(prefix []byte) bool {
 	s := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(string(prefix), "\ufeff")))
 	return strings.HasPrefix(s, "<!doctype html") || strings.HasPrefix(s, "<html") || strings.HasPrefix(s, "<head") || strings.HasPrefix(s, "<body")

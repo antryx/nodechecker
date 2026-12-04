@@ -223,7 +223,7 @@ func (b *Bar) compose(final bool) string {
 		}
 		sb.WriteString("  " + dim + "|" + reset + " " + elapsedStr + tail)
 		if b.current != "" && !final {
-			sb.WriteString(" " + dim + "|" + reset + " " + truncate(b.current, 34))
+			sb.WriteString(" " + dim + "|" + reset + " " + truncateDisplay(b.current, 34))
 		}
 	} else {
 		sb.WriteString("[" + barText + "]")
@@ -234,7 +234,7 @@ func (b *Bar) compose(final bool) string {
 		}
 		sb.WriteString(" | " + elapsedStr + tail)
 		if b.current != "" && !final {
-			sb.WriteString(" | " + truncate(b.current, 34))
+			sb.WriteString(" | " + truncateDisplay(b.current, 34))
 		}
 	}
 	return sb.String()
@@ -258,7 +258,9 @@ func shortDur(d time.Duration) string {
 	}
 }
 
-func truncate(s string, maxCols int) string {
+// truncateDisplay 按终端显示宽度（ASCII 1 列、非 ASCII 2 列）截断，超出时以「..」结尾，
+// 保证进度条在等宽字体下不会因中日韩字符而错位。
+func truncateDisplay(s string, maxCols int) string {
 	runes := []rune(s)
 	cols := 0
 	var out []rune

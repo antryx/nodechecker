@@ -15,6 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/parser"
 	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/antryx/nodechecker/internal/unlock"
 )
@@ -243,18 +244,11 @@ func checkInputs(res *Result, cfg *config.Config) {
 			res.add(LevelWarn, field, "存在空白的手动节点项", "删除该行")
 			continue
 		}
-		lower := strings.ToLower(s)
-		known := []string{"ss://", "ssr://", "vmess://", "vless://", "trojan://", "hysteria://", "hysteria2://", "hy2://",
-			"tuic://", "wireguard://", "wg://", "anytls://", "mieru://", "snell://", "socks5://", "http://", "https://", "ssd://"}
-		ok := false
-		for _, p := range known {
-			if strings.HasPrefix(lower, p) {
-				ok = true
-				break
-			}
-		}
+		// 与解析器共用同一份协议清单（parser.protocolSchemes），避免这里漏掉新协议而误报警告。
+		scheme, _, hasScheme := strings.Cut(s, "://")
+		ok := hasScheme && parser.IsKnownLinkScheme(scheme)
 		if !ok && !strings.Contains(s, "=") {
-			res.add(LevelWarn, field, fmt.Sprintf("无法识别的节点写法: %s", truncate(s, 40)),
+			res.add(LevelWarn, field, fmt.Sprintf("无法识别的节点写法: %s", truncateRunes(s, 40)),
 				"应为分享链接（如 vless:// / ss:// / hysteria2://）或 Surge/Surfboard 的 `名字 = 协议, 地址, 端口, ...` 行")
 		}
 		if strings.ContainsAny(s, "「」“”") {
@@ -382,7 +376,40 @@ func checkSpeed(res *Result, cfg *config.Config) {
 // 加了它们只给 LevelWarn 而不是 LevelError —— 用户升级后旧配置里往往还留着
 // 这些 ID，若按「未知平台」报错会让整份配置不可用（参考 print_table 的处理方式）。
 var retiredPlatforms = map[string]string{
-	"ai_studio": "AI Studio（Google 地区判定无法在无凭据时准确检测）",
+	"ai_studio":   "AI Studio（Google 地区判定无法在无凭据时准确检测）",
+	"copilot":     "此版本已移除该检测器",
+	"meta_ai":     "此版本已移除该检测器",
+	"steam":       "此版本已移除该检测器",
+	"youtube_cdn": "此版本已移除该检测器",
+	"google_play": "此版本已移除该检测器",
+	"kktv":        "此版本已移除该检测器",
+	"hamivideo":   "此版本已移除该检测器",
+	"linetv":      "此版本已移除该检测器",
+	"4gtv":        "此版本已移除该检测器",
+	"catchplay":   "此版本已移除该检测器",
+	"tvb":         "此版本已移除该检测器",
+	"viu":         "此版本已移除该检测器",
+	"hbogo_asia":  "此版本已移除该检测器",
+	"abema":       "此版本已移除该检测器",
+	"dmm":         "此版本已移除该检测器",
+	"unext":       "此版本已移除该检测器",
+	"tver":        "此版本已移除该检测器",
+	"telasa":      "此版本已移除该检测器",
+	"radiko":      "此版本已移除该检测器",
+	"hbomax":      "此版本已移除该检测器",
+	"hulu":        "此版本已移除该检测器",
+	"prime_video": "此版本已移除该检测器",
+	"paramount":   "此版本已移除该检测器",
+	"discovery":   "此版本已移除该检测器",
+	"peacock":     "此版本已移除该检测器",
+	"dazn":        "此版本已移除该检测器",
+	"espn":        "此版本已移除该检测器",
+	"hotstar":     "此版本已移除该检测器",
+	"hbo":         "此版本已移除该检测器",
+	"max":         "此版本已移除该检测器",
+	"hbo_max":     "此版本已移除该检测器",
+	"prime":       "此版本已移除该检测器",
+	"primevideo":  "此版本已移除该检测器",
 }
 
 func checkUnlock(res *Result, cfg *config.Config) {
@@ -398,40 +425,39 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		res.add(LevelInfo, "unlock.enable_all_platforms", "已开启全部媒体平台；unlock.platforms 仍用于补充 IP 归属等项目",
 			"若只想测其中几项，把 enable_all_platforms 改回 false")
 	}
-	if !u.EnableAllPlatforms {
-		if len(u.Platforms) == 0 {
-			res.add(LevelError, "unlock.platforms", "既未开启全平台模式，也未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看全部可用 ID）")
+	if !u.EnableAllPlatforms && len(u.Platforms) == 0 {
+		res.add(LevelError, "unlock.platforms", "既未开启全平台模式，也未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看全部可用 ID）")
+	}
+	// 显式列出的 ID 无论是否全开都逐项检查：全开模式下 IP 归属类只能靠这里显式列出，拼错会静默少列。
+	seen := map[string]int{}
+	for i, pid := range u.Platforms {
+		field := quotedIndexField("unlock.platforms", i)
+		trimmed := strings.TrimSpace(pid)
+		if trimmed == "" {
+			res.add(LevelWarn, field, "存在空白平台项", "删除该行")
+			continue
 		}
-		seen := map[string]int{}
-		for i, pid := range u.Platforms {
-			field := quotedIndexField("unlock.platforms", i)
-			trimmed := strings.TrimSpace(pid)
-			if trimmed == "" {
-				res.add(LevelWarn, field, "存在空白平台项", "删除该行")
+		def, ok := unlock.GetPlatform(trimmed)
+		if !ok {
+			// 已下线的平台只给警告，不阻断启动：
+			// 用户升级后旧配置里可能还留着这些 ID，直接报错会让配置整体不可用。
+			if name, retired := retiredPlatforms[strings.ToLower(trimmed)]; retired {
+				res.add(LevelWarn, field,
+					fmt.Sprintf("平台 %q 已移除（%s），该行会被忽略", trimmed, name),
+					"直接从 unlock.platforms 里删除这一行")
 				continue
 			}
-			def, ok := unlock.GetPlatform(trimmed)
-			if !ok {
-				// 已下线的平台只给警告，不阻断启动：
-				// 用户升级后旧配置里可能还留着这些 ID，直接报错会让配置整体不可用。
-				if name, retired := retiredPlatforms[strings.ToLower(trimmed)]; retired {
-					res.add(LevelWarn, field,
-						fmt.Sprintf("平台 %q 已下线（%s），该行会被忽略", trimmed, name),
-						"直接从 unlock.platforms 里删除这一行")
-					continue
-				}
-				res.add(LevelError, field, fmt.Sprintf("未知平台 ID: %q", trimmed), suggestPlatform(trimmed))
-				continue
-			}
-			if n, dup := seen[def.ID]; dup {
-				res.add(LevelWarn, field, fmt.Sprintf("平台 %q 重复出现（第 %d 项已存在）", def.ID, n+1),
-					"重复项会在 CSV 里输出两列同名内容，删掉其中一个")
-			} else {
-				seen[def.ID] = i
-			}
-			if def.Category == "Risk" && !u.EnableAllPlatforms {
-				res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
-			}
+			res.add(LevelError, field, fmt.Sprintf("未知平台 ID: %q", trimmed), suggestPlatform(trimmed))
+			continue
+		}
+		if n, dup := seen[def.ID]; dup {
+			res.add(LevelWarn, field, fmt.Sprintf("平台 %q 重复出现（第 %d 项已存在）", def.ID, n+1),
+				"重复项会在 CSV 里输出两列同名内容，删掉其中一个")
+		} else {
+			seen[def.ID] = i
+		}
+		if def.Category == unlock.CategoryRisk && !u.EnableAllPlatforms {
+			res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
 		}
 	}
 	if u.Concurrent > 16 {
@@ -567,7 +593,7 @@ func suggestPlatform(input string) string {
 		"bilibili": "bilibili_hkmctw", "b站": "bilibili_hkmctw", "bili": "bilibili_hkmctw",
 		"bahamut_anime": "bahamut", "动画疯": "bahamut",
 		"ip": "ip_usage", "ip_type": "ip_usage", "ipcategory": "ip_usage",
-		"youtube_premium": "youtube", "primevideo": "prime_video",
+		"youtube_premium": "youtube",
 	}
 	if v, ok := aliases[lower]; ok {
 		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看全部 ID 与列名）", v)
@@ -594,15 +620,11 @@ func quotedIndexField(prefix string, i int) string {
 	return fmt.Sprintf("%s[%q]", prefix, strconv.Itoa(i))
 }
 
+// activePlatformCount 与运行时（tester.ActivePlatformIDs / 启动参数行 / CSV 列）使用同一口径：
+// 全开只含媒体/AI 项，Risk 类需显式列出；这里额外只统计能解析到内置检测器的 ID，避免拼错的 ID 计入「实际生效」。
 func activePlatformCount(cfg *config.Config) int {
-	if !cfg.Unlock.Enabled {
-		return 0
-	}
-	if cfg.Unlock.EnableAllPlatforms {
-		return len(unlock.AllPlatformIDs())
-	}
 	n := 0
-	for _, pid := range cfg.Unlock.Platforms {
+	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.EnableAllPlatforms, cfg.Unlock.Platforms) {
 		if _, ok := unlock.GetPlatform(pid); ok {
 			n++
 		}
@@ -647,7 +669,8 @@ func onOff(b bool) string {
 	return "关闭"
 }
 
-func truncate(s string, n int) string {
+// truncateRunes 按 rune 数截断并追加省略号「…」，用于终端警告里的用户输入片段。
+func truncateRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
 		return s

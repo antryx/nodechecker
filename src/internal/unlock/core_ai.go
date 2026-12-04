@@ -33,51 +33,38 @@ var (
 	reGeminiRegion = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
 	reGeminiEdHLke = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
 	reGeminiXgpeRd = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
-	reMetaAILocale = regexp.MustCompile(`"locale"\s*:\s*"[a-z]{2}_([A-Z]{2})"`)
 )
 
 func init() {
 	Register(PlatformDef{
 		ID:         "chatgpt_web",
 		ColumnName: "ChatGPT网页",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectChatGPTWeb,
 	})
 	Register(PlatformDef{
 		ID:         "chatgpt_android",
 		ColumnName: "ChatGPT安卓",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectChatGPTAndroid,
 	})
 	Register(PlatformDef{
 		ID:         "chatgpt_ios",
 		ColumnName: "ChatGPT_iOS",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectChatGPTIOS,
 	})
 	Register(PlatformDef{
 		ID:         "gemini",
 		ColumnName: "Gemini",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectGemini,
 	})
 	Register(PlatformDef{
 		ID:         "claude",
 		ColumnName: "Claude",
-		Category:   "AI",
+		Category:   CategoryAI,
 		Detect:     detectClaude,
-	})
-	Register(PlatformDef{
-		ID:         "copilot",
-		ColumnName: "Copilot",
-		Category:   "AI",
-		Detect:     detectCopilot,
-	})
-	Register(PlatformDef{
-		ID:         "meta_ai",
-		ColumnName: "MetaAI",
-		Category:   "AI",
-		Detect:     detectMetaAI,
 	})
 }
 
@@ -352,81 +339,13 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	}
 	// 挑战页只能证明受到验证，不能推断已解锁或地区被封。
 	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
-		return fmtErr(fmt.Errorf("Claude 返回验证页，无法确认可用性"))
+		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}
 	}
 	if claudeBlockedCountries[loc] {
-		return fmtErr(fmt.Errorf("Claude 地区 %s 需进一步确认，静态名单不构成限制证据", loc))
+		return Result{Status: StatusError, Reason: "static_region_inconclusive", Err: fmt.Errorf("Claude 地区 %s 需进一步确认，静态名单不构成限制证据", loc)}
 	}
 	if code == http.StatusOK {
-		return fmtUnlocked(loc)
+		return Result{Status: StatusUnlocked, Region: loc, Evidence: "Claude 登录页返回 HTTP 200，未验证登录和对话"}
 	}
-	return fmtErr(fmt.Errorf("Claude 接口 HTTP %d，无法确认可用性", code))
-}
-
-// detectCopilot 检测 Microsoft Copilot 主页与 API 可用性（复用 subs-check-pro 两步法）
-func detectCopilot(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://copilot.microsoft.com/", nil)
-	if err != nil {
-		return fmtLocked()
-	}
-	req.Header.Set("User-Agent", defaultDesktopUA)
-
-	resp, err := cli.Do(req)
-	if err != nil {
-		return fmtErr(err)
-	}
-	finalURL := ""
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = strings.ToLower(resp.Request.URL.String())
-	}
-	statusCode := resp.StatusCode
-	_ = resp.Body.Close() // 立即关闭流节省流量
-
-	if strings.Contains(finalURL, "cn.bing") ||
-		strings.Contains(finalURL, "blocked") ||
-		strings.Contains(finalURL, "sorry") {
-		return fmtLocked()
-	}
-
-	if statusCode < 200 || statusCode >= 300 {
-		return fmtErr(fmt.Errorf("Copilot HTTP %d，无法确认可用性", statusCode))
-	}
-	apiCode, _, _, apiErr := doRequestRead(ctx, cli, http.MethodGet, "https://copilot.microsoft.com/c/api/user", nil, nil, 16*1024)
-	if apiErr != nil {
-		return fmtErr(apiErr)
-	}
-	if apiCode == http.StatusOK || apiCode == http.StatusUnauthorized {
-		return fmtUnlocked(env.LandingCountry)
-	}
-	return fmtErr(fmt.Errorf("Copilot API HTTP %d，无法确认可用性", apiCode))
-}
-
-// detectMetaAI 检测 Meta AI 区域可用性
-func detectMetaAI(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
-	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://www.meta.ai/", nil, nil, 256*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	lower := strings.ToLower(string(body))
-	// 挑战页既不能确认解锁，也不能确认锁区。
-	if code == http.StatusForbidden && strings.Contains(lower, "executechallenge") {
-		return Result{Status: StatusError, Err: fmt.Errorf("MetaAI 返回挑战页，无法确认可用性")}
-	}
-	if strings.Contains(lower, "not available in your country") ||
-		strings.Contains(lower, "meta ai isn't available yet") ||
-		strings.Contains(lower, "geo_blocked") {
-		return fmtLocked()
-	}
-	if code < 200 || code >= 300 {
-		return fmtErr(fmt.Errorf("MetaAI HTTP %d，无法确认可用性", code))
-	}
-	if m := reMetaAILocale.FindSubmatch(body); len(m) > 1 {
-		return fmtUnlocked(string(m[1]))
-	}
-	if strings.Contains(lower, "meta ai") {
-		return fmtUnlocked(env.LandingCountry)
-	}
-	return fmtErr(fmt.Errorf("MetaAI 页面缺少可用性证据"))
+	return Result{Status: StatusError, Reason: "http_error", Err: fmt.Errorf("Claude 登录页 HTTP %d，无法确认网页可用性", code)}
 }

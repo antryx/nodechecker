@@ -150,7 +150,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
 	uaCandidates := []string{
 		cfg.SubUserAgent,
-		"clash.meta/v1.19.34",
+		config.DefaultSubUserAgent, // 与默认 UA 相同则会在下方 seenUA 去重，无副作用
 		"v2rayN/7.16.2",
 		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 	}
@@ -186,7 +186,7 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 			sep = "&"
 		}
 		metaURL := subURL + sep + "flag=meta"
-		if data, err := fetchWithUA(metaURL, "clash.meta/v1.19.34", cfg.SubTimeoutSec, cfg.SubProxy); err == nil {
+		if data, err := fetchWithUA(metaURL, config.DefaultSubUserAgent, cfg.SubTimeoutSec, cfg.SubProxy); err == nil {
 			if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
 				return entries, nil
 			}
