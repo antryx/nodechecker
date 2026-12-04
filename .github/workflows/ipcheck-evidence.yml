@@ -1,0 +1,33 @@
+name: ipcheck-plus full sanitized matrix
+on:
+  push:
+    paths:
+      - '.github/workflows/ipcheck-evidence.yml'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47350003900
+          github-token: ${{ github.token }}
+          path: data
+      - name: Emit complete evidence in compact shards
+        run: |
+          python3 - <<'PY'
+          import json,pathlib
+          for group in sorted(pathlib.Path('data').glob('ipcheck-comparison-*')):
+              files=list(group.rglob('ipcheck-summary.json'))
+              assert len(files)==1, (group,files)
+              doc=json.loads(files[0].read_text()); summary=doc['summary']; targets=doc['targets']
+              assert summary['target_count']==22 and summary['records']==22*summary['nodes']
+              names=sorted(targets)
+              for start in range(0,len(names),3):
+                  value={'subscription':summary['subscription'],'targets':{k:targets[k] for k in names[start:start+3]}}
+                  text=json.dumps(value,ensure_ascii=False,separators=(',',':'))
+                  assert len(text.encode())<3800
+                  print('::notice::IPCHECK_SHARD '+text)
+          PY
