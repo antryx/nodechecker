@@ -23,7 +23,7 @@ jobs:
       - name: Emit complete evidence in compact shards
         run: |
           python3 - <<'PY'
-          import json,pathlib,os
+          import json,pathlib,os,collections
           for group in sorted(pathlib.Path('data').glob('gsnode-comparison-' + os.environ['SUBSCRIPTION_NAME'])):
               files=list(group.rglob('gsnode-summary.json'))
               assert len(files)==1, (group,files)
@@ -38,4 +38,16 @@ jobs:
               http=json.dumps({'subscription':summary['subscription'],'counts':doc['http']},ensure_ascii=False,separators=(',',':'))
               assert len(http.encode())<3800
               print('::notice::GSNODE_HTTP '+http)
+              results=json.loads(next(group.rglob('gsnode-results.json')).read_text())
+              for provider in ['Disney+','ChatGPT']:
+                  counts=collections.Counter()
+                  for node in results:
+                      matches=[r for r in node['results'] if r['provider']==provider]
+                      assert len(matches)==1
+                      requests=tuple(sorted((r['method'],r['status'],r['count']) for r in node.get('http',[]) if r['provider']==provider))
+                      counts[(matches[0]['status'],requests)]+=1
+                  data={'subscription':summary['subscription'],'provider':provider,'groups':[[status,list(requests),n] for (status,requests),n in sorted(counts.items())]}
+                  text=json.dumps(data,ensure_ascii=False,separators=(',',':'))
+                  assert len(text.encode())<3800
+                  print('::notice::GSNODE_PATHS '+text)
           PY
