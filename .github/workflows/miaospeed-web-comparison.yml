@@ -42,10 +42,20 @@ jobs:
         with:
           go-version-file: nodechecker/src/go.mod
           cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - name: Install pinned Python dependencies
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check 'miaospeedlib==0.1.2' 'PyYAML==6.0.2' 'fastapi==0.115.6' 'aiohttp==3.11.11' 'pillow==11.1.0' 'httpx==0.28.1'
+          if ! "$RUNNER_TEMP/venv/bin/pip" install --disable-pip-version-check 'miaospeedlib==0.1.2' 'PyYAML==6.0.2' 'fastapi==0.115.6' 'aiohttp==3.11.11' 'pillow==11.1.0' 'httpx==0.28.1' > "$RUNNER_TEMP/pip.log" 2>&1; then
+            python3 - <<'PY'
+          import os,pathlib
+          s=pathlib.Path(os.environ['RUNNER_TEMP'],'pip.log').read_text(errors='replace')[-2500:]
+          print('::error::PIP_FAILURE '+s.replace('%','%25').replace('\n','%0A').replace('\r','%0D'))
+          PY
+            exit 1
+          fi
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - name: Prepare fixed subscription and unlock-only config
         env:
