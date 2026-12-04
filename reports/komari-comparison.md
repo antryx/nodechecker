@@ -1,5 +1,7 @@
 # Komari-Plugin-UnlockTest 与 node-checker：历史探针结果重放及插件离线审查
 
+> 本文是先前的离线审查，进度及数据均为当时快照。随后已补做两份订阅的实时 provider 适配测试，详见 [实时对照报告](komari-live-comparison.md)；完整 Komari Agent/CLI 端到端测试仍未完成。
+
 ## 进度、范围与版本
 
 - **21/41 已形成对照或审查，其中 17/41 有订阅实测**。本项目只重放历史证据，不计作新的订阅实测；ProxyKit 的一份订阅仅部分匹配。
