@@ -9,6 +9,11 @@ permissions:
 jobs:
   evidence:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        subscription: [v2rayfree, shaoyouvip]
+    env:
+      SUBSCRIPTION_NAME: ${{ matrix.subscription }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -18,8 +23,8 @@ jobs:
       - name: Emit complete evidence in compact shards
         run: |
           python3 - <<'PY'
-          import json,pathlib
-          for group in sorted(pathlib.Path('data').glob('ipcheck-comparison-*')):
+          import json,pathlib,os
+          for group in sorted(pathlib.Path('data').glob('ipcheck-comparison-' + os.environ['SUBSCRIPTION_NAME'])):
               files=list(group.rglob('ipcheck-summary.json'))
               assert len(files)==1, (group,files)
               doc=json.loads(files[0].read_text()); summary=doc['summary']; targets=doc['targets']
