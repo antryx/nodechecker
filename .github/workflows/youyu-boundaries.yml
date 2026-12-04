@@ -1,0 +1,28 @@
+name: YouYu offline connectivity status boundaries
+on:
+  push:
+    paths:
+      - '.github/workflows/youyu-boundaries.yml'
+      - '.github/scripts/youyu_boundary/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boundaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: nodechecker
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: fishknowsss/YouYu
+          ref: feabb25a1bed8a4bb1d4bf23eb60b2d8697b8bdb
+          path: youyu
+          persist-credentials: false
+      - name: Build and test synthetic responses
+        run: |
+          cp nodechecker/.github/scripts/youyu_boundary/boundary.ts youyu/comparison-boundary.ts
+          npx --yes --package=esbuild@0.25.12 esbuild youyu/comparison-boundary.ts --bundle --platform=node --format=cjs --outfile="$RUNNER_TEMP/boundary.cjs"
+          node "$RUNNER_TEMP/boundary.cjs"
