@@ -11,7 +11,14 @@ insert = r'''
 		kind := "claude"
 		trusted := resp.Request != nil && resp.Request.URL != nil && strings.EqualFold(resp.Request.URL.Hostname(), "claude.ai")
 		host := "other"
+		path := "other"
 		if resp.Request != nil && resp.Request.URL != nil {
+			switch strings.ToLower(resp.Request.URL.Path) {
+			case "", "/": path = "root"
+			case "/login", "/login/": path = "login"
+			case "/new", "/new/": path = "new"
+			case "/unavailable", "/unavailable/": path = "unavailable"
+			}
 			switch strings.ToLower(resp.Request.URL.Hostname()) {
 			case "claude.ai": host = "claude_ai"
 			case "www.claude.ai": host = "www_claude_ai"
@@ -37,7 +44,7 @@ insert = r'''
 			if m := reGeminiEdHLke.FindSubmatch(data); len(m) > 1 { ed = string(m[1]) }
 			if m := reGeminiXgpeRd.FindSubmatch(data); len(m) > 1 { xg = string(m[1]) }
 		}
-		fmt.Fprintf(os.Stderr, "AI_FP kind=%s status=%d host=%s trusted=%t challenge=%t region=%s ed=%s xg=%s claude_marker=%t login_marker=%t\n", kind, resp.StatusCode, host, trusted, challenge, region, ed, xg, strings.Contains(lower, "claude"), strings.Contains(lower, "sign in") || strings.Contains(lower, "log in") || strings.Contains(lower, "login") || strings.Contains(lower, "__next_data__"))
+		fmt.Fprintf(os.Stderr, "AI_FP kind=%s status=%d host=%s path=%s trusted=%t challenge=%t region=%s ed=%s xg=%s claude_marker=%t login_marker=%t\n", kind, resp.StatusCode, host, path, trusted, challenge, region, ed, xg, strings.Contains(lower, "claude"), strings.Contains(lower, "sign in") || strings.Contains(lower, "log in") || strings.Contains(lower, "login") || strings.Contains(lower, "__next_data__"))
 	}
 '''
 assert s.count(needle) == 1
