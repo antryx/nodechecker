@@ -3,7 +3,9 @@ on:
   push:
     paths:
       - '.github/workflows/subscheck-comparison.yml'
-      - '.github/scripts/subscheck/**'
+      - '.github/scripts/subscheck/main.go'
+      - '.github/scripts/subscheck/probe.py'
+      - '.github/scripts/subscheck/summary.py'
   workflow_dispatch:
 permissions:
   contents: read
