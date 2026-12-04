@@ -21,6 +21,8 @@ func TestDisneyDeviceEvidence(t *testing.T) {
 		{"not supported", `{"refresh_token":"test"}`, `{"extensions":{"sdk":{"session":{"inSupportedLocation":false}}}}`, 200, StatusLocked},
 		{"explicit forbidden", `{"errors":[{"code":"forbidden-location"}]}`, "", 400, StatusLocked},
 		{"generic forbidden", `Forbidden`, "", 403, StatusError},
+		{"challenge with marker", `Just a moment cf_chl forbidden-location`, "", 403, StatusError},
+		{"rate limited with marker", `forbidden-location`, "", 429, StatusError},
 		{"missing field", `{"refresh_token":"test"}`, `{"extensions":{"sdk":{"session":{"location":{"countryCode":"JP"}}}}}`, 200, StatusError},
 		{"graphql errors", `{"refresh_token":"test"}`, `{"errors":[{}],"extensions":{"sdk":{"session":{"inSupportedLocation":true}}}}`, 200, StatusError},
 	} {

@@ -117,7 +117,7 @@ func TestClaudeChallengeUnknownAndBlocked(t *testing.T) {
 		{"challenge success code", 200, "Just a moment... cf_chl", StatusError},
 		{"ambiguous forbidden", 403, "forbidden", StatusError},
 		{"limited region", 200, "app-unavailable-in-region", StatusLocked},
-		{"normal", 200, "login", StatusUnlocked},
+		{"normal", 200, "<title>Claude</title><form>Sign in</form>", StatusUnlocked},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

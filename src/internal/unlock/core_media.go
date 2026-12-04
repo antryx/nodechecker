@@ -104,6 +104,11 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (
 		finalURL = resp.Request.URL.String()
 	}
 
+	u, parseErr := url.Parse(finalURL)
+	if parseErr != nil || !strings.EqualFold(u.Hostname(), "www.netflix.com") {
+		return 0, "", fmt.Errorf("Netflix 重定向到其他站点，无法确认可用性")
+	}
+
 	region = parseNetflixRegionURL(origHeader)
 	if region == "" {
 		region = parseNetflixRegionURL(finalURL)
@@ -131,6 +136,9 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (
 
 	if strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
 		return 0, region, fmt.Errorf("Netflix 返回验证页，无法确认可用性")
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusForbidden {
+		return 0, region, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
 	}
 	if strings.Contains(lower, "nsez-403") {
 		return http.StatusForbidden, region, nil
@@ -174,7 +182,10 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 	if err != nil {
 		return fmtErr(err)
 	}
-	if strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
+	if strings.Contains(strings.ToLower(string(body)), "cf_chl") || strings.Contains(strings.ToLower(string(body)), "just a moment") {
+		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
+	}
+	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
 		return fmtLocked()
 	}
 	var device struct {
@@ -189,7 +200,10 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 	if err != nil {
 		return fmtErr(err)
 	}
-	if strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
+	if strings.Contains(strings.ToLower(string(body)), "cf_chl") || strings.Contains(strings.ToLower(string(body)), "just a moment") {
+		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
+	}
+	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
 		return fmtLocked()
 	}
 	var token struct {
@@ -204,7 +218,10 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 	if err != nil {
 		return fmtErr(err)
 	}
-	if strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
+	if strings.Contains(strings.ToLower(string(body)), "cf_chl") || strings.Contains(strings.ToLower(string(body)), "just a moment") {
+		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
+	}
+	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
 		return fmtLocked()
 	}
 	var response struct {
@@ -250,15 +267,15 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 	if strings.Contains(lowerBody, "cf_chl") || strings.Contains(lowerBody, "just a moment") {
 		return fmtErr(fmt.Errorf("YouTube 返回验证页，无法确认可用性"))
 	}
-	if strings.Contains(finalURL, "www.google.cn") || strings.Contains(bodyStr, "www.google.cn") {
-		return fmtLocked()
+	u, parseErr := url.Parse(finalURL)
+	if parseErr != nil || !strings.EqualFold(u.Hostname(), "www.youtube.com") {
+		return fmtErr(fmt.Errorf("YouTube 重定向到其他站点，无法确认可用性"))
 	}
 
-	isPremium := strings.Contains(bodyStr, "ad-free") ||
-		strings.Contains(bodyStr, "YouTube and YouTube Music ad-free") ||
-		strings.Contains(bodyStr, "Get YouTube Premium") ||
-		strings.Contains(bodyStr, "Try it free") ||
-		strings.Contains(bodyStr, "YouTube Premium")
+	// 通用营销文字或地区码不能证明这是有效的 YouTube Premium 页面。
+	isYouTubePage := strings.Contains(bodyStr, "ytInitialData") || strings.Contains(bodyStr, "ytcfg.set") || strings.Contains(bodyStr, `"INNERTUBE_CONTEXT"`)
+	isPremium := isYouTubePage && (strings.Contains(bodyStr, "YouTube Premium") ||
+		strings.Contains(bodyStr, "YouTube and YouTube Music ad-free"))
 	isNotAvailable := strings.Contains(bodyStr, "YouTube Premium is not available in your country") ||
 		strings.Contains(bodyStr, "not available in your country")
 
@@ -267,13 +284,13 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 		region = string(m[1])
 	}
 	if region == "CN" {
-		return fmtLocked()
+		return fmtErr(fmt.Errorf("YouTube 地区码不能单独证明限制"))
 	}
 
-	if isNotAvailable || !isPremium {
+	if isNotAvailable && isYouTubePage {
 		if gCountry := env.GetGoogleCountry(ctx); gCountry != "" {
 			if gCountry == "CN" {
-				return fmtLocked()
+				return fmtErr(fmt.Errorf("YouTube 地区码不能单独证明限制"))
 			}
 			if region == "" {
 				region = gCountry
@@ -285,6 +302,9 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("YouTube 页面缺少可用性证据"))
 	}
 
+	if !isPremium {
+		return fmtErr(fmt.Errorf("YouTube 页面缺少可用性证据"))
+	}
 	if region == "" {
 		region = env.GetGoogleCountry(ctx)
 	}

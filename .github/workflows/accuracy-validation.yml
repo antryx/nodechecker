@@ -1,0 +1,46 @@
+name: Accuracy validation
+on:
+  push:
+    paths:
+      - 'src/internal/unlock/**'
+      - '.github/workflows/accuracy-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Output formatted changed files as annotations if necessary
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib, subprocess
+          for name in ['core_ai.go', 'core_media.go', 'accuracy_regression_test.go', 'media_evidence_test.go', 'review_regression_test.go']:
+              p = pathlib.Path('src/internal/unlock') / name
+              formatted = subprocess.check_output(['gofmt', str(p)])
+              if p.read_bytes() != formatted:
+                  b64 = base64.b64encode(formatted).decode()
+                  for i in range(0, len(b64), 4000):
+                      print(f'::notice::GOFMT {name} {i//4000} {b64[i:i+4000]}')
+          PY
+      - name: Run accuracy tests with race detector
+        working-directory: src
+        shell: bash
+        run: |
+          set -o pipefail
+          go test -race ./internal/unlock -run 'TestAccuracy|TestDisneyDeviceEvidence|TestClaudeChallenge|TestNetflixLate' -count=1 2>&1 | tee "$RUNNER_TEMP/accuracy.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            while IFS= read -r line; do echo "::error::${line//'%'/'%25'}"; done < <(tail -40 "$RUNNER_TEMP/accuracy.log")
+          fi
+          exit "$rc"

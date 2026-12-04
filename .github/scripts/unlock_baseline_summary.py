@@ -10,6 +10,7 @@ import re
 root = Path(os.environ['RUNNER_TEMP'])
 name = os.environ['SUBSCRIPTION_NAME']
 counts = collections.Counter()
+by_platform = collections.defaultdict(collections.Counter)
 nodes = []
 for path in sorted((root / 'diagnostics').glob('**/node-traces/*.json')):
     trace = json.loads(path.read_text(encoding='utf-8'))
@@ -21,6 +22,7 @@ for path in sorted((root / 'diagnostics').glob('**/node-traces/*.json')):
         if outcome not in {'unlocked', 'observed', 'restricted', 'network_error', 'skipped', 'unknown'}:
             outcome = 'unknown'
         counts[outcome] += 1
+        by_platform[platform][outcome] += 1
         checks.append({'platform': platform, 'outcome': outcome})
     nodes.append({'index': trace['index'], 'checks': checks,
                   'kernel_log_lines': len(trace.get('kernel_logs', []))})
@@ -36,6 +38,7 @@ summary = {
     'csv_files': len(reports), 'csv_rows': len(rows) if reports else None, 'trace_nodes': len(nodes),
     'nodes_with_checks': sum(bool(n['checks']) for n in nodes),
     'outcomes': dict(counts),
+    'by_platform': {k: dict(v) for k, v in sorted(by_platform.items())},
     'kernel_log_lines': sum(n['kernel_log_lines'] for n in nodes),
     'trace_platform_records': sum(len(n['checks']) for n in nodes),
 }

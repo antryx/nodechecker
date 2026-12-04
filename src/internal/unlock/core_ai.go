@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/goccy/go-json"
+	"github.com/biter777/countries"
 )
 
 // OpenAI 明确不提供服务的国家/地区集合（ISO-2）
@@ -272,13 +274,17 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 		},
 	}
 
-	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://gemini.google.com/", nil, nil, 1024*1024)
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://gemini.google.com/", nil, nil, 1024*1024)
 	if err != nil {
 		return fmtErr(err)
 	}
 
 	if botDetected {
 		return fmtErr(fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
+	}
+	u, parseErr := url.Parse(finalURL)
+	if parseErr != nil || !strings.EqualFold(u.Hostname(), "gemini.google.com") {
+		return fmtErr(fmt.Errorf("Gemini 重定向到其他站点，无法确认可用性"))
 	}
 
 	if code != http.StatusOK {
@@ -289,34 +295,29 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
 	}
 
-	m := reGeminiRegion.FindSubmatch(body)
-	if len(m) > 1 {
-		a3 := string(m[1])
-		if !geminiBlockedAlpha3[a3] {
-			return fmtUnlocked(a3)
+// 地区代码和静态地区表本身不是服务可用/限制证据。只有匹配完整
+	// 功能开关的正向值才作网页可用推断；矛盾或未知地区保留未知。
+	region := ""
+	if m := reGeminiRegion.FindSubmatch(body); len(m) > 1 {
+		region = string(m[1])
+		country := countries.ByName(region)
+		if country == countries.Unknown || country.Alpha3() != region {
+			return fmtErr(fmt.Errorf("Gemini 页面地区代码无效"))
 		}
-		// 即使在封锁表中，若两个完整功能开关均为 true，视为疑似已解封
-		if matchSubTrue(reGeminiEdHLke, body) && matchSubTrue(reGeminiXgpeRd, body) {
-			return Result{Status: StatusUnlocked, Region: a3, Note: "疑似"}
+		if geminiBlockedAlpha3[region] {
+			return fmtErr(fmt.Errorf("Gemini 地区 %s 需进一步确认，静态名单不构成限制证据", region))
 		}
-		return fmtLocked()
 	}
-
-	// 兼容旧版特征串
-	if strings.Contains(string(body), "45631641,null,true") {
-		gCountry := env.GetGoogleCountry(ctx)
-		if gCountry != "" {
-			return fmtUnlocked(alpha2ToAlpha3(gCountry))
-		}
-		return fmtUnlocked("")
+	ed := reGeminiEdHLke.FindSubmatch(body)
+	xg := reGeminiXgpeRd.FindSubmatch(body)
+	if (len(ed) > 1 && string(ed[1]) == "false") || (len(xg) > 1 && string(xg[1]) == "false") {
+		return fmtErr(fmt.Errorf("Gemini 页面功能标记不明确"))
+	}
+	if (len(ed) > 1 && string(ed[1]) == "true") || (len(xg) > 1 && string(xg[1]) == "true") {
+		return Result{Status: StatusUnlocked, Region: region, Evidence: "Gemini 页面功能标记为真；未验证登录和对话"}
 	}
 
 	return fmtErr(fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
-}
-
-func matchSubTrue(re *regexp.Regexp, body []byte) bool {
-	m := re.FindSubmatch(body)
-	return len(m) > 1 && string(m[1]) == "true"
 }
 
 // detectClaude 检测 Anthropic Claude 区域解锁情况
@@ -327,25 +328,30 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	if err != nil {
 		return fmtErr(err)
 	}
-	lowerURL := strings.ToLower(finalURL)
-	lowerBody := strings.ToLower(string(body))
-	if strings.Contains(lowerURL, "unavailable") ||
-		strings.Contains(lowerBody, "app-unavailable-in-region") ||
-		strings.Contains(lowerBody, "unavailable in your region") {
+lowerBody := strings.ToLower(string(body))
+	// 挑战和通用错误页不因出现地区字样就当成明确限制。
+	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
+		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}
+	}
+	u, parseErr := url.Parse(finalURL)
+	trustedHost := parseErr == nil && strings.EqualFold(u.Hostname(), "claude.ai")
+	if (code == http.StatusOK || code == http.StatusForbidden) && trustedHost &&
+		(strings.Contains(strings.ToLower(u.Path), "unavailable") || strings.Contains(lowerBody, "app-unavailable-in-region") || strings.Contains(lowerBody, "unavailable in your region")) {
 		return fmtLocked()
+	}
+	if code != http.StatusOK || !trustedHost {
+		return Result{Status: StatusError, Reason: "http_error", Err: fmt.Errorf("Claude 登录页 HTTP %d 或目标不明，无法确认网页可用性", code)}
 	}
 	if loc == "" {
 		loc = env.LandingCountry
 	}
-	// 挑战页只能证明受到验证，不能推断已解锁或地区被封。
-	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
-		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}
-	}
 	if claudeBlockedCountries[loc] {
 		return Result{Status: StatusError, Reason: "static_region_inconclusive", Err: fmt.Errorf("Claude 地区 %s 需进一步确认，静态名单不构成限制证据", loc)}
 	}
-	if code == http.StatusOK {
-		return Result{Status: StatusUnlocked, Region: loc, Evidence: "Claude 登录页返回 HTTP 200，未验证登录和对话"}
+	// HTTP 200、通用错误页或单独的“login”均不足以证明是 Claude 登录页。
+	if !strings.Contains(lowerBody, "claude") ||
+		!(strings.Contains(lowerBody, "sign in") || strings.Contains(lowerBody, "log in") || strings.Contains(lowerBody, "login") || strings.Contains(lowerBody, "__next_data__")) {
+		return Result{Status: StatusError, Reason: "invalid_response", Err: fmt.Errorf("Claude 登录页缺少可验证的页面标记")}
 	}
-	return Result{Status: StatusError, Reason: "http_error", Err: fmt.Errorf("Claude 登录页 HTTP %d，无法确认网页可用性", code)}
+	return Result{Status: StatusUnlocked, Region: loc, Evidence: "Claude 登录页含页面标记，未验证登录和对话"}
 }
