@@ -1,0 +1,28 @@
+name: OpenAI-Checker offline geographic verdict boundaries
+on:
+  push:
+    paths:
+      - '.github/workflows/openaichecker-offline.yml'
+      - '.github/scripts/openaichecker/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: nodechecker
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: liandu2024/OpenAI-Checker
+          ref: 8f2ea424d683c23c9f89f893b162db1cd9aa3ed2
+          path: openaichecker
+          persist-credentials: false
+      - name: Run original functions with synthetic inputs only
+        run: |
+          bash -n openaichecker/openai.sh nodechecker/.github/scripts/openaichecker/offline.sh
+          NO_COLOR=1 timeout 60 bash nodechecker/.github/scripts/openaichecker/offline.sh "$PWD/openaichecker/openai.sh"
+          echo '::notice::Offline synthetic checks passed; no subscription, online IP/geo detection, or real OpenAI request was performed.'
