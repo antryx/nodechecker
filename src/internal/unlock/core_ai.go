@@ -334,9 +334,13 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}
 	}
 	u, parseErr := url.Parse(finalURL)
-	trustedHost := parseErr == nil && strings.EqualFold(u.Hostname(), "claude.ai")
-	if (code == http.StatusOK || code == http.StatusForbidden) && trustedHost &&
-		(strings.Contains(strings.ToLower(u.Path), "unavailable") || strings.Contains(lowerBody, "app-unavailable-in-region") || strings.Contains(lowerBody, "unavailable in your region")) {
+	trustedHost := parseErr == nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "claude.ai")
+	// claude.ai 的官方地区提示可能重定向到 claude.com 的专用页面。
+	// 仅信任精确 HTTPS 主机和路径；其他 claude.com 页面不是登录成功证据。
+	officialRegionPage := parseErr == nil && strings.EqualFold(u.Scheme, "https") &&
+		strings.EqualFold(u.Hostname(), "claude.com") && strings.EqualFold(strings.TrimSuffix(u.Path, "/"), "/app-unavailable-in-region")
+	if (code == http.StatusOK || code == http.StatusForbidden) && (officialRegionPage || (trustedHost &&
+		(strings.Contains(strings.ToLower(u.Path), "unavailable") || strings.Contains(lowerBody, "app-unavailable-in-region") || strings.Contains(lowerBody, "unavailable in your region")))) {
 		return fmtLocked()
 	}
 	if code != http.StatusOK || !trustedHost {

@@ -122,3 +122,42 @@ func TestAccuracyForeignRedirects(t *testing.T) {
 		})
 	}
 }
+
+func TestAccuracyClaudeOfficialRegionRedirect(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, body string
+		code               int
+		want               Status
+	}{
+		{"official region page", "https://claude.com/app-unavailable-in-region", "App unavailable", 200, StatusLocked},
+		{"official path with query", "https://claude.com/app-unavailable-in-region?locale=en", "App unavailable", 200, StatusLocked},
+		{"unrelated marketing page", "https://claude.com/", "Claude login", 200, StatusError},
+		{"lookalike domain", "https://claude.com.example/app-unavailable-in-region", "App unavailable", 200, StatusError},
+		{"rate limit", "https://claude.com/app-unavailable-in-region", "rate limited", 429, StatusError},
+		{"challenge", "https://claude.com/app-unavailable-in-region", "Just a moment cf_chl", 403, StatusError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Host == "claude.ai" && r.URL.Path == "/login" {
+					http.Redirect(w, r, tc.target, http.StatusFound)
+					return
+				}
+				if r.URL.Path == "/cdn-cgi/trace" {
+					_, _ = io.WriteString(w, "loc=US\n")
+					return
+				}
+				w.WriteHeader(tc.code)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			tr := srv.Client().Transport.(*http.Transport).Clone()
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			tr.DialContext = redirectToLocalServer(srv)
+			defer tr.CloseIdleConnections()
+			got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr})
+			if got.Status != tc.want {
+				t.Fatalf("got %+v want %v", got, tc.want)
+			}
+		})
+	}
+}

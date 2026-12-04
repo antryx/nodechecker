@@ -72,7 +72,7 @@ jobs:
           python3 - <<'PY'
           import collections, json, os, pathlib, re
           root = pathlib.Path(os.environ['RUNNER_TEMP'])
-          pattern = re.compile(r'AI_FP kind=(claude|gemini) status=\d{3} host=(other|claude_ai|www_claude_ai|claude_com|www_claude_com|anthropic_com|www_anthropic_com|console_anthropic_com|google_accounts|gemini_google) path=(other|root|login|new|unavailable) trusted=(true|false) challenge=(true|false) region=(absent|static-listed|other) ed=(absent|true|false) xg=(absent|true|false) claude_marker=(true|false) login_marker=(true|false)')
+          pattern = re.compile(r'AI_FP kind=(claude|gemini) status=\d{3} host=(other|claude_ai|www_claude_ai|claude_com|www_claude_com|anthropic_com|www_anthropic_com|console_anthropic_com|google_accounts|gemini_google) path=(other|root|login|new|unavailable|region_unavailable) trusted=(true|false) challenge=(true|false) region=(absent|static-listed|other) ed=(absent|true|false) xg=(absent|true|false) claude_marker=(true|false) login_marker=(true|false)')
           counts = collections.Counter(line for line in (root/'raw-run.log').read_text(errors='replace').splitlines() if pattern.fullmatch(line))
           print('::notice::PUBLIC_AI_FINGERPRINT '+json.dumps(dict(counts), separators=(',', ':')))
           PY

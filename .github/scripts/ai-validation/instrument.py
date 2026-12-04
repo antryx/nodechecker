@@ -18,6 +18,7 @@ insert = r'''
 			case "/login", "/login/": path = "login"
 			case "/new", "/new/": path = "new"
 			case "/unavailable", "/unavailable/": path = "unavailable"
+			case "/app-unavailable-in-region", "/app-unavailable-in-region/": path = "region_unavailable"
 			}
 			switch strings.ToLower(resp.Request.URL.Hostname()) {
 			case "claude.ai": host = "claude_ai"
