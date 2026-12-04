@@ -1,0 +1,27 @@
+name: Egern synthetic unlock boundaries
+on:
+  push:
+    paths:
+      - '.github/workflows/egern-boundaries.yml'
+      - '.github/scripts/egern_boundary/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  boundaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: nodechecker
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: jiegebuy/egern-web-speed-widget
+          ref: 32c810f9a31cf451810af3e001a831b988211ff8
+          path: egern
+          persist-credentials: false
+      - name: Test synthetic responses without external requests
+        run: |
+          node nodechecker/.github/scripts/egern/boundary.mjs "$PWD/egern/scripts/unlock.js"
+          node nodechecker/.github/scripts/egern_boundary/boundary.mjs "$PWD/egern/scripts/unlock.js"
