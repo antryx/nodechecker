@@ -169,7 +169,7 @@ unlock:
     - "claude"           # Claude
 
     # --- 流媒体与综合平台 ---
-    - "youtube"          # YouTube (含送中识别；无会员时标记 √(无会员))
+    - "youtube"          # YouTube (页面证据不足时为 -；无会员时标记 √(无会员))
     - "tiktok"           # TikTok
     - "netflix"           # Netflix
     - "bilibili_cn"      # B站大陆

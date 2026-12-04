@@ -3,11 +3,13 @@ package preflight
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/metacubex/mihomo/component/resolver"
@@ -193,5 +195,32 @@ func TestSummaryEmptyWithoutHosts(t *testing.T) {
 	}
 	if s := (Result{Hosts: 7, Unreachable: []string{"a", "b", "c", "d", "e", "f"}}).Summary(); !strings.Contains(s, "等 6 个") {
 		t.Errorf("long list should be abbreviated: %q", s)
+	}
+}
+
+// 写入可并行进行，但读取必须等 Run / 所有写入结束。
+func TestConcurrentPinHost(t *testing.T) {
+	ips := []netip.Addr{netip.MustParseAddr("192.0.2.1")}
+	var wg sync.WaitGroup
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if err := pinHost(fmt.Sprintf("pin-test-%d-%d.invalid", i, j), ips); err != nil {
+					t.Error(err)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < 32; i++ {
+		for j := 0; j < 20; j++ {
+			host := fmt.Sprintf("pin-test-%d-%d.invalid", i, j)
+			hv, ok := resolver.DefaultHosts.Search(host, false)
+			if !ok || !slices.Equal(hv.IPs, ips) {
+				t.Errorf("missing or incorrect pinned host %s", host)
+			}
+		}
 	}
 }
