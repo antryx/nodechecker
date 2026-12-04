@@ -12,6 +12,7 @@ import (
  "strconv"
  "strings"
  "time"
+ "sync/atomic"
 
  "github.com/gorilla/websocket"
  "github.com/miaokobot/miaospeed/interfaces"
@@ -47,7 +48,8 @@ func main(){
  bad:=r;bad.Nodes=[]interfaces.SlaveRequestNode{badNode()};badProgress,badResult,badErr:=execute(bad,token);if badErr!=""||badResult==nil||len(badProgress)!=1 {die("bad proxy task failed")};neg:=matrix(badProgress[0].Record);for _,n:=range names {if strings.Contains(neg[n],"解锁") || neg[n]=="" {die("bad proxy positive or missing")}}
  // Controlled local endpoint, not an external service. Demonstrates explicit
  // useHost bypass versus normal failed proxy, plus an engine exception.
- local:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(204)}));defer local.Close()
+ var hits atomic.Int32
+ local:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){hits.Add(1);w.WriteHeader(204)}));defer local.Close()
  e:=reqBase();e.Nodes=[]interfaces.SlaveRequestNode{badNode()}
  addr:=strings.TrimPrefix(local.URL,"http://")
  addScript(&e,"proxied",`function handler(){let r=netcat(`+strconv.Quote(addr)+`,"GET / HTTP/1.0\r\n\r\n",{timeout:1000,retry:1});return r.error ? 'ERROR' : 'OK'}`)
@@ -55,10 +57,14 @@ func main(){
  addScript(&e,"fetchhost",`function handler(){let r=fetch(`+strconv.Quote(local.URL)+`,{useHost:true,timeout:1000,retry:1});return r ? String(r.statusCode) : 'NULL'}`)
  addScript(&e,"throw",`function handler(){throw new Error('synthetic')}`)
  ep,er,ee:=execute(e,token);if ee!=""||er==nil||len(ep)!=1 {die("edge task failed")};ev:=matrix(ep[0].Record);if ev["proxied"]!="ERROR"||ev["host"]!="OK"||ev["fetchhost"]!="NULL"||ev["throw"]!="EMPTY" {die("unexpected edge result")}
+ before:=hits.Load()
+ extra:=reqBase();extra.Nodes=[]interfaces.SlaveRequestNode{badNode()};addScript(&extra,"chosen",`function handler(){return 'CHOSEN'}`)
+ extra.Configs.Scripts=append(extra.Configs.Scripts,interfaces.Script{ID:"not-selected",Type:interfaces.STypeMedia,Content:`function handler(){netcat(`+strconv.Quote(addr)+`,"GET / HTTP/1.0\r\n\r\n",{useHost:true,timeout:1000,retry:1});return 'HIDDEN'}`,TimeoutMillis:30000})
+ xp,xr,xe:=execute(extra,token);if xe!=""||xr==nil||len(xp)!=1||matrix(xp[0].Record)["chosen"]!="CHOSEN"||hits.Load()!=before+1 {die("unselected script observation failed")}
  progress,result,err:=execute(r,token);if err!=""||result==nil||len(progress)!=len(ids)||len(result.Results)!=len(ids){die("batch incomplete")}
  rows:=make([]map[string]any,len(ids)); seen:=map[int]bool{}; mismatch:=0
- for _,p:=range progress {if p.Index<0||p.Index>=len(ids)||seen[p.Index]{die("progress index invalid")};seen[p.Index]=true;expected:=fmt.Sprintf("audit-%03d",ids[p.Index].Index);valid:=p.Record.ProxyInfo.Name==expected;vals:=matrix(p.Record);if len(vals)!=len(names){die("matrix count invalid")}; rows[p.Index]=map[string]any{"index":ids[p.Index].Index,"valid_vendor_identity":valid,"values":vals};if !valid {mismatch++}}
+ for _,p:=range progress {if p.Index<0||p.Index>=len(ids)||seen[p.Index]{die("progress index invalid")};seen[p.Index]=true;expected:=fmt.Sprintf("audit-%03d",ids[p.Index].Index);valid:=p.Record.ProxyInfo.Name==expected;vals:=matrix(p.Record);if len(vals)!=len(names){die("matrix count invalid")}; rows[p.Index]=map[string]any{"index":ids[p.Index].Index,"valid_vendor_identity":valid,"node_type":clean(fmt.Sprint(proxies.Proxies[p.Index]["type"])),"values":vals};if !valid {mismatch++}}
  finalOrder:=[]int{};for _,slot:=range result.Results {var idx int;if _,e:=fmt.Sscanf(slot.ProxyInfo.Name,"audit-%d",&idx);e!=nil{idx=0};finalOrder=append(finalOrder,idx)}
- out:=map[string]any{"subscription":os.Getenv("SUBSCRIPTION_NAME"),"nodes":len(ids),"progress_count":len(progress),"final_count":len(result.Results),"invalid_vendor_identity":mismatch,"final_order":finalOrder,"bad_signature_rejected":true,"speed_disabled_rejected":true,"bad_proxy":neg,"edge":ev,"rows":rows}
+ out:=map[string]any{"subscription":os.Getenv("SUBSCRIPTION_NAME"),"nodes":len(ids),"progress_count":len(progress),"final_count":len(result.Results),"invalid_vendor_identity":mismatch,"final_order":finalOrder,"bad_signature_rejected":true,"speed_disabled_rejected":true,"unselected_script_executed":true,"bad_proxy":neg,"edge":ev,"rows":rows}
  b,_:=json.Marshal(out);if os.WriteFile(filepath.Join(os.Getenv("RUNNER_TEMP"),"backend-result.json"),b,0600)!=nil {die("save failed")}
 }

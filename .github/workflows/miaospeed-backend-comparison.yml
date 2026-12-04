@@ -73,8 +73,8 @@ jobs:
           : > miaospeed/preconfigs/embeded/miaokoCA/miaoko.key
           cp /etc/ssl/certs/ca-certificates.crt miaospeed/preconfigs/embeded/ca-certificates.crt
           mkdir -p miaospeed/auditclient
-          cp nodechecker/.github/scripts/miaospeed_backend/main.go miaospeed/auditclient/main.go
-          (cd miaospeed && go build -o "$RUNNER_TEMP/miaospeed" . && go build -o "$RUNNER_TEMP/miao-client" ./auditclient)
+          cp nodechecker/.github/scripts/miaospeed_backend/*.go miaospeed/auditclient/
+          (cd miaospeed && go build -o "$RUNNER_TEMP/miaospeed" . && go build -o "$RUNNER_TEMP/miao-client" ./auditclient && go test -v ./auditclient)
           "$RUNNER_TEMP/export" "$RUNNER_TEMP/snapshot" "$RUNNER_TEMP/converted-clash.json" "$RUNNER_TEMP/identities.json"
       - name: Run node-checker baseline with diagnostics
         run: |
