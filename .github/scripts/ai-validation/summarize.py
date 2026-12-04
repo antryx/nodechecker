@@ -17,7 +17,7 @@ for mode in ['current', 'main']:
                     'fingerprints': {}}
     all_nodes[mode] = {n['index']: {c['platform']: c['outcome'] for c in n['checks']} for n in safe['nodes']}
     # Only the following pre-declared schema is allowed out of the raw log.
-    pattern = re.compile(r'AI_FP kind=(claude|gemini) status=(\d{3}) trusted=(true|false) challenge=(true|false) region=(absent|static-listed|other) ed=(absent|true|false) xg=(absent|true|false) claude_marker=(true|false) login_marker=(true|false)')
+    pattern = re.compile(r'AI_FP kind=(claude|gemini) status=(\d{3}) host=(other|claude_ai|www_claude_ai|claude_com|www_claude_com|anthropic_com|www_anthropic_com|console_anthropic_com|google_accounts|gemini_google) trusted=(true|false) challenge=(true|false) region=(absent|static-listed|other) ed=(absent|true|false) xg=(absent|true|false) claude_marker=(true|false) login_marker=(true|false)')
     counts = collections.Counter()
     for line in (directory / 'raw.log').read_text(errors='replace').splitlines():
         match = pattern.fullmatch(line)
