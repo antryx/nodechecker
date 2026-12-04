@@ -70,3 +70,52 @@ jobs:
             if [ "$rc" -ne 0 ]; then echo "::error::$mode checker failed with exit $rc"; exit "$rc"; fi
           done
           python3 .github/scripts/ai-validation/summarize.py
+  direct-control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Run detectors using runner direct network as a control
+        run: |
+          python3 .github/scripts/ai-validation/instrument.py
+          cat > src/internal/unlock/live_control_test.go <<'GOTEST'
+          package unlock
+
+          import (
+              "context"
+              "fmt"
+              "net/http"
+              "testing"
+              "time"
+          )
+
+          func TestLiveDirectAIControl(t *testing.T) {
+              tr := &http.Transport{Proxy: nil}
+              defer tr.CloseIdleConnections()
+              env := &SharedEnv{BaseTransport: tr}
+              for _, item := range []struct {
+                  name string
+                  detect func(context.Context, *SharedEnv) Result
+              }{{"claude", detectClaude}, {"gemini", detectGemini}} {
+                  ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+                  result := item.detect(ctx, env)
+                  cancel()
+                  fmt.Printf("DIRECT_CONTROL platform=%s status=%d\n", item.name, result.Status)
+              }
+          }
+          GOTEST
+          (cd src && go test ./internal/unlock -run '^TestLiveDirectAIControl$' -count=1 -v) > "$RUNNER_TEMP/control.log" 2>&1
+          python3 - <<'PY'
+          import os, pathlib, re
+          lines = pathlib.Path(os.environ['RUNNER_TEMP'], 'control.log').read_text().splitlines()
+          for line in lines:
+              if re.fullmatch(r'DIRECT_CONTROL platform=(claude|gemini) status=[0-3]', line) or re.fullmatch(r'AI_FP kind=(claude|gemini) status=\d{3} trusted=(true|false) challenge=(true|false) region=(absent|static-listed|other) ed=(absent|true|false) xg=(absent|true|false) claude_marker=(true|false) login_marker=(true|false)', line):
+                  print('::notice::' + line)
+          PY
