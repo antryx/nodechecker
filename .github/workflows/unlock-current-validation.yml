@@ -53,11 +53,11 @@ jobs:
       - name: Build node-checker
         working-directory: src
         run: go build -o "$RUNNER_TEMP/node-checker" .
-      - name: Run unlock-only baseline with diagnostics
+      - name: Run unlock checks with preflight and diagnostics
         shell: bash
         run: |
           set +e
-          "$RUNNER_TEMP/node-checker" -c "$RUNNER_TEMP/config.yaml" -f "$RUNNER_TEMP/snapshot" -o "$RUNNER_TEMP/report.csv" -debug -crash-log -no-progress -no-color -no-preflight -no-retry > "$RUNNER_TEMP/raw-run.log" 2>&1
+          "$RUNNER_TEMP/node-checker" -c "$RUNNER_TEMP/config.yaml" -f "$RUNNER_TEMP/snapshot" -o "$RUNNER_TEMP/report.csv" -debug -crash-log -no-progress -no-color -no-retry > "$RUNNER_TEMP/raw-run.log" 2>&1
           rc=$?
           echo "$rc" > "$RUNNER_TEMP/exit-code"
           exit "$rc"

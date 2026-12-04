@@ -41,6 +41,13 @@ for path in sorted((root / 'diagnostics').glob('**/node-traces/*.json')):
         checks.append({'platform': platform, 'outcome': outcome})
     nodes.append({'index': trace['index'], 'checks': checks,
                   'kernel_log_lines': len(trace.get('kernel_logs', []))})
+# Publish counts only, never the host names in the preflight summary.
+preflight_counts = None
+raw_log = root / 'raw-run.log'
+if raw_log.exists():
+    match = re.search(r'服务器域名 (\d+) 个 → 锁定可达 IP (\d+) 个', raw_log.read_text(encoding='utf-8', errors='replace'))
+    if match:
+        preflight_counts = {'hosts': int(match.group(1)), 'pinned': int(match.group(2))}
 reports = list(root.glob('**/*.csv'))
 rows = []
 for report in reports:
@@ -52,6 +59,7 @@ summary = {
     'exit_code': int((root / 'exit-code').read_text()),
     'csv_files': len(reports), 'csv_rows': len(rows) if reports else None, 'trace_nodes': len(nodes),
     'nodes_with_checks': sum(bool(n['checks']) for n in nodes),
+    'preflight': preflight_counts,
     'outcomes': dict(counts),
     'by_platform': {k: dict(v) for k, v in sorted(by_platform.items())},
     'selected_reason_counts': {k: dict(v) for k, v in sorted(reasons.items())},
