@@ -1,0 +1,31 @@
+name: subs-check sanitized response evidence
+on:
+  push:
+    paths:
+      - '.github/workflows/subscheck-evidence.yml'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47326203754
+          github-token: ${{ github.token }}
+          path: data
+      - name: Aggregate sanitized HTTP status by checker and host
+        run: |
+          python3 - <<'PY'
+          import collections,json,pathlib,re
+          for group in sorted(pathlib.Path('data').glob('subscheck-comparison-*')):
+              out=collections.Counter()
+              for f in group.glob('subscheck-logs/*.log'):
+                  for line in f.read_text().splitlines():
+                      m=re.fullmatch(r'HTTP provider=([a-z_]+) method=(GET|POST) host=([A-Za-z0-9.\-]+) (result=error|result=blocked_speed_api|status=\d{3})',line)
+                      if m:out[(m[1],m[2],m[3],m[4])]+=1
+              for name in sorted(set(x[0] for x in out)):
+                  rows=[[method,host,status,count] for (provider,method,host,status),count in sorted(out.items()) if provider==name]
+                  print('::notice::SUBSCHECK_HTTP '+json.dumps({'subscription':group.name.removeprefix('subscheck-comparison-'),'provider':name,'counts':rows},separators=(',',':')))
+          PY

@@ -1,0 +1,32 @@
+name: subs-check checker boundary tests
+on:
+  push:
+    paths:
+      - '.github/workflows/subscheck-regression.yml'
+      - '.github/scripts/subscheck/boundary_test.go'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: nodechecker
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: beck-8/subs-check
+          ref: 3c320fd58aff5235e16218c050ec5b8ce587e233
+          path: subscheck
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: nodechecker/src/go.mod
+          cache: false
+      - name: Test original functions with synthetic HTTP responses
+        run: |
+          cp nodechecker/.github/scripts/subscheck/boundary_test.go subscheck/check/platform/comparison_boundary_test.go
+          cd subscheck
+          go test ./check/platform -run '^TestComparisonBoundaries$' -count=1 -v
+          echo '::notice::Observed boundary behavior: two OpenAI HTTP 500 pages -> full; Spotify /en-us path -> EN; TikTok arbitrary GCP region -> GCP.'
