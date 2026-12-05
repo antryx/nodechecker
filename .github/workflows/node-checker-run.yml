@@ -167,7 +167,7 @@ jobs:
               parts += ["```", ""]
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
-          focus = {"claude", "bilibili_cn", "bilibili_hkmctw", "bilibili_tw", "bahamut"}
+          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut"}
           allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence"}
           allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()

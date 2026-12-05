@@ -267,7 +267,10 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 			return entry.profile
 		}
 	}
-	return e.buildIPProfile(ctx)
+	e.ipProfileOnce.Do(func() {
+		e.ipProfileData = e.buildIPProfile(ctx)
+	})
+	return e.ipProfileData
 }
 
 // acceptProfileSourceIP 拒绝缺少或不匹配目标的自查数据；不同协议族的出口不能混用。
@@ -548,7 +551,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 	}
 
-	if !p.HasIPPure && !p.HasIPAPI && !p.HasWHOIS && p.FraudScore < 0 && !publicDNSIPs[p.IP] {
+	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && p.FraudScore < 0 && !publicDNSIPs[p.IP] {
 		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
 		p.Attribution = "-"
 		p.PrimaryType = "-"

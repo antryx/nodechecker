@@ -49,13 +49,20 @@ func NormalizeNode(m map[string]any) bool {
 	// 2. Mihomo decoder 在处理非 bool 类型的布尔字段时可能 panic
 	for _, field := range []string{
 		"tls", "udp", "skip-cert-verify", "tfo",
-		"allow-insecure", "xudp", "reuse-addr", "disable-sni",
+		"allow-insecure", "allowInsecure", "xudp", "reuse-addr", "disable-sni",
 	} {
 		if val, ok := m[field]; ok {
 			// 如果已经是 bool，跳过，避免不必要的写入
 			if _, isBool := val.(bool); !isBool {
 				m[field] = ToBool(val)
 			}
+		}
+	}
+	if _, hasSkip := m["skip-cert-verify"]; !hasSkip {
+		if b, ok := m["allowInsecure"].(bool); ok {
+			m["skip-cert-verify"] = b
+		} else if b, ok := m["allow-insecure"].(bool); ok {
+			m["skip-cert-verify"] = b
 		}
 	}
 
@@ -127,19 +134,23 @@ func NormalizeNode(m map[string]any) bool {
 				m["tls"] = true
 			}
 		}
-		if netType, ok := m["network"].(string); ok && netType == "xhttp" {
-			xhttpOpts, _ := m["xhttp-opts"].(map[string]any)
-			if xhttpOpts == nil {
-				xhttpOpts = make(map[string]any, 1)
+		if netType, ok := m["network"].(string); ok {
+			if strings.EqualFold(strings.TrimSpace(netType), "raw") {
+				m["network"] = "tcp"
+			} else if netType == "xhttp" {
+				xhttpOpts, _ := m["xhttp-opts"].(map[string]any)
+				if xhttpOpts == nil {
+					xhttpOpts = make(map[string]any, 1)
+				}
+				if _, hasPath := xhttpOpts["path"]; !hasPath {
+					xhttpOpts["path"] = "/"
+				}
+				// 规避 Mihomo Issue #3068：x-padding-bytes 为 "0-0" 时建连会直接失败
+				if pb, ok := xhttpOpts["x-padding-bytes"].(string); ok && pb == "0-0" {
+					delete(xhttpOpts, "x-padding-bytes")
+				}
+				m["xhttp-opts"] = xhttpOpts
 			}
-			if _, hasPath := xhttpOpts["path"]; !hasPath {
-				xhttpOpts["path"] = "/"
-			}
-			// 规避 Mihomo Issue #3068：x-padding-bytes 为 "0-0" 时建连会直接失败
-			if pb, ok := xhttpOpts["x-padding-bytes"].(string); ok && pb == "0-0" {
-				delete(xhttpOpts, "x-padding-bytes")
-			}
-			m["xhttp-opts"] = xhttpOpts
 		}
 
 	case "hysteria2":

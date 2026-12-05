@@ -72,16 +72,18 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	var riskPlatforms, mediaPlatforms []unlock.PlatformDef
 	seenPID := make(map[string]struct{}, len(cfg.Unlock.Platforms))
 	for _, pid := range tester.ActivePlatformIDs(cfg) {
-		if _, dup := seenPID[pid]; dup {
-			continue // 配置里重复写同一平台时不重复出列
+		def, ok := unlock.GetPlatform(pid)
+		if !ok {
+			continue
 		}
-		if def, ok := unlock.GetPlatform(pid); ok {
-			seenPID[pid] = struct{}{}
-			if def.Category == unlock.CategoryRisk {
-				riskPlatforms = append(riskPlatforms, def)
-			} else {
-				mediaPlatforms = append(mediaPlatforms, def)
-			}
+		if _, dup := seenPID[def.ID]; dup {
+			continue // 配置里重复写同一平台（含别名与大小写）时不重复出列
+		}
+		seenPID[def.ID] = struct{}{}
+		if def.Category == unlock.CategoryRisk {
+			riskPlatforms = append(riskPlatforms, def)
+		} else {
+			mediaPlatforms = append(mediaPlatforms, def)
 		}
 	}
 	activePlatforms := append(riskPlatforms, mediaPlatforms...)

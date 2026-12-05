@@ -137,7 +137,7 @@ speedtest:
 # ------------------------------------------------------------------------------
 unlock:
   enabled: true
-  # 设为 true 可一键开启全部 14 个媒体/AI 检测项（IP 归属类仍需在下方 platforms 显式列出）
+  # 设为 true 可一键开启全部 13 个媒体/AI 检测项（IP 归属类仍需在下方 platforms 显式列出）
   enable_all_platforms: false
   # 单个节点内部同时并发请求的平台数
   concurrent: 8

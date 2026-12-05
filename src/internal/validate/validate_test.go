@@ -444,3 +444,30 @@ func TestRemovedPlatformsWarnInsteadOfBlockingOldConfig(t *testing.T) {
 		t.Fatalf("expected 3 removal warnings, got %d: %+v", warns, res.Issues)
 	}
 }
+
+func TestLooksLikeIPAndOutputSourceDirValidation(t *testing.T) {
+	for _, valid := range []string{"223.5.5.5", "223.5.5.5:5353", "2001:4860:4860::8888", "[2001:4860:4860::8888]:53"} {
+		if !looksLikeIP(valid) {
+			t.Errorf("looksLikeIP(%q) = false, want true", valid)
+		}
+	}
+	for _, invalid := range []string{"", "999.1.1.1", "foo:bar", "example.com:443"} {
+		if looksLikeIP(invalid) {
+			t.Errorf("looksLikeIP(%q) = true, want false", invalid)
+		}
+	}
+
+	parent := t.TempDir()
+	existingDir := filepath.Join(parent, "x")
+	if err := os.MkdirAll(existingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Inputs.ManualNodes = []string{"vless://uuid@example.com:443?security=tls&sni=example.com#N1"}
+	cfg.Output.CSVFile = filepath.Join(parent, "{source}", "result.csv")
+	res := &Result{}
+	checkOutput(res, cfg)
+	if is := findIssue(res.Issues, "output.csv_file"); is != nil && strings.Contains(is.Problem, "不存在") {
+		t.Fatalf("existing {source}-substituted dir should not warn: %+v", is)
+	}
+}

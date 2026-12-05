@@ -6,6 +6,7 @@ package validate
 import (
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -185,7 +186,7 @@ func checkInputs(res *Result, cfg *config.Config) {
 			res.add(LevelError, field, "订阅链接包含空格（内容已隐藏）", "链接中间不能有空格，可能是换行粘贴时带入的")
 		}
 		if !strings.Contains(u, "://") {
-			res.add(LevelWarn, field, "订阅链接缺少协议头（内容已隐藏）", "补成 https:// 开头（程序会自动尝试补全，但显式写更稳妥）")
+			res.add(LevelWarn, field, "订阅链接缺少协议头（内容已隐藏）", "补成 https:// 或 http:// 开头（仅 GitHub 原始地址自动补 https://，其余裸域名默认补 http://）")
 			u = "https://" + u
 		}
 		parsed, err := url.Parse(u)
@@ -490,7 +491,8 @@ func checkOutput(res *Result, cfg *config.Config) {
 	if of := strings.TrimSpace(o.CSVFile); of == "" {
 		res.add(LevelError, field, "输出文件名为空", "填写如 result.csv 或 result_{time}.csv")
 	} else {
-		dir := filepath.Dir(strings.ReplaceAll(of, "{time}", "x"))
+		samplePath := strings.ReplaceAll(strings.ReplaceAll(of, "{time}", "x"), "{source}", "x")
+		dir := filepath.Dir(samplePath)
 		if dir != "." && dir != "" {
 			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 				res.add(LevelWarn, field, fmt.Sprintf("输出目录 %s 不存在（程序会自动创建）", dir), "若希望改写请在 config.yaml 里调整路径")
@@ -637,17 +639,13 @@ func looksLikeIP(s string) bool {
 	if s == "" {
 		return false
 	}
-	parts := strings.Split(s, ".")
-	if len(parts) == 4 {
-		for _, p := range parts {
-			n, err := strconv.Atoi(p)
-			if err != nil || n < 0 || n > 255 {
-				return false
-			}
-		}
+	if _, err := netip.ParseAddr(s); err == nil {
 		return true
 	}
-	return strings.Contains(s, ":") // IPv6 粗略校验
+	if _, err := netip.ParseAddrPort(s); err == nil {
+		return true
+	}
+	return false
 }
 
 func looksLikeDoH(s string) bool {

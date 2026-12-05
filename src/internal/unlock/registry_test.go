@@ -38,8 +38,8 @@ func TestActivePlatformIDsAllModeExcludesImplicitRisk(t *testing.T) {
 		t.Fatalf("未全开时应原样返回 platforms，got %#v", got)
 	}
 
-	// 全开：媒体/AI 项 + 显式列出的 Risk 项；已在媒体列表中的 netflix 不重复。
-	got := ActivePlatformIDs(true, true, []string{"ip_native", "netflix", "ip_badges", "ip_native"})
+	// 全开：媒体/AI 项 + 显式列出的 Risk 项；已在媒体列表中的 netflix（含大小写与别名）不重复。
+	got := ActivePlatformIDs(true, true, []string{"ip_native", "Netflix", "chatgpt", "ip_badges", "ip_native"})
 	if len(got) != len(media)+2 {
 		t.Fatalf("全开时应为 %d 个媒体项 + 2 个显式 Risk 项，got %d: %#v", len(media), len(got), got)
 	}

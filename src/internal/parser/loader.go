@@ -180,12 +180,7 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 	}
 
 	// 若原始 URL 未带 flag=meta 且未解析出节点，尝试追加 flag=meta（兼容部分机场面板）
-	if !strings.Contains(subURL, "flag=") {
-		sep := "?"
-		if strings.Contains(subURL, "?") {
-			sep = "&"
-		}
-		metaURL := subURL + sep + "flag=meta"
+	if metaURL, ok := appendFlagMetaURL(subURL); ok {
 		if data, err := fetchWithUA(metaURL, config.DefaultSubUserAgent, cfg.SubTimeoutSec, cfg.SubProxy); err == nil {
 			if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
 				return entries, nil
@@ -197,6 +192,22 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 		return nil, lastErr
 	}
 	return nil, fmt.Errorf("未从订阅中解析到任何节点")
+}
+
+func appendFlagMetaURL(subURL string) (string, bool) {
+	baseURL, frag, hasFrag := strings.Cut(subURL, "#")
+	if strings.Contains(baseURL, "flag=") {
+		return "", false
+	}
+	sep := "?"
+	if strings.Contains(baseURL, "?") {
+		sep = "&"
+	}
+	metaURL := baseURL + sep + "flag=meta"
+	if hasFrag {
+		metaURL += "#" + frag
+	}
+	return metaURL, true
 }
 
 func fetchProvider(subURL string, cfg config.InputsConfig) ([]byte, error) {
