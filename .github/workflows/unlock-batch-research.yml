@@ -4,6 +4,16 @@ name: Unlock Batch Research
 # 只跑解锁（带宽/延迟不作为结果；个别项目内部的测活前置阶段除外，见报告说明）。
 # 结果只上传 results/（已脱敏），含凭据的转换配置留在 runner 上不上传。
 on:
+  # workflow_dispatch 只能触发默认分支上存在的工作流；本研究工作流在分支上，
+  # 因此额外允许 push 到本分支（仅相关路径变更时）触发，only/sample 可由
+  # .github/research/unlock-batch/only.txt 指定（留空=全部）。
+  push:
+    branches:
+      - arena/05e489b2-nodechecker
+    paths:
+      - '.github/workflows/unlock-batch-research.yml'
+      - '.github/research/unlock-batch/**'
+      - 'src/cmd/subconvert/**'
   workflow_dispatch:
     inputs:
       only:
