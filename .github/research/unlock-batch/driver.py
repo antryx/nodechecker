@@ -623,7 +623,7 @@ class Driver:
         if rc != 0:
             return f"build failed rc={rc}: {clean(out)[:800]}"
         def make(alias, seq, entry, port):
-            return ([str(binary), "-m", "4", "-b=false", "-s=false", "-conc", "8",
+            return ([str(binary), "-m", "4", "-conc", "8",
                      "-json", "-timeout", "3m", "-http-proxy", f"http://127.0.0.1:{port}"],
                     str(src))
         return self.shell_sample("oneclickvirt-ut", self.sample_small, make, timeout=420)
