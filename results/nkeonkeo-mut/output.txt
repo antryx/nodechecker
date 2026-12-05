@@ -1,322 +1,0 @@
-=== v2rayfree #3 未知 SS-03 | free-nodes ===
-rc=2
-2026/12/05 04:07:22 http://[ip]:41907
-项目地址: https://github.com/nkeonkeo/MediaUnlockTest
-使用方式: curl -Ls unlock.moe | sh
-
-Your IPV4 address:  [ip] 
-Your IPV6 address:  [ip] 
-请选择检测项目,直接按回车将进行全部检测: 
-[0]: 跨国平台
-[1]: 台湾平台
-[2]: 香港平台
-[3]: 日本平台
-[4]: 北美平台
-请输入对应数字,空格分隔(回车确认): Spotify NO   0% |                    | (0/50) [0s:0s]                                                     ChatGPT YES (Region: IT)  12% |██                  | (6/50) [0s:4s]                                                                   Bilibili Taiwan Only NO  18% |███                 | (9/50) [0s:4s]                                                                   Bahamut Anime ERR: invalid character '<' looking for beginning of value  38% |███████             | (19/50) [0s:3s]                                                                                                                   Youtube NO  42% |████████            | (21/50) [1s:2s]                                                                                                                   Telasa NO  46% |█████████           | (23/50) [1s:1s]                                                                                                                   Amazon Prime Video YES (Region: IT)  52% |██████████          | (26/50) [1s:1s]                                                                                                                   Netflix YES (Region: IT)  56% |███████████         | (28/50) [1s:1s]                                                                                                                   Radiko NO  60% |████████████        | (30/50) [1s:0s]                                                                                                                   MyVideo NO  64% |████████████        | (32/50) [1s:0s]                                                                                                                   Disney+ YES  66% |█████████████       | (33/50) [1s:0s]                                                                                                                   MyTVSuper NO  72% |██████████████      | (36/50) [2s:0s]                                                                                                                   Karaoke@DAM NO  74% |██████████████      | (37/50) [2s:0s]                                                                                                                   FOD(Fuji TV) NO  76% |███████████████     | (38/50) [2s:0s]                                                                                                                   DMM NO (Network Err)  78% |███████████████     | (39/50) [4s:0s]                                                                                                                   Konosuba Fantastic Days NO (Network Err)  80% |████████████████    | (40/50) [4s:0s]                                                                                                                   Pretty Derby Japan NO (Network Err)  84% |████████████████    | (42/50) [4s:0s]                                                                                                                   HBO GO Aisa NO (Network Err)  86% |█████████████████   | (43/50) [4s:0s]                                                                                                                   GYAO! NO (Network Err)  90% |██████████████████  | (45/50) [6s:0s]                                                                                                                   VideoMarket NO (Network Err)  92% |██████████████████  | (46/50) [7s:0s]                                                                                                                   U-NEXT NO (Network Err)  94% |██████████████████  | (47/50) [7s:0s]                                                                                                                   J:COM On Demand NO (Network Err)  96% |███████████████████ | (48/50) [12s:0s]                                                                                                                   Kancolle Unexpected  98% |███████████████████ | (49/50) [20s:0s]                                                                                                                                                                                                                                      
-测试时间:  2026-12-05 04:07:44
-[ Multination ] ==================
-Dazn                           NO (VPN)
-Hotstar                        Unexpected
-Disney+                        YES
-Netflix                        YES (Region: IT)
-Netflix CDN                    IT
-Youtube                        NO
-Youtube CDN                    MIL
-Amazon Prime Video             YES (Region: IT)
-TVBAnywhere+                   YES (Region: IT)
-iQyi                           YES (Region: IT)
-Viu.com                        NO
-Spotify                        NO
-Steam                          YES (Region: IT)
-ChatGPT                        YES (Region: IT)
-[ Taiwan ] =======================
-KKTV                           NO
-LiTV                           ERR: invalid character '<' looking for beginning of value
-MyVideo                        NO
-4GTV                           NO
-LineTV                         ERR: invalid character '<' looking for beginning of value
-Hami Video                     NO
-CatchPlay+                     NO
-Bahamut Anime                  ERR: invalid character '<' looking for beginning of value
-HBO GO Aisa                    NO (Network Err)
-Bilibili Taiwan Only           NO
-[ Hong Kong ] ====================
-Now E                          Unexpected
-Viu.TV                         NO
-MyTVSuper                      NO
-HBO GO Aisa                    NO (Network Err)
-BiliBili Hongkong/Macau Only   NO
-[ Japan ] ========================
-DMM                            NO (Network Err)
-DMM TV                         NO
-Abema                          Restricted (Oversea Only)
-Niconico                       YES
-music.jp                       NO
-Telasa                         NO
-Paravi                         ERR: invalid character '<' looking for beginning of value
-U-NEXT                         NO (Network Err)
-Hulu Japan                     YES
-GYAO!                          NO (Network Err)
-VideoMarket                    NO (Network Err)
-FOD(Fuji TV)                   NO
-Radiko                         NO
-Karaoke@DAM                    NO
-J:COM On Demand                NO (Network Err)
-Kancolle                       Unexpected
-Pretty Derby Japan             NO (Network Err)
-Konosuba Fantastic Days        NO (Network Err)
-Princess Connect Re:Dive Japan YES
-World Flipper Japan            NO (Network Err)
-Project Sekai: Colorful Stage  YES
-
-检测完毕，感谢您的使用!
-panic: runtime error: index out of range [3] with length 3
-
-goroutine 1 [running]:
-main.showCounts()
-	/home/runner/work/_temp/research/upstream/nkeonkeo-mut/cli/main.go:427 +0x286
-main.main()
-	/home/runner/work/_temp/research/upstream/nkeonkeo-mut/cli/main.go:579 +0xe9d
-
-
-=== v2rayfree #4 未知 SS-04 | free-nodes ===
-rc=2
-2026/12/05 04:08:04 http://[ip]:39219
-项目地址: https://github.com/nkeonkeo/MediaUnlockTest
-使用方式: curl -Ls unlock.moe | sh
-
-Your IPV4 address:  [ip] 
-Your IPV6 address:  [ip] 
-请选择检测项目,直接按回车将进行全部检测: 
-[0]: 跨国平台
-[1]: 台湾平台
-[2]: 香港平台
-[3]: 日本平台
-[4]: 北美平台
-请输入对应数字,空格分隔(回车确认): Spotify NO   0% |                    | (0/50) [0s:0s]                                                     Netflix CDN YES (Region: IT)  12% |██                  | (6/50) [0s:3s]                                                                       4GTV NO  18% |███                 | (9/50) [0s:3s]                                                                       CatchPlay+ NO  30% |██████              | (15/50) [0s:3s]                                                                       LineTV ERR: invalid character '<' looking for beginning of value  42% |████████            | (21/50) [0s:2s]                                                                                                            Viu.TV NO  44% |████████            | (22/50) [1s:2s]                                                                                                            Telasa NO  54% |██████████          | (27/50) [1s:1s]                                                                                                            Amazon Prime Video YES (Region: IT)  57% |███████████         | (29/50) [1s:0s]                                                                                                            LiTV ERR: invalid character '<' looking for beginning of value  62% |████████████        | (31/50) [1s:0s]                                                                                                            Hulu Japan YES  66% |█████████████       | (33/50) [1s:0s]                                                                                                            Hami Video NO  68% |█████████████       | (34/50) [1s:0s]                                                                                                            Disney+ YES  72% |██████████████      | (36/50) [2s:0s]                                                                                                            Karaoke@DAM NO  74% |██████████████      | (37/50) [2s:0s]                                                                                                            FOD(Fuji TV) NO  76% |███████████████     | (38/50) [3s:0s]                                                                                                            Pretty Derby Japan NO (Network Err)  78% |███████████████     | (39/50) [3s:0s]                                                                                                            World Flipper Japan NO (Network Err)  84% |████████████████    | (42/50) [4s:0s]                                                                                                            HBO GO Aisa NO (Network Err)  88% |█████████████████   | (44/50) [4s:0s]                                                                                                            VideoMarket NO (Network Err)  90% |██████████████████  | (45/50) [4s:0s]                                                                                                            GYAO! NO (Network Err)  94% |██████████████████  | (47/50) [5s:0s]                                                                                                            J:COM On Demand NO (Network Err)  96% |███████████████████ | (48/50) [12s:0s]                                                                                                            Kancolle Unexpected  98% |███████████████████ | (49/50) [20s:0s]                                                                                                                                                                                                                        
-测试时间:  2026-12-05 04:08:25
-[ Multination ] ==================
-Dazn                           NO (VPN)
-Hotstar                        Unexpected
-Disney+                        YES
-Netflix                        YES (Region: IT)
-Netflix CDN                    IT
-Youtube                        NO
-Youtube CDN                    MIL
-Amazon Prime Video             YES (Region: IT)
-TVBAnywhere+                   YES (Region: IT)
-iQyi                           YES (Region: IT)
-Viu.com                        NO
-Spotify                        NO
-Steam                          YES (Region: IT)
-ChatGPT                        YES (Region: IT)
-[ Taiwan ] =======================
-KKTV                           NO
-LiTV                           ERR: invalid character '<' looking for beginning of value
-MyVideo                        NO
-4GTV                           NO
-LineTV                         ERR: invalid character '<' looking for beginning of value
-Hami Video                     NO
-CatchPlay+                     NO
-Bahamut Anime                  ERR: invalid character '<' looking for beginning of value
-HBO GO Aisa                    NO (Network Err)
-Bilibili Taiwan Only           NO
-[ Hong Kong ] ====================
-Now E                          Unexpected
-Viu.TV                         NO
-MyTVSuper                      NO
-HBO GO Aisa                    NO (Network Err)
-BiliBili Hongkong/Macau Only   NO
-[ Japan ] ========================
-DMM                            NO (Network Err)
-DMM TV                         NO
-Abema                          Restricted (Oversea Only)
-Niconico                       YES
-music.jp                       NO
-Telasa                         NO
-Paravi                         ERR: invalid character '<' looking for beginning of value
-U-NEXT                         NO (Network Err)
-Hulu Japan                     YES
-GYAO!                          NO (Network Err)
-VideoMarket                    NO (Network Err)
-FOD(Fuji TV)                   NO
-Radiko                         NO
-Karaoke@DAM                    NO
-J:COM On Demand                NO (Network Err)
-Kancolle                       Unexpected
-Pretty Derby Japan             NO (Network Err)
-Konosuba Fantastic Days        NO (Network Err)
-Princess Connect Re:Dive Japan YES
-World Flipper Japan            NO (Network Err)
-Project Sekai: Colorful Stage  YES
-
-检测完毕，感谢您的使用!
-panic: runtime error: index out of range [3] with length 3
-
-goroutine 1 [running]:
-main.showCounts()
-	/home/runner/work/_temp/research/upstream/nkeonkeo-mut/cli/main.go:427 +0x286
-main.main()
-	/home/runner/work/_temp/research/upstream/nkeonkeo-mut/cli/main.go:579 +0xe9d
-
-
-=== shaoyouvip #1 🇩🇪DE_1|1.9MB/s ===
-rc=2
-2026/12/05 04:08:45 http://[ip]:39157
-项目地址: https://github.com/nkeonkeo/MediaUnlockTest
-使用方式: curl -Ls unlock.moe | sh
-
-Your IPV4 address:  [ip] 
-Your IPV6 address:  [ip] 
-请选择检测项目,直接按回车将进行全部检测: 
-[0]: 跨国平台
-[1]: 台湾平台
-[2]: 香港平台
-[3]: 日本平台
-[4]: 北美平台
-请输入对应数字,空格分隔(回车确认): Netflix CDN YES (Region: AT)   0% |                    | (0/50) [1s:0s]                                                                       Bilibili Taiwan Only NO  10% |██                  | (5/50) [1s:50s]                                                                       Bahamut Anime ERR: invalid character '<' looking for beginning of value  18% |███                 | (9/50) [1s:46s]                                                                                                                   Princess Connect Re:Dive Japan YES  28% |█████               | (14/50) [1s:40s]                                                                                                                   BiliBili Hongkong/Macau Only NO  34% |██████              | (17/50) [1s:2s]                                                                                                                   LiTV ERR: invalid character '<' looking for beginning of value  36% |███████             | (18/50) [2s:2s]                                                                                                                   Netflix YES (Region: DE)  42% |████████            | (21/50) [2s:2s]                                                                                                                   Disney+ YES  44% |████████            | (22/50) [3s:2s]                                                                                                                   Karaoke@DAM Unexpected  46% |█████████           | (23/50) [5s:2s]                                                                                                                   Pretty Derby Japan NO (Network Err)  48% |█████████           | (24/50) [5s:3s]                                                                                                                   HBO GO Aisa NO (Network Err)  50% |██████████          | (25/50) [5s:3s]                                                                                                                   GYAO! NO (Network Err)  52% |██████████          | (26/50) [5s:3s]                                                                                                                   Viu.com NO  54% |██████████          | (27/50) [6s:3s]                                                                                                                   Dazn NO  56% |███████████         | (28/50) [6s:3s]                                                                                                                   Niconico YES  60% |████████████        | (30/50) [6s:2s]                                                                                                                   LineTV ERR: invalid character '<' looking for beginning of value  62% |████████████        | (31/50) [6s:2s]                                                                                                                   music.jp NO  64% |████████████        | (32/50) [6s:2s]                                                                                                                   Hulu Japan YES  70% |██████████████      | (35/50) [7s:2s]                                                                                                                   MyVideo NO  72% |██████████████      | (36/50) [7s:2s]                                                                                                                   Amazon Prime Video YES (Region: DE)  74% |██████████████      | (37/50) [7s:1s]                                                                                                                   FOD(Fuji TV) NO  76% |███████████████     | (38/50) [8s:1s]                                                                                                                   Konosuba Fantastic Days NO (Network Err)  78% |███████████████     | (39/50) [8s:1s]                                                                                                                   World Flipper Japan NO (Network Err)  82% |████████████████    | (41/50) [8s:1s]                                                                                                                   Youtube CDN YES (Region: FRA)  86% |█████████████████   | (43/50) [11s:1s]                                                                                                                   MyTVSuper NO  88% |█████████████████   | (44/50) [11s:0s]                                                                                                                   VideoMarket NO (Network Err)  90% |██████████████████  | (45/50) [11s:0s]                                                                                                                   U-NEXT NO (Network Err)  92% |██████████████████  | (46/50) [12s:1s]                                                                                                                   Hami Video NO  94% |██████████████████  | (47/50) [13s:0s]                                                                                                                   J:COM On Demand NO (Network Err)  96% |███████████████████ | (48/50) [17s:0s]                                                                                                                   Kancolle NO (Network Err)  98% |███████████████████ | (49/50) [30s:0s]                                                                                                                                                                                                                                      
-测试时间:  2026-12-05 04:09:17
-[ Multination ] ==================
-Dazn                           NO
-Hotstar                        NO
-Disney+                        YES
-Netflix                        YES (Region: DE)
-Netflix CDN                    AT
-Youtube                        YES (Region: RU)
-Youtube CDN                    FRA
-Amazon Prime Video             YES (Region: DE)
-TVBAnywhere+                   YES (Region: DE)
-iQyi                           YES (Region: DE)
-Viu.com                        NO
-Spotify                        NO
-Steam                          YES (Region: DE)
-ChatGPT                        YES (Region: DE)
-[ Taiwan ] =======================
-KKTV                           NO
-LiTV                           ERR: invalid character '<' looking for beginning of value
-MyVideo                        NO
-4GTV                           NO
-LineTV                         ERR: invalid character '<' looking for beginning of value
-Hami Video                     NO
-CatchPlay+                     NO
-Bahamut Anime                  ERR: invalid character '<' looking for beginning of value
-HBO GO Aisa                    NO (Network Err)
-Bilibili Taiwan Only           NO
-[ Hong Kong ] ====================
-Now E                          Unexpected
-Viu.TV                         NO
-MyTVSuper                      NO
-HBO GO Aisa                    NO (Network Err)
-BiliBili Hongkong/Macau Only   NO
-[ Japan ] ========================
-DMM                            NO (Network Err)
-DMM TV                         NO
-Abema                          Restricted (Oversea Only)
-Niconico                       YES
-music.jp                       NO
-Telasa                         NO
-Paravi                         ERR: invalid character '<' looking for beginning of value
-U-NEXT                         NO (Network Err)
-Hulu Japan                     YES
-GYAO!                          NO (Network Err)
-VideoMarket                    NO (Network Err)
-FOD(Fuji TV)                   NO
-Radiko                         NO
-Karaoke@DAM                    Unexpected
-J:COM On Demand                NO (Network Err)
-Kancolle                       NO (Network Err)
-Pretty Derby Japan             NO (Network Err)
-Konosuba Fantastic Days        NO (Network Err)
-Princess Connect Re:Dive Japan YES
-World Flipper Japan            NO (Network Err)
-Project Sekai: Colorful Stage  NO
-
-检测完毕，感谢您的使用!
-panic: runtime error: index out of range [3] with length 3
-
-goroutine 1 [running]:
-main.showCounts()
-	/home/runner/work/_temp/research/upstream/nkeonkeo-mut/cli/main.go:427 +0x286
-main.main()
-	/home/runner/work/_temp/research/upstream/nkeonkeo-mut/cli/main.go:579 +0xe9d
-
-
-=== shaoyouvip #2 🇮🇹IT_1|1.2MB/s ===
-rc=2
-2026/12/05 04:09:37 http://[ip]:55525
-项目地址: https://github.com/nkeonkeo/MediaUnlockTest
-使用方式: curl -Ls unlock.moe | sh
-
-Your IPV4 address:  [ip] 
-Your IPV6 address:  [ip] 
-请选择检测项目,直接按回车将进行全部检测: 
-[0]: 跨国平台
-[1]: 台湾平台
-[2]: 香港平台
-[3]: 日本平台
-[4]: 北美平台
-请输入对应数字,空格分隔(回车确认): Now E Unexpected   0% |                    | (0/50) [0s:0s]                                                           Netflix CDN YES (Region: IT)  10% |██                  | (5/50) [0s:5s]                                                                       Viu.com NO  16% |███                 | (8/50) [0s:5s]                                                                       Steam YES (Region: IT)  34% |██████              | (17/50) [0s:4s]                                                                       Youtube NO  44% |████████            | (22/50) [1s:3s]                                                                       Viu.TV NO  46% |█████████           | (23/50) [1s:3s]                                                                       Amazon Prime Video YES (Region: IT)  56% |███████████         | (28/50) [1s:1s]                                                                               Netflix YES (Region: IT)  60% |████████████        | (30/50) [1s:1s]                                                                               LiTV ERR: invalid character '<' looking for beginning of value  64% |████████████        | (32/50) [1s:0s]                                                                                                          Hami Video NO  66% |█████████████       | (33/50) [1s:0s]                                                                                                          Karaoke@DAM NO  70% |██████████████      | (35/50) [2s:0s]                                                                                                          FOD(Fuji TV) NO  76% |███████████████     | (38/50) [2s:0s]                                                                                                          DMM NO (Network Err)  78% |███████████████     | (39/50) [3s:0s]                                                                                                          HBO GO Aisa NO (Network Err)  82% |████████████████    | (41/50) [4s:0s]                                                                                                          World Flipper Japan NO (Network Err)  84% |████████████████    | (42/50) [4s:0s]                                                                                                          VideoMarket NO (Network Err)  88% |█████████████████   | (44/50) [5s:0s]                                                                                                          GYAO! NO (Network Err)  90% |██████████████████  | (45/50) [6s:0s]                                                                                                          Konosuba Fantastic Days NO (Network Err)  94% |██████████████████  | (47/50) [9s:0s]                                                                                                          J:COM On Demand NO (Network Err)  96% |███████████████████ | (48/50) [11s:0s]                                                                                                          Kancolle Unexpected  98% |███████████████████ | (49/50) [20s:0s]                                                                                                                                                                                                                    
-测试时间:  2026-12-05 04:09:58
-[ Multination ] ==================
-Dazn                           NO (VPN)
-Hotstar                        Unexpected
-Disney+                        YES
-Netflix                        YES (Region: IT)
-Netflix CDN                    IT
-Youtube                        NO
-Youtube CDN                    MIL
-Amazon Prime Video             YES (Region: IT)
-TVBAnywhere+                   YES (Region: IT)
-iQyi                           YES (Region: IT)
-Viu.com                        NO
-Spotify                        NO
-Steam                          YES (Region: IT)
-ChatGPT                        YES (Region: IT)
-[ Taiwan ] =======================
-KKTV                           NO
-LiTV                           ERR: invalid character '<' looking for beginning of value
-MyVideo                        NO
-4GTV                           NO
-LineTV                         ERR: invalid character '<' looking for beginning of value
-Hami Video                     NO
-CatchPlay+                     NO
-Bahamut Anime                  ERR: invalid character '<' looking for beginning of value
-HBO GO Aisa                    NO (Network Err)
-Bilibili Taiwan Only           NO
-[ Hong Kong ] ====================
-Now E                          Unexpected
-Viu.TV                         NO
-MyTVSuper                      NO
-HBO GO Aisa                    NO (Network Err)
-BiliBili Hongkong/Macau Only   NO
-[ Japan ] ========================
-DMM                            NO (Network Err)
-DMM TV                         NO
-Abema                          Restricted (Oversea Only)
-Niconico                       YES
-music.jp                       NO
-Telasa                         NO
-Paravi                         ERR: invalid character '<' looking for beginning of value
-U-NEXT                         NO (Network Err)
-Hulu Japan                     YES
-GYAO!                          NO (Network Err)
-VideoMarket                    NO (Network Err)
-FOD(Fuji TV)                   NO
-Radiko                         NO
-Karaoke@DAM                    NO
-J:COM On Demand                NO (Network Err)
-Kancolle                       Unexpected
-Pretty Derby Japan             NO (Network Err)
-Konosuba Fantastic Days        NO (Network Err)
-Princess Connect Re:Dive Japan YES
-World Flipper Japan            NO (Network Err)
-Project Sekai: Colorful Stage  YES
-
-检测完毕，感谢您的使用!
-panic: runtime error: index out of range [3] with length 3
-
-goroutine 1 [running]:
-main.showCounts()
-	/home/runner/work/_temp/research/upstream/nkeonkeo-mut/cli/main.go:427 +0x286
-main.main()
-	/home/runner/work/_temp/research/upstream/nkeonkeo-mut/cli/main.go:579 +0xe9d

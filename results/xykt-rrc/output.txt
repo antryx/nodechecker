@@ -1,472 +1,0 @@
-=== v2rayfree #3 未知 SS-03 | free-nodes ===
-rc=0
-
-【原版脚本广告推广】
-================================================
-什么!? 一个DNS竟可解锁所有欧洲流媒体？还能免费试用？
-浏览以下TG频道一探究竟
-https://t.me/LMT_Unblock/59
-还提供更多不同地区的DNS解锁
-了解详情请关注频道: https://t.me/LMT_Unblock
-================================================
-
-【友情链接】
-================================================
-丽萨主机
-✅ 美国isp原生ip 
-✅ 新加坡isp原生ip 
-✅ 台湾isp原生ip 
-✅ 全解锁本土服务 
-✅ Tiktok运营数据好 
-美国4837/9929/CN2GIA多线路可选
-全系列1核1G内存起步，最高物理独服
-更多套餐优惠请访问 https://lisahost.com
-================================================
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [ 跨国平台+印度平台 ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
-输入数字 [69]: [   广告推广投放    ]咨询
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/lmc999/RegionRestrictionCheck 
-改版地址 https://github.com/xykt/RegionRestrictionCheck 
-脚本适配OS: CentOS 6+, Ubuntu 14.04+, Debian 8+, MacOS, Android (Termux), iOS (iSH)
-
- ** 测试时间: Sat Dec  5 04:02:49 UTC 2026
-
- ** 正在测试代理解锁情况 
---------------------------------
- ** 您的网络为: Lombardy (80.174.*.*) 
-
-
-============[ Multination ]============
- Dazn:					Unsupport
- TikTok:		原生解锁	Yes (Region: IT)
- Disney+:				No
- Netflix:		DNS 解锁	Originals Only (Region: US)
- YouTube Premium:	原生解锁	No  (Region: CN) 
- Amazon Prime Video:			Unsupported
- TVBAnywhere+:		原生解锁	Yes
- iQyi Oversea Region:	原生解锁	INTL
- YouTube CDN:				MIL04S35 in Milan 
- Netflix Preferred CDN:			Milan  
- Spotify Registration:			No
- Steam Currency:			EUR
- ChatGPT:		原生解锁	Yes (Region: US)
- Google Gemini:				No
- Bing Region:				IT
- Wikipedia Editability:			Yes
- Instagram Licensed Audio:		-> Instagram Licensed Audio:		Failed
- ---Forum---
- Reddit:		原生解锁	Yes (Region: Unknown)
-=======================================
-本次测试已结束，感谢使用此脚本 
-检测脚本当天运行次数: 31; 共计运行次数: 272188 
-
-
-
-=== v2rayfree #4 未知 SS-04 | free-nodes ===
-rc=0
-
-【原版脚本广告推广】
-================================================
-什么!? 一个DNS竟可解锁所有欧洲流媒体？还能免费试用？
-浏览以下TG频道一探究竟
-https://t.me/LMT_Unblock/59
-还提供更多不同地区的DNS解锁
-了解详情请关注频道: https://t.me/LMT_Unblock
-================================================
-
-【友情链接】
-================================================
-丽萨主机
-✅ 美国isp原生ip 
-✅ 新加坡isp原生ip 
-✅ 台湾isp原生ip 
-✅ 全解锁本土服务 
-✅ Tiktok运营数据好 
-美国4837/9929/CN2GIA多线路可选
-全系列1核1G内存起步，最高物理独服
-更多套餐优惠请访问 https://lisahost.com
-================================================
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [ 跨国平台+印度平台 ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
-输入数字 [69]: [   广告推广投放    ]咨询
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/lmc999/RegionRestrictionCheck 
-改版地址 https://github.com/xykt/RegionRestrictionCheck 
-脚本适配OS: CentOS 6+, Ubuntu 14.04+, Debian 8+, MacOS, Android (Termux), iOS (iSH)
-
- ** 测试时间: Sat Dec  5 04:02:57 UTC 2026
-
- ** 正在测试代理解锁情况 
---------------------------------
- ** 您的网络为: Lombardy (80.174.*.*) 
-
-
-============[ Multination ]============
- Dazn:					Unsupport
- TikTok:		原生解锁	Yes (Region: IT)
- Disney+:				No
- Netflix:		DNS 解锁	Originals Only (Region: US)
- YouTube Premium:	原生解锁	No  (Region: CN) 
- Amazon Prime Video:	原生解锁	Yes (Region: IT)
- TVBAnywhere+:		原生解锁	Yes
- iQyi Oversea Region:	原生解锁	INTL
- YouTube CDN:				MIL04S35 in Milan 
- Netflix Preferred CDN:			Milan  
- Spotify Registration:			No
- Steam Currency:			EUR
- ChatGPT:		原生解锁	Yes (Region: US)
- Google Gemini:				No
- Bing Region:				IT
- Wikipedia Editability:			Yes
- Instagram Licensed Audio:		-> Instagram Licensed Audio:		Failed
- ---Forum---
- Reddit:		原生解锁	Yes (Region: Unknown)
-=======================================
-本次测试已结束，感谢使用此脚本 
-检测脚本当天运行次数: 32; 共计运行次数: 272189 
-
-
-
-=== v2rayfree #5 未知 SS-05 | free-nodes ===
-rc=0
-
-【原版脚本广告推广】
-================================================
-什么!? 一个DNS竟可解锁所有欧洲流媒体？还能免费试用？
-浏览以下TG频道一探究竟
-https://t.me/LMT_Unblock/59
-还提供更多不同地区的DNS解锁
-了解详情请关注频道: https://t.me/LMT_Unblock
-================================================
-
-【友情链接】
-================================================
-丽萨主机
-✅ 美国isp原生ip 
-✅ 新加坡isp原生ip 
-✅ 台湾isp原生ip 
-✅ 全解锁本土服务 
-✅ Tiktok运营数据好 
-美国4837/9929/CN2GIA多线路可选
-全系列1核1G内存起步，最高物理独服
-更多套餐优惠请访问 https://lisahost.com
-================================================
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [ 跨国平台+印度平台 ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
-输入数字 [69]: [   广告推广投放    ]咨询
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/lmc999/RegionRestrictionCheck 
-改版地址 https://github.com/xykt/RegionRestrictionCheck 
-脚本适配OS: CentOS 6+, Ubuntu 14.04+, Debian 8+, MacOS, Android (Termux), iOS (iSH)
-
- ** 测试时间: Sat Dec  5 04:03:04 UTC 2026
-
- ** 正在测试代理解锁情况 
---------------------------------
- ** 您的网络为: Lombardy (80.174.*.*) 
-
-
-============[ Multination ]============
- Dazn:					Unsupport
- TikTok:		原生解锁	Yes (Region: IT)
- Disney+:				No
- Netflix:		DNS 解锁	Originals Only (Region: US)
- YouTube Premium:	原生解锁	No  (Region: CN) 
- Amazon Prime Video:	原生解锁	Yes (Region: IT)
- TVBAnywhere+:		原生解锁	Yes
- iQyi Oversea Region:	原生解锁	INTL
- YouTube CDN:				MIL04S35 in Milan 
- Netflix Preferred CDN:			Milan  
- Spotify Registration:			No
- Steam Currency:			EUR
- ChatGPT:		原生解锁	Yes (Region: US)
- Google Gemini:				No
- Bing Region:				IT
- Wikipedia Editability:			Yes
- Instagram Licensed Audio:		-> Instagram Licensed Audio:		Failed
- ---Forum---
- Reddit:		原生解锁	Yes (Region: Unknown)
-=======================================
-本次测试已结束，感谢使用此脚本 
-检测脚本当天运行次数: 33; 共计运行次数: 272190 
-
-
-
-=== shaoyouvip #1 🇩🇪DE_1|1.9MB/s ===
-rc=0
-
-【原版脚本广告推广】
-================================================
-什么!? 一个DNS竟可解锁所有欧洲流媒体？还能免费试用？
-浏览以下TG频道一探究竟
-https://t.me/LMT_Unblock/59
-还提供更多不同地区的DNS解锁
-了解详情请关注频道: https://t.me/LMT_Unblock
-================================================
-
-【友情链接】
-================================================
-丽萨主机
-✅ 美国isp原生ip 
-✅ 新加坡isp原生ip 
-✅ 台湾isp原生ip 
-✅ 全解锁本土服务 
-✅ Tiktok运营数据好 
-美国4837/9929/CN2GIA多线路可选
-全系列1核1G内存起步，最高物理独服
-更多套餐优惠请访问 https://lisahost.com
-================================================
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [ 跨国平台+印度平台 ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
-输入数字 [69]: [   广告推广投放    ]咨询
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/lmc999/RegionRestrictionCheck 
-改版地址 https://github.com/xykt/RegionRestrictionCheck 
-脚本适配OS: CentOS 6+, Ubuntu 14.04+, Debian 8+, MacOS, Android (Termux), iOS (iSH)
-
- ** 测试时间: Sat Dec  5 04:03:12 UTC 2026
-
- ** 正在测试代理解锁情况 
---------------------------------
- ** 您的网络为: Hesse (31.56.*.*) 
-
-
-============[ Multination ]============
- Dazn:					Unsupport
- TikTok:		原生解锁	Yes (Region: DE)
- Disney+:				No
- Netflix:		DNS 解锁	Originals Only (Region: US)
- YouTube Premium:			No 
- Amazon Prime Video:	原生解锁	Yes (Region: DE)
- TVBAnywhere+:		原生解锁	Yes
- iQyi Oversea Region:	原生解锁	DE
- YouTube CDN:				FRA16S69 in Frankfurt 
- Netflix Preferred CDN:			Vienna  
- Spotify Registration:			No
- Steam Currency:			EUR
- ChatGPT:				Failed
- Google Gemini:				No
- Bing Region:				DE
- Wikipedia Editability:			Yes
- Instagram Licensed Audio:		-> Instagram Licensed Audio:		Failed
- ---Forum---
- Reddit:				No
-=======================================
-本次测试已结束，感谢使用此脚本 
-检测脚本当天运行次数: 34; 共计运行次数: 272191 
-
-
-
-=== shaoyouvip #2 🇮🇹IT_1|1.2MB/s ===
-rc=0
-
-【原版脚本广告推广】
-================================================
-什么!? 一个DNS竟可解锁所有欧洲流媒体？还能免费试用？
-浏览以下TG频道一探究竟
-https://t.me/LMT_Unblock/59
-还提供更多不同地区的DNS解锁
-了解详情请关注频道: https://t.me/LMT_Unblock
-================================================
-
-【友情链接】
-================================================
-丽萨主机
-✅ 美国isp原生ip 
-✅ 新加坡isp原生ip 
-✅ 台湾isp原生ip 
-✅ 全解锁本土服务 
-✅ Tiktok运营数据好 
-美国4837/9929/CN2GIA多线路可选
-全系列1核1G内存起步，最高物理独服
-更多套餐优惠请访问 https://lisahost.com
-================================================
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [ 跨国平台+印度平台 ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
-输入数字 [69]: [   广告推广投放    ]咨询
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/lmc999/RegionRestrictionCheck 
-改版地址 https://github.com/xykt/RegionRestrictionCheck 
-脚本适配OS: CentOS 6+, Ubuntu 14.04+, Debian 8+, MacOS, Android (Termux), iOS (iSH)
-
- ** 测试时间: Sat Dec  5 04:03:26 UTC 2026
-
- ** 正在测试代理解锁情况 
---------------------------------
- ** 您的网络为: Lombardy (80.174.*.*) 
-
-
-============[ Multination ]============
- Dazn:					Unsupport
- TikTok:		原生解锁	Yes (Region: IT)
- Disney+:				No
- Netflix:		DNS 解锁	Originals Only (Region: US)
- YouTube Premium:	原生解锁	No  (Region: CN) 
- Amazon Prime Video:	原生解锁	Yes (Region: IT)
- TVBAnywhere+:		原生解锁	Yes
- iQyi Oversea Region:	原生解锁	INTL
- YouTube CDN:				MIL07S06 in Milan 
- Netflix Preferred CDN:			Milan  
- Spotify Registration:			No
- Steam Currency:			EUR
- ChatGPT:		原生解锁	Yes (Region: US)
- Google Gemini:				No
- Bing Region:				IT
- Wikipedia Editability:			Yes
- Instagram Licensed Audio:		-> Instagram Licensed Audio:		Failed
- ---Forum---
- Reddit:		原生解锁	Yes (Region: Unknown)
-=======================================
-本次测试已结束，感谢使用此脚本 
-检测脚本当天运行次数: 35; 共计运行次数: 272192 
-
-
-
-=== shaoyouvip #3 🇮🇹IT_2|1.9MB/s ===
-rc=0
-
-【原版脚本广告推广】
-================================================
-什么!? 一个DNS竟可解锁所有欧洲流媒体？还能免费试用？
-浏览以下TG频道一探究竟
-https://t.me/LMT_Unblock/59
-还提供更多不同地区的DNS解锁
-了解详情请关注频道: https://t.me/LMT_Unblock
-================================================
-
-【友情链接】
-================================================
-丽萨主机
-✅ 美国isp原生ip 
-✅ 新加坡isp原生ip 
-✅ 台湾isp原生ip 
-✅ 全解锁本土服务 
-✅ Tiktok运营数据好 
-美国4837/9929/CN2GIA多线路可选
-全系列1核1G内存起步，最高物理独服
-更多套餐优惠请访问 https://lisahost.com
-================================================
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [ 跨国平台+印度平台 ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
-输入数字 [69]: [   广告推广投放    ]咨询
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/lmc999/RegionRestrictionCheck 
-改版地址 https://github.com/xykt/RegionRestrictionCheck 
-脚本适配OS: CentOS 6+, Ubuntu 14.04+, Debian 8+, MacOS, Android (Termux), iOS (iSH)
-
- ** 测试时间: Sat Dec  5 04:03:32 UTC 2026
-
- ** 正在测试代理解锁情况 
---------------------------------
- ** 您的网络为: Lombardy (80.174.*.*) 
-
-
-============[ Multination ]============
- Dazn:					Unsupport
- TikTok:		原生解锁	Yes (Region: IT)
- Disney+:				No
- Netflix:		DNS 解锁	Originals Only (Region: US)
- YouTube Premium:	原生解锁	No  (Region: CN) 
- Amazon Prime Video:	原生解锁	Yes (Region: IT)
- TVBAnywhere+:		原生解锁	Yes
- iQyi Oversea Region:	原生解锁	INTL
- YouTube CDN:				MIL04S35 in Milan 
- Netflix Preferred CDN:			Milan  
- Spotify Registration:			No
- Steam Currency:			EUR
- ChatGPT:		原生解锁	Yes (Region: US)
- Google Gemini:				No
- Bing Region:				IT
- Wikipedia Editability:			Yes
- Instagram Licensed Audio:		-> Instagram Licensed Audio:		Failed
- ---Forum---
- Reddit:		原生解锁	Yes (Region: Unknown)
-=======================================
-本次测试已结束，感谢使用此脚本 
-检测脚本当天运行次数: 36; 共计运行次数: 272193 
-

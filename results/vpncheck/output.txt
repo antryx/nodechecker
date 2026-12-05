@@ -1,2 +1,0 @@
-Windows Win32 GUI tool (AI-link monitor via current Clash node); cannot run on Linux CI.
-py_compile rc=0: 

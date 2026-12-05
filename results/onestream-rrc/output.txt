@@ -1,412 +1,0 @@
-##### func=AI(menu=10) #####
-=== v2rayfree #3 未知 SS-03 | free-nodes ===
-rc=0
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:22:30 UTC
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [      AI 平台     ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:22:30 UTC
-
- ** 正在测试IPv4解锁情况 
---------------------------------
- ** 您的网络为: AS30088 GC-852-30088 - GTHost ([ip]/24) 
-
-============[ AI Platform ]============
- ChatGPT:				No
- Microsoft Copilot:			No  (Region: )
- Google Gemini Location:		
- Sora:					Yes (Region: IT)
- Claude:				Yes
-=======================================
-本次测试已结束，感谢使用此脚本 
-
-
-=== v2rayfree #4 未知 SS-04 | free-nodes ===
-rc=0
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:22:35 UTC
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [      AI 平台     ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:22:35 UTC
-
- ** 正在测试IPv4解锁情况 
---------------------------------
- ** 您的网络为: AS30088 GC-852-30088 - GTHost ([ip]/24) 
-
-============[ AI Platform ]============
- ChatGPT:				No
- Microsoft Copilot:			No  (Region: )
- Google Gemini Location:		
- Sora:					Yes (Region: IT)
- Claude:				Yes
-=======================================
-本次测试已结束，感谢使用此脚本 
-
-
-=== shaoyouvip #1 🇩🇪DE_1|1.9MB/s ===
-rc=0
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:22:54 UTC
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [      AI 平台     ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:22:54 UTC
-
- ** 正在测试IPv4解锁情况 
---------------------------------
- ** 您的网络为: AS  () 
-
-============[ AI Platform ]============
- ChatGPT:				No
- Microsoft Copilot:			No  (Region: )
- Google Gemini Location:		Germany
- Sora:					Yes (Region: DE)
- Claude:				Yes
-=======================================
-本次测试已结束，感谢使用此脚本 
-
-
-=== shaoyouvip #2 🇮🇹IT_1|1.2MB/s ===
-rc=0
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:00 UTC
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [      AI 平台     ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:00 UTC
-
- ** 正在测试IPv4解锁情况 
---------------------------------
- ** 您的网络为: AS30088 GC-852-30088 - GTHost ([ip]/24) 
-
-============[ AI Platform ]============
- ChatGPT:				No
- Microsoft Copilot:			No  (Region: )
- Google Gemini Location:		
- Sora:					Yes (Region: IT)
- Claude:				Yes
-=======================================
-本次测试已结束，感谢使用此脚本 
-
-
-##### func=Global(menu=0) #####
-=== v2rayfree #3 未知 SS-03 | free-nodes ===
-rc=0
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:05 UTC
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [      AI 平台     ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:05 UTC
-
- ** 正在测试IPv4解锁情况 
---------------------------------
- ** 您的网络为: AS30088 GC-852-30088 - GTHost ([ip]/24) 
-
-
-============[ Multination ]============
-jq: parse error: Invalid numeric literal at line 1, column 10
-jq: parse error: Invalid numeric literal at line 1, column 10
- Dazn:					Unsupport
- HotStar:				Failed
- Disney+:				No (Banned)
- Netflix:				Originals Only (Region: IT)
- YouTube Premium:			No  (Region: CN) 
- Amazon Prime Video:			Yes (Region: IT)
- TVBAnywhere+:				Yes (Region: IT)
- iQyi Oversea:				No  (Region: IT)
- Bilibili Anime:			No  (Country: 意大利)
- Viu.com:				No
- Tiktok:				Yes (Region: IT)
- YouTube CDN:				Milan (mil04s35)
- Google Location:			
- Netflix Preferred CDN:			Milan,IT (ipv4-c136-mil001-ix)
- Wikipedia Editability:			Yes
- Spotify Region:			IT
- Steam Currency:			EUR
-=======================================
-本次测试已结束，感谢使用此脚本 
-
-
-=== v2rayfree #4 未知 SS-04 | free-nodes ===
-rc=0
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:11 UTC
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [      AI 平台     ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:11 UTC
-
- ** 正在测试IPv4解锁情况 
---------------------------------
- ** 您的网络为: AS30088 GC-852-30088 - GTHost ([ip]/24) 
-
-
-============[ Multination ]============
-jq: parse error: Invalid numeric literal at line 1, column 10
-jq: parse error: Invalid numeric literal at line 1, column 10
- Dazn:					Unsupport
- HotStar:				Failed
- Disney+:				No (Banned)
- Netflix:				Originals Only (Region: IT)
- YouTube Premium:			No  (Region: CN) 
- Amazon Prime Video:			Yes (Region: IT)
- TVBAnywhere+:				Yes (Region: IT)
- iQyi Oversea:				No  (Region: IT)
- Bilibili Anime:			No  (Country: 意大利)
- Viu.com:				No
- Tiktok:				Yes (Region: IT)
- YouTube CDN:				Milan (mil04s35)
- Google Location:			
- Netflix Preferred CDN:			Milan,IT (ipv4-c130-mil001-ix)
- Wikipedia Editability:			Yes
- Spotify Region:			IT
- Steam Currency:			EUR
-=======================================
-本次测试已结束，感谢使用此脚本 
-
-
-=== shaoyouvip #1 🇩🇪DE_1|1.9MB/s ===
-rc=0
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:21 UTC
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [      AI 平台     ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:21 UTC
-
- ** 正在测试IPv4解锁情况 
---------------------------------
- ** 您的网络为: AS197574 EXPRESSHOST ExpressHost Ltd ([ip]/24) 
-
-
-============[ Multination ]============
-jq: parse error: Invalid numeric literal at line 1, column 10
-jq: parse error: Invalid numeric literal at line 1, column 10
- Dazn:					Unsupport
- HotStar:				No
- Disney+:				No (Unknown)
- Netflix:				Failed (Network Connection)
- YouTube Premium:			Yes (Region: RU)
- Amazon Prime Video:			Yes (Region: DE)
- TVBAnywhere+:				Yes (Region: DE)
- iQyi Oversea:				Yes (Region: DE)
- Bilibili Anime:			No  (Country: 德国)
- Viu.com:				No
- Tiktok:				Failed (Network Connection)
- YouTube CDN:				TZFRAA in Aalborg
- Google Location:			
- Netflix Preferred CDN:			Hijacked with []
- Wikipedia Editability:			Yes
- Spotify Region:			DE
- Steam Currency:			EUR
-=======================================
-本次测试已结束，感谢使用此脚本 
-
-
-=== shaoyouvip #2 🇮🇹IT_1|1.2MB/s ===
-rc=0
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:36 UTC
-
-请选择检测项目，直接按回车将进行全区域检测
-输入数字  [1]: [ 跨国平台+台湾平台 ]检测
-输入数字  [2]: [ 跨国平台+香港平台 ]检测
-输入数字  [3]: [ 跨国平台+日本平台 ]检测
-输入数字  [4]: [ 跨国平台+北美平台 ]检测
-输入数字  [5]: [ 跨国平台+南美平台 ]检测
-输入数字  [6]: [ 跨国平台+欧洲平台 ]检测
-输入数字  [7]: [跨国平台+大洋洲平台]检测
-输入数字  [8]: [ 跨国平台+韩国平台 ]检测
-输入数字  [9]: [跨国平台+东南亚平台]检测
-输入数字 [10]: [      AI 平台     ]检测
-输入数字 [11]: [ 跨国平台+非洲平台 ]检测
-输入数字  [0]: [   只进行跨国平台  ]检测
-输入数字 [99]: [   体育直播平台    ]检测
- [流媒体平台及游戏区域限制测试]
-
-项目地址 https://github.com/1-stream/RegionRestrictionCheck 
-[商家]TG群组 https://t.me/streamunblock1 
-
- ** 测试时间: 2026-12-05 04:23:36 UTC
-
- ** 正在测试IPv4解锁情况 
---------------------------------
- ** 您的网络为: AS30088 GC-852-30088 - GTHost ([ip]/24) 
-
-
-============[ Multination ]============
-jq: parse error: Invalid numeric literal at line 1, column 10
-jq: parse error: Invalid numeric literal at line 1, column 10
- Dazn:					Unsupport
- HotStar:				Failed
- Disney+:				No (Banned)
- Netflix:				Originals Only (Region: IT)
- YouTube Premium:			No  (Region: CN) 
- Amazon Prime Video:			Yes (Region: IT)
- TVBAnywhere+:				Yes (Region: IT)
- iQyi Oversea:				No  (Region: IT)
- Bilibili Anime:			No  (Country: 意大利)
- Viu.com:				No
- Tiktok:				Yes (Region: IT)
- YouTube CDN:				Milan (mil04s35)
- Google Location:			
- Netflix Preferred CDN:			Milan,IT (ipv4-c127-mil001-ix)
- Wikipedia Editability:			Yes
- Spotify Region:			IT
- Steam Currency:			EUR
-=======================================
-本次测试已结束，感谢使用此脚本 

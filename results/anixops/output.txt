@@ -1,4 +1,0 @@
-=== v2rayfree rc=0 ===
-Downloading mihomo-linux-amd64-compatible-v1.19.34.gz...
-
-=== shaoyouvip rc=0 ===

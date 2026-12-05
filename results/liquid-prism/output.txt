@@ -1,9 +1,0 @@
-repo contains only install scripts/readme/screenshots, no gateway/checker source:
-README.md
-README_EN.md
-agent_install.sh
-install.sh
-screenshots/1-dashboard.webp
-screenshots/2-nodes.webp
-screenshots/3-rules.webp
-screenshots/4-unlock.webp
