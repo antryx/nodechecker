@@ -1,52 +1,51 @@
 + pwd
 /home/runner/work/nodechecker/nodechecker
 + ls -la
-total 72
-drwxr-xr-x  8 runner runner  4096 Dec  5 05:14 .
-drwxr-xr-x  3 runner runner  4096 Dec  5 05:13 ..
-drwxr-xr-x  7 runner runner  4096 Dec  5 05:14 .git
-drwxr-xr-x  6 runner runner  4096 Dec  5 05:13 .github
--rw-r--r--  1 runner runner   433 Dec  5 05:13 .gitignore
--rw-r--r--  1 runner runner 11202 Dec  5 05:13 README.md
--rw-r--r--  1 runner runner 14561 Dec  5 05:13 config.yaml
-drwxr-xr-x 10 runner runner  4096 Dec  5 05:16 crash-logs
--rw-r--r--  1 runner runner   782 Dec  5 05:17 driver.log
-drwxr-xr-x  2 runner runner  4096 Dec  5 05:13 reports
-drwxr-xr-x 24 runner runner  4096 Dec  5 05:13 results
--rw-r--r--  1 runner runner  1559 Dec  5 05:13 run.bat
-drwxr-xr-x  4 runner runner  4096 Dec  5 05:13 src
+total 68
+drwxr-xr-x  7 runner runner  4096 Dec  5 05:20 .
+drwxr-xr-x  3 runner runner  4096 Dec  5 05:18 ..
+drwxr-xr-x  7 runner runner  4096 Dec  5 05:20 .git
+drwxr-xr-x  6 runner runner  4096 Dec  5 05:18 .github
+-rw-r--r--  1 runner runner   433 Dec  5 05:18 .gitignore
+-rw-r--r--  1 runner runner 11202 Dec  5 05:18 README.md
+-rw-r--r--  1 runner runner 14561 Dec  5 05:18 config.yaml
+-rw-r--r--  1 runner runner   782 Dec  5 05:24 driver.log
+drwxr-xr-x  2 runner runner  4096 Dec  5 05:18 reports
+drwxr-xr-x 24 runner runner  4096 Dec  5 05:18 results
+-rw-r--r--  1 runner runner  1559 Dec  5 05:18 run.bat
+drwxr-xr-x  4 runner runner  4096 Dec  5 05:18 src
 + ls -la results/
 + head -n 30
 total 124
-drwxr-xr-x 24 runner runner 4096 Dec  5 05:13 .
-drwxr-xr-x  8 runner runner 4096 Dec  5 05:14 ..
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 _meta
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 anixops
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:17 baseline
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 bestsub
--rw-r--r--  1 runner runner  809 Dec  5 05:17 commit-back.log
--rw-r--r--  1 runner runner  782 Dec  5 05:13 driver.log
--rw-r--r--  1 runner runner 8858 Dec  5 05:14 inventory.json
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 ip-quality-check-1837620622
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 liquid-prism
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 mmwx-speedtest
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 netflix-verify
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 nkeonkeo-mut
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 nodepilot
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 oneclickvirt-ut
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 onestream-rrc
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 openai-checker
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 proxychecker
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 proxysprint
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 shenguanqing
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 singbox-speedtest
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 subscheckpro
--rw-r--r--  1 runner runner  248 Dec  5 05:14 subscriptions.json
--rw-r--r--  1 runner runner  179 Dec  5 05:17 summary.json
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 vpncheck
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 xykt-ipquality
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 xykt-rrc
-drwxr-xr-x  2 runner runner 4096 Dec  5 05:13 yt1988-unlock-check
+drwxr-xr-x 24 runner runner 4096 Dec  5 05:18 .
+drwxr-xr-x  7 runner runner 4096 Dec  5 05:20 ..
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 _meta
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 anixops
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:24 baseline
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 bestsub
+-rw-r--r--  1 runner runner  751 Dec  5 05:24 commit-back.log
+-rw-r--r--  1 runner runner  782 Dec  5 05:18 driver.log
+-rw-r--r--  1 runner runner 8858 Dec  5 05:20 inventory.json
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 ip-quality-check-1837620622
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 liquid-prism
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 mmwx-speedtest
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 netflix-verify
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 nkeonkeo-mut
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 nodepilot
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 oneclickvirt-ut
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 onestream-rrc
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 openai-checker
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 proxychecker
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 proxysprint
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 shenguanqing
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 singbox-speedtest
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 subscheckpro
+-rw-r--r--  1 runner runner  248 Dec  5 05:20 subscriptions.json
+-rw-r--r--  1 runner runner  179 Dec  5 05:24 summary.json
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 vpncheck
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 xykt-ipquality
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 xykt-rrc
+drwxr-xr-x  2 runner runner 4096 Dec  5 05:18 yt1988-unlock-check
 + cp driver.log results/driver.log
 + sed -E -i 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/x.x.x.x/g' results/driver.log
 + git config user.name 'github-actions[bot]'
