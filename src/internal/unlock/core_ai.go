@@ -270,8 +270,8 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 	// 双页并发探测：结论合并优先级不变，但总耗时约等于单页（与单请求超时契约一致）。
 	targets := []string{"https://gemini.google.com/app", "https://gemini.google.com/"}
 	type geminiProbeResult struct {
-		idx	int
-		o	geminiPageOutcome
+		idx int
+		o   geminiPageOutcome
 	}
 	results := make(chan geminiProbeResult, len(targets))
 	var wg sync.WaitGroup
