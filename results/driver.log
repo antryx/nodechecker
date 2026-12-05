@@ -18,7 +18,17 @@ cloned netflix-verify 3f6643fc7fb1
 cloned yt1988-unlock-check 12dbcb2ff5b0
 cloned proxysprint 3fc9e938c1cc
 cloned vpncheck 2844a289f54d
-baseline v2rayfree rc=0 112s
-baseline shaoyouvip rc=0 90s
+baseline v2rayfree rc=0 110s
+baseline shaoyouvip rc=0 86s
 [baseline] partial 
-[_total] done elapsed=215s
+[anixops] ok === v2rayfree rc=0 === Downloading mihomo-linux-amd64-compatible-v1.19.34.gz...  === shaoyouvip rc=0 === 
+[subscheckpro] ok === v2rayfree produced=True named=0 === ==================== WARNING ==================== ⚠️  重要提示： 1. 本项目完全开源免费，请勿相信任何收费版本 2. 本项目仅供学习交流，请勿用于非法用途 3. 项目地址：https:
+  nodepilot v2rayfree#3 done
+  nodepilot v2rayfree#4 done
+  nodepilot v2rayfree#5 done
+  nodepilot shaoyouvip#1 done
+  nodepilot shaoyouvip#2 done
+  nodepilot shaoyouvip#3 done
+[nodepilot] ok === v2rayfree #3 未知 SS-03 | free-nodes === rc=0 [{"id":"chatgpt","name":"ChatGPT","status":"unlocked","region":"IT","detail":"出口地区 IT"},{"id":"claude","name":"C
+[proxysprint] ok === v2rayfree rc=0 === ples": [{"status": 0, "ok": false, "success": null}]}, {"name": "US VLESS-14 | free-nodes", "site_id": "chatgpt", "success_rate": 0.0, "e
+[_total] done elapsed=581s

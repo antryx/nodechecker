@@ -2,11 +2,31 @@
   "baseline": {
     "status": "partial",
     "detail": "",
-    "seconds": 201.6
+    "seconds": 195.6
+  },
+  "anixops": {
+    "status": "ok",
+    "detail": "=== v2rayfree rc=0 === Downloading mihomo-linux-amd64-compatible-v1.19.34.gz...  === shaoyouvip rc=0 === ",
+    "seconds": 56.2
+  },
+  "subscheckpro": {
+    "status": "ok",
+    "detail": "=== v2rayfree produced=True named=0 === ==================== WARNING ==================== ⚠️  重要提示： 1. 本项目完全开源免费，请勿相信任何收费版本 2. 本项目仅供学习交流，请勿用于非法用途 3. 项目地址：https://github.com/sinspired/subs-check-pro 4. 镜像地址：ghcr.io/sinspired/subs-check-pro:latest 5. 客户端：https://github.com/sinspired/subs-free ========",
+    "seconds": 135.0
+  },
+  "nodepilot": {
+    "status": "ok",
+    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=0 [{\"id\":\"chatgpt\",\"name\":\"ChatGPT\",\"status\":\"unlocked\",\"region\":\"IT\",\"detail\":\"出口地区 IT\"},{\"id\":\"claude\",\"name\":\"Claude\",\"status\":\"unlocked\",\"region\":\"IT\",\"detail\":\"出口地区 IT\"},{\"id\":\"gemini\",\"name\":\"Gemini\",\"status\":\"unlocked\",\"region\":null,\"detail\":\"HTTP",
+    "seconds": 125.8
+  },
+  "proxysprint": {
+    "status": "ok",
+    "detail": "=== v2rayfree rc=0 === ples\": [{\"status\": 0, \"ok\": false, \"success\": null}]}, {\"name\": \"US VLESS-14 | free-nodes\", \"site_id\": \"chatgpt\", \"success_rate\": 0.0, \"eligible\": false, \"samples\": [{\"status\": 0, \"ok\": false, \"success\": null}]}, {\"name\": \"US VLESS-29 | free-nodes\", \"site_id\": \"chatgpt\", \"succ",
+    "seconds": 55.7
   },
   "_total": {
     "status": "done",
-    "detail": "elapsed=215s",
-    "seconds": 215.1
+    "detail": "elapsed=581s",
+    "seconds": 581.0
   }
 }

@@ -1,0 +1,1849 @@
+{
+  "results": [
+    {
+      "index": 0,
+      "name": "🇩🇪DE_1|1.9MB/s",
+      "type": "vless",
+      "server": "r***.***.wiki",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "name": "🇮🇹IT_1|1.2MB/s",
+      "type": "shadowsocks",
+      "server": "202.50.*.*",
+      "port": 19999,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "US",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "status 429"
+        }
+      ]
+    },
+    {
+      "index": 2,
+      "name": "🇮🇹IT_2|1.9MB/s",
+      "type": "shadowsocks",
+      "server": "202.50.*.*",
+      "port": 19999,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "US",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 3,
+      "name": "🇮🇹IT_3|1.1MB/s",
+      "type": "shadowsocks",
+      "server": "202.50.*.*",
+      "port": 19999,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "US",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 4,
+      "name": "🇳🇱NL_1|1.0MB/s",
+      "type": "vless",
+      "server": "72.57.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 5,
+      "name": "🇷🇺RU_1|3.0MB/s",
+      "type": "vless",
+      "server": "r***.***.me",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 6,
+      "name": "🇺🇸US_1|1.8MB/s",
+      "type": "vless",
+      "server": "u***.***.***.tr",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 7,
+      "name": "🇳🇱NL_2|1.2MB/s",
+      "type": "vless",
+      "server": "13.141.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 8,
+      "name": "🇵🇱PL_1|1.6MB/s",
+      "type": "vless",
+      "server": "153.56.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 9,
+      "name": "🇨🇿CZ_1|1.0MB/s",
+      "type": "http",
+      "server": "185.216.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 10,
+      "name": "🇨🇿CZ_2|2.6MB/s",
+      "type": "http",
+      "server": "152.233.*.*",
+      "port": 9443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 11,
+      "name": "🇬🇧GB_1|1.2MB/s",
+      "type": "http",
+      "server": "212.102.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 12,
+      "name": "🇳🇱NL_3|1.7MB/s",
+      "type": "http",
+      "server": "84.17.*.*",
+      "port": 9002,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "NL",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 13,
+      "name": "🇪🇸ES_1|1.0MB/s",
+      "type": "vless",
+      "server": "145.249.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 14,
+      "name": "🇹🇼TW_1|2.7MB/s",
+      "type": "vless",
+      "server": "s***.***.***.com",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 15,
+      "name": "🇹🇼TW_2|5.3MB/s",
+      "type": "hysteria2",
+      "server": "s***.***.***.com",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "TW",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 16,
+      "name": "🇺🇸US_2|1.4MB/s",
+      "type": "vless",
+      "server": "143.203.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 17,
+      "name": "🇰🇷KR_1|1.9MB/s",
+      "type": "vless",
+      "server": "k***.***.***.com",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 18,
+      "name": "🇰🇷KR_2|2.5MB/s",
+      "type": "hysteria2",
+      "server": "k***.***.***.com",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "KR",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 19,
+      "name": "🇸🇬SG_1|1.3MB/s",
+      "type": "hysteria2",
+      "server": "156.59.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "SG",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 20,
+      "name": "🇨🇳CN_1|1.4MB/s",
+      "type": "wireguard",
+      "server": "8.6.*.*",
+      "port": 8742,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "US",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 21,
+      "name": "🇳🇱NL_4|1.4MB/s",
+      "type": "vless",
+      "server": "v***.***.top",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 22,
+      "name": "🇳🇱NL_5|1.3MB/s",
+      "type": "trojan",
+      "server": "104.21.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "US",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 23,
+      "name": "🇩🇪DE_2|1.3MB/s",
+      "type": "vless",
+      "server": "46.29.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 24,
+      "name": "🇩🇪DE_3|1.2MB/s",
+      "type": "vless",
+      "server": "r***.***.wiki",
+      "port": 8443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 25,
+      "name": "🇩🇪DE_4|2.2MB/s",
+      "type": "vless",
+      "server": "212.16.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 26,
+      "name": "🇪🇪EE_1|1.0MB/s",
+      "type": "trojan",
+      "server": "31.77.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 27,
+      "name": "🇺🇸US_3|1.6MB/s",
+      "type": "http",
+      "server": "138.199.*.*",
+      "port": 9002,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "US",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Claude",
+          "status": "no",
+          "detail": "blocked (possibly a Cloudflare challenge, not a region lock)",
+          "confidence": "low"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 28,
+      "name": "🇩🇪DE_5|2.9MB/s",
+      "type": "http",
+      "server": "149.36.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "error",
+          "detail": "Get \"https://www.netflix.com/title/80018499\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "error",
+          "detail": "Get \"https://www.youtube.com/premium\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Disney+",
+          "status": "error",
+          "detail": "Get \"https://www.disneyplus.com\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Bilibili",
+          "status": "error",
+          "detail": "Get \"https://api.bilibili.com/pgc/player/web/playurl?avid=2\u0026cid=3\u0026qn=0\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "error",
+          "detail": "Get \"https://www.spotify.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Tiktok",
+          "status": "error",
+          "detail": "Get \"https://www.tiktok.com/\": EOF",
+          "confidence": "high"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "error",
+          "detail": "Get \"https://zh.wikipedia.org/\": EOF",
+          "confidence": "high"
+        }
+      ]
+    },
+    {
+      "index": 29,
+      "name": "🇳🇱NL_6|2.4MB/s",
+      "type": "vless",
+      "server": "172.67.*.*",
+      "port": 443,
+      "availability": [
+        {
+          "service": "Netflix",
+          "status": "yes",
+          "detail": "title page reachable; originals-only lock not distinguished",
+          "confidence": "medium"
+        },
+        {
+          "service": "YouTube Premium",
+          "status": "yes",
+          "region": "US",
+          "confidence": "medium"
+        },
+        {
+          "service": "Disney+",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Bilibili",
+          "status": "no",
+          "detail": "API refused the request",
+          "confidence": "medium"
+        },
+        {
+          "service": "OpenAI",
+          "status": "error",
+          "detail": "Get \"https://chat.openai.com/\": tls: failed to verify certificate: x509: certificate is valid for vlallax.com, not chat.openai.com",
+          "confidence": "high"
+        },
+        {
+          "service": "Claude",
+          "status": "error",
+          "detail": "Get \"https://claude.ai/\": tls: failed to verify certificate: x509: certificate is valid for vlallax.com, not claude.ai",
+          "confidence": "high"
+        },
+        {
+          "service": "Spotify",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Tiktok",
+          "status": "yes",
+          "confidence": "medium"
+        },
+        {
+          "service": "Wikipedia",
+          "status": "yes",
+          "confidence": "high"
+        }
+      ]
+    }
+  ],
+  "certificate": {
+    "version": "v1",
+    "tool_version": "dev",
+    "timestamp": "2026-12-05T03:43:42.920404129Z",
+    "hash": "1405d384ac580e04760c0dd06769a6c48cbc1c7f4e8da5b0effde77dfbedbdda",
+    "anti_tamper_id": "1405d384ac58",
+    "ots_status": "disabled"
+  }
+}

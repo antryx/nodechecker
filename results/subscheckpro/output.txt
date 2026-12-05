@@ -1,0 +1,81 @@
+=== v2rayfree produced=True named=0 ===
+==================== WARNING ====================
+⚠️  重要提示：
+1. 本项目完全开源免费，请勿相信任何收费版本
+2. 本项目仅供学习交流，请勿用于非法用途
+3. 项目地址：https://github.com/sinspired/subs-check-pro
+4. 镜像地址：ghcr.io/sinspired/subs-check-pro:latest
+5. 客户端：https://github.com/sinspired/subs-free
+==================================================
+12-05 03:45:01 INF 当前版本 Version=dev-unknown
+12-05 03:45:01 INF 配置文件读取成功
+12-05 03:45:01 INF 配置文件监听启动
+12-05 03:45:01 WRN 未设置api-key，已随机生成 api-key=8WItYxmJDh
+12-05 03:45:01 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=8WItYxmJDh
+12-05 03:45:01 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射
+12-05 03:45:01 INF Sub-Store 资源更新 后端=2.44.30 前端=2.34.5
+12-05 03:45:02 INF 已随机生成 sub-store-path=/nHmcYNLtLO3FuaEScfGN
+12-05 03:45:02 INF Sub-Store 服务启动 port=18299 path=/nHmcYNLtLO3FuaEScfGN
+12-05 03:45:02 INF Sub-Store 面板地址 url="http://localhost:18299/subs?api=/nHmcYNLtLO3FuaEScfGN"
+12-05 03:45:02 INF Sub-Store 定时任务 Gist同步="55 5-23/4 * * *" 订阅缓存="0 */4 * * *,sub,sub"
+12-05 03:45:02 WRN 当前为开发/调试版本，不执行自动更新
+12-05 03:45:02 INF 最新版本 version=3.6.3
+12-05 03:45:02 INF 手动更新 url=https://github.com/sinspired/subs-check-pro/releases/download/v3.6.3/subs-check-pro_Linux_x86_64.tar.gz
+12-05 03:45:02 INF 启动检测任务 终端进度条=隐藏
+12-05 03:45:02 INF 获取系统代理和 Github 代理状态
+12-05 03:45:03 INF 最佳GitHub代理 URL=https://gh.wglee.org/ 耗时=335ms 速度=300.7KB/s
+12-05 03:45:03 INF  -github-proxy=https://gh.wglee.org/
+12-05 03:45:03 INF 运行内存上限 memory=11.71_GB
+12-05 03:45:03 INF 读取本地订阅列表
+12-05 03:45:03 INF 订阅数量 本地=1 总计=1
+12-05 03:45:03 INF 订阅处理完成 总数=1 可用=1 大小="8.35 KB"
+12-05 03:45:03 INF 节点解析统计 合计=24 结果=24 去重=0
+12-05 03:45:03 INF 订阅排序 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/stats/sub-urls.yaml
+12-05 03:45:03 INF 已获取节点 数量=24
+12-05 03:45:03 INF 去重后节点 数量=24
+12-05 03:45:03 INF 节点乱序, 相同 CIDR /24 或 主域名 最小间距: 50
+12-05 03:45:03 INF 开始检测节点
+12-05 03:45:03 INF 当前参数 enable-speedtest=false media-check=true drop-bad-cf-nodes=false concurrent=10 :alive=20 :media=8 success-limit=100 timeout=6000 analysis=true isp-check=false ipv6=false custom-dns=true
+12-05 03:45:14 WRN 已发送停止检测信号，正在等待结果收集。再次按 Ctrl+C 将立即退出程序
+12-05 03:45:14 WRN 用户手动结束检测,等待收集结果
+
+=== shaoyouvip produced=True named=0 ===
+==================== WARNING ====================
+⚠️  重要提示：
+1. 本项目完全开源免费，请勿相信任何收费版本
+2. 本项目仅供学习交流，请勿用于非法用途
+3. 项目地址：https://github.com/sinspired/subs-check-pro
+4. 镜像地址：ghcr.io/sinspired/subs-check-pro:latest
+5. 客户端：https://github.com/sinspired/subs-free
+==================================================
+12-05 03:45:29 INF 当前版本 Version=dev-unknown
+12-05 03:45:29 INF 配置文件读取成功
+12-05 03:45:29 INF 配置文件监听启动
+12-05 03:45:29 WRN 未设置api-key，已随机生成 api-key=HCM5Eim930
+12-05 03:45:29 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=HCM5Eim930
+12-05 03:45:29 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射
+12-05 03:45:29 INF Sub-Store 资源更新 后端=2.44.30 前端=2.34.5
+12-05 03:45:30 INF 已随机生成 sub-store-path=/hsMsuZstgNQS0UgaN6q6
+12-05 03:45:30 INF Sub-Store 服务启动 port=18299 path=/hsMsuZstgNQS0UgaN6q6
+12-05 03:45:30 INF Sub-Store 面板地址 url="http://localhost:18299/subs?api=/hsMsuZstgNQS0UgaN6q6"
+12-05 03:45:30 INF Sub-Store 定时任务 Gist同步="55 5-23/4 * * *" 订阅缓存="0 */4 * * *,sub,sub"
+12-05 03:45:30 WRN 当前为开发/调试版本，不执行自动更新
+12-05 03:45:30 INF 最新版本 version=3.6.3
+12-05 03:45:30 INF 手动更新 url=https://github.com/sinspired/subs-check-pro/releases/download/v3.6.3/subs-check-pro_Linux_x86_64.tar.gz
+12-05 03:45:30 INF 启动检测任务 终端进度条=隐藏
+12-05 03:45:30 INF 获取系统代理和 Github 代理状态
+12-05 03:45:31 INF 最佳GitHub代理 URL=https://hk.gh-proxy.org/ 耗时=69ms 速度=1442.7KB/s
+12-05 03:45:31 INF  -github-proxy=https://hk.gh-proxy.org/
+12-05 03:45:31 INF 运行内存上限 memory=11.71_GB
+12-05 03:45:31 INF 读取本地订阅列表
+12-05 03:45:31 INF 订阅数量 本地=1 总计=1
+12-05 03:45:31 INF 订阅处理完成 总数=1 可用=1 大小="11.92 KB"
+12-05 03:45:31 INF 节点解析统计 合计=30 结果=30 去重=0
+12-05 03:45:31 INF 订阅排序 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/stats/sub-urls.yaml
+12-05 03:45:31 INF 已获取节点 数量=30
+12-05 03:45:31 INF 去重后节点 数量=30
+12-05 03:45:31 INF 节点乱序, 相同 CIDR /24 或 主域名 最小间距: 50
+12-05 03:45:31 INF 开始检测节点
+12-05 03:45:31 INF 当前参数 enable-speedtest=false media-check=true drop-bad-cf-nodes=false concurrent=10 :alive=20 :media=8 success-limit=100 timeout=6000 analysis=true isp-check=false ipv6=false custom-dns=true
+12-05 03:45:42 WRN 已发送停止检测信号，正在等待结果收集。再次按 Ctrl+C 将立即退出程序
+12-05 03:45:42 WRN 用户手动结束检测,等待收集结果
