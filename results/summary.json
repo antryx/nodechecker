@@ -2,11 +2,11 @@
   "baseline": {
     "status": "partial",
     "detail": "",
-    "seconds": 198.0
+    "seconds": 195.0
   },
   "_total": {
     "status": "done",
-    "detail": "elapsed=210s",
-    "seconds": 210.5
+    "detail": "elapsed=203s",
+    "seconds": 203.2
   }
 }
