@@ -2,16 +2,11 @@
   "baseline": {
     "status": "partial",
     "detail": "",
-    "seconds": 188.1
-  },
-  "oneclickvirt-ut": {
-    "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=0 {\"schema_version\":\"goecs.unlocktests/v1\",\"results\":[{\"name\":\"Amazon Prime Video\",\"status\":\"Yes\",\"region\":\"it\",\"unlock_type\":\"Native\",\"ip_version\":\"ipv4\"},{\"name\":\"Apple\",\"status\":\"Yes\",\"region\":\"ita\",\"unlock_type\":\"Native\",\"ip_version\":\"ipv4\"},{\"name\":",
-    "seconds": 58.5
+    "seconds": 201.2
   },
   "_total": {
     "status": "done",
-    "detail": "elapsed=254s",
-    "seconds": 254.4
+    "detail": "elapsed=213s",
+    "seconds": 213.2
   }
 }
