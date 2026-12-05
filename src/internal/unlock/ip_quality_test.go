@@ -2,6 +2,7 @@ package unlock
 
 import (
 	"context"
+	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
@@ -311,6 +312,10 @@ func TestIPInfoOnlyProfileIsNotDiscardedAndSingleflightsWithoutLandingIP(t *test
 
 	addr := strings.TrimPrefix(tlsSrv.URL, "https://")
 	tr := tlsSrv.Client().Transport.(*http.Transport).Clone()
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.InsecureSkipVerify = true
 	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
