@@ -281,14 +281,15 @@ class Driver:
         return idx
 
     # ---------- baseline (nodechecker, unlock only) ----------
-    def collect_debug_traces(self, alias):
-        # -debug 轨迹（crash-logs/<run>/node-traces/*.json，工具侧已脱敏）→ 抽取关键平台行
+    def collect_debug_traces(self, alias, since_ts=0):
+        # -debug 轨迹（crash-logs/<run>/node-traces/*.json，工具侧已脱敏）→ 抽取关键平台行。
+        # 多来源时节点轨迹写入各来源子 Sink 的运行目录，故扫描全部运行目录并按本次运行起始时间过滤。
         try:
-            runs = sorted((Path.cwd() / "crash-logs").glob("*"))
-            if not runs:
-                return
             lines = []
-            for tf in sorted((runs[-1] / "node-traces").glob("*.json")):
+            trace_files = sorted((Path.cwd() / "crash-logs").glob("*/node-traces/*.json"))
+            for tf in trace_files:
+                if since_ts and tf.stat().st_mtime < since_ts - 5:
+                    continue
                 try:
                     doc = json.loads(tf.read_text(encoding="utf-8"))
                 except Exception:
@@ -347,7 +348,7 @@ class Driver:
                         cand.rename(out_csv)
                     break
             self.baseline_rows[alias] = rows
-            self.collect_debug_traces(alias)
+            self.collect_debug_traces(alias, t0)
         # sample selection: rows with any unlocked mark first
         for alias, _ in SUBS:
             rows = self.baseline_rows.get(alias, [])

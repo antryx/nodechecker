@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/biter777/countries"
@@ -266,11 +267,33 @@ func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
 // 判定纪律：地区特征码本身不是可用性证据，解锁仍要求功能标记为真；
 // 政策地区落在封锁名单且标记不为真时才判明确限制；标记矛盾/缺失/风控页保持未知。
 func detectGemini(ctx context.Context, env *SharedEnv) Result {
-	app := probeGeminiPage(ctx, env, "https://gemini.google.com/app")
+	// 双页并发探测：结论合并优先级不变，但总耗时约等于单页（与单请求超时契约一致）。
+	targets := []string{"https://gemini.google.com/app", "https://gemini.google.com/"}
+	type geminiProbeResult struct {
+		idx	int
+		o	geminiPageOutcome
+	}
+	results := make(chan geminiProbeResult, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func(idx int, target string) {
+			defer wg.Done()
+			results <- geminiProbeResult{idx: idx, o: probeGeminiPage(ctx, env, target)}
+		}(i, target)
+	}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	ordered := make([]geminiPageOutcome, len(targets))
+	for r := range results {
+		ordered[r.idx] = r.o
+	}
+	app, root := ordered[0], ordered[1]
 	if app.conclusive {
 		return app.result
 	}
-	root := probeGeminiPage(ctx, env, "https://gemini.google.com/")
 	if root.conclusive {
 		return root.result
 	}
