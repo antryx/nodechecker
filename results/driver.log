@@ -19,8 +19,8 @@ cloned yt1988-unlock-check 12dbcb2ff5b0
 cloned proxysprint 3fc9e938c1cc
 cloned vpncheck 2844a289f54d
 baseline aliases: ['v2rayfree', 'shaoyouvip', 'secret-sub']
-baseline v2rayfree rc=0 223s
+baseline v2rayfree rc=0 148s
 baseline shaoyouvip rc=0 88s
 baseline secret-sub rc=0 110s
 [baseline] partial 
-[_total] done elapsed=433s
+[_total] done elapsed=353s
