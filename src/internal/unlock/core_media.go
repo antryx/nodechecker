@@ -57,24 +57,67 @@ func init() {
 }
 
 // detectNetflix 以公开影片页面为证据判断可用性，不代表实际登录与播放一定成功。
+// 判定分级（探针均为公开标题页，证据强度递减）：
+//   - 任一授权影片（70143836/81280792）页面证据成立 → 解锁；
+//   - 授权影片均明确不可用（404 错误页/nsez-403），但自制剧标题（80197526/80018499）证据成立 → √(仅自制)；
+//   - 全部探针均返回明确地区阻断标记（nsez-403）→ 明确限制；
+//   - 其余（证据互相矛盾或不足）→ 未知，不冒充限制或解锁。
 func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(10*time.Second, 5)
-	code1, region1, err1 := probeNetflixTitle(ctx, cli, "https://www.netflix.com/title/70143836")
-	if err1 == nil && code1 == http.StatusOK {
-		return fmtUnlocked(region1)
+	type titleProbe struct {
+		id       string
+		status   int
+		region   string
+		licensed bool
+		err      error
 	}
-	if err1 == nil && code1 == http.StatusForbidden {
-		return fmtLocked()
+	probes := make([]titleProbe, 0, 4)
+	run := func(id string) titleProbe {
+		code, region, licensed, err := probeNetflixTitle(ctx, cli, "https://www.netflix.com/title/"+id)
+		p := titleProbe{id: id, status: code, region: region, licensed: licensed, err: err}
+		probes = append(probes, p)
+		return p
 	}
-	code2, region2, err2 := probeNetflixTitle(ctx, cli, "https://www.netflix.com/title/81280792")
-	if err2 == nil && code2 == http.StatusForbidden {
-		return fmtLocked()
+	summary := func() string {
+		parts := make([]string, 0, len(probes))
+		for _, p := range probes {
+			parts = append(parts, p.id+": "+netflixProbeReason(p.status, p.err))
+		}
+		return strings.Join(parts, "; ")
 	}
-	// 第二部授权影片可用也不能证明「仅自制片库」。
-	if err2 == nil && code2 == http.StatusOK {
-		return fmtUnlocked(region2)
+	definiteNegative := func(p titleProbe) bool {
+		return p.err == nil && (p.status == http.StatusForbidden || p.status == http.StatusNotFound)
 	}
-	return fmtErr(fmt.Errorf("Netflix 影片页面证据不足 (70143836: %s; 81280792: %s)", netflixProbeReason(code1, err1), netflixProbeReason(code2, err2)))
+
+	first := run("70143836")
+	if first.err == nil && first.status == http.StatusOK {
+		return Result{Status: StatusUnlocked, Region: first.region, Evidence: netflixLicensedEvidence(first.licensed)}
+	}
+	second := run("81280792")
+	if second.err == nil && second.status == http.StatusOK {
+		return Result{Status: StatusUnlocked, Region: second.region, Evidence: netflixLicensedEvidence(second.licensed)}
+	}
+	if definiteNegative(first) && definiteNegative(second) {
+		selfMade := run("80197526")
+		if selfMade.err == nil && selfMade.status == http.StatusOK {
+			return Result{Status: StatusUnlocked, Region: selfMade.region, Note: "仅自制", Evidence: "授权影片不可用，但自制剧标题 80197526 证据成立", Reason: "netflix_originals_only"}
+		}
+		area := run("80018499")
+		if area.err == nil && area.status == http.StatusOK {
+			return Result{Status: StatusUnlocked, Region: area.region, Note: "仅自制", Evidence: "授权影片不可用，但标题 80018499 证据成立", Reason: "netflix_originals_only"}
+		}
+		if selfMade.status == http.StatusForbidden && area.status == http.StatusForbidden {
+			return Result{Status: StatusLocked, Evidence: "全部探针标题均返回地区阻断标记", Reason: "netflix_geo_blocked"}
+		}
+	}
+	return Result{Status: StatusError, Err: fmt.Errorf("Netflix 影片页面证据不足 (%s)", summary())}
+}
+
+func netflixLicensedEvidence(licensed bool) string {
+	if licensed {
+		return "授权影片页面含可播内容标记"
+	}
+	return "授权影片页面证据成立"
 }
 
 func netflixProbeReason(code int, err error) string {
@@ -84,17 +127,17 @@ func netflixProbeReason(code int, err error) string {
 	return fmt.Sprintf("HTTP %d", code)
 }
 
-func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (status int, region string, err error) {
+func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (status int, region string, licensed bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, titleURL, nil)
 	if err != nil {
-		return 0, "", err
+		return 0, "", false, err
 	}
 	req.Header.Set("User-Agent", defaultDesktopUA)
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 
 	resp, err := cli.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, "", false, err
 	}
 	defer resp.Body.Close()
 
@@ -106,7 +149,7 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (
 
 	u, parseErr := url.Parse(finalURL)
 	if parseErr != nil || !strings.EqualFold(u.Hostname(), "www.netflix.com") {
-		return 0, "", fmt.Errorf("Netflix 重定向到其他站点，无法确认可用性")
+		return 0, "", false, fmt.Errorf("Netflix 重定向到其他站点，无法确认可用性")
 	}
 
 	region = parseNetflixRegionURL(origHeader)
@@ -115,10 +158,10 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (
 	}
 
 	// 实测错误特征可能出现在 128 KiB 之后；限量读取并明确识别截断和读取失败。
-	const maxNetflixBody = 2 * 1024 * 1024
+	const maxNetflixBody = 4 * 1024 * 1024
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxNetflixBody+1))
 	if readErr != nil {
-		return 0, region, fmt.Errorf("Netflix 响应读取失败: %w", readErr)
+		return 0, region, false, fmt.Errorf("Netflix 响应读取失败: %w", readErr)
 	}
 	truncated := len(body) > maxNetflixBody
 	if truncated {
@@ -135,30 +178,37 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (
 	}
 
 	if strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-		return 0, region, fmt.Errorf("Netflix 返回验证页，无法确认可用性")
+		return 0, region, false, fmt.Errorf("Netflix 返回验证页，无法确认可用性")
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusForbidden {
-		return 0, region, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
+		return 0, region, false, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
 	}
 	if strings.Contains(lower, "nsez-403") {
-		return http.StatusForbidden, region, nil
+		return http.StatusForbidden, region, false, nil
 	}
 	if strings.Contains(lower, "oh no!") || strings.Contains(lower, "page-404") {
-		return http.StatusNotFound, region, nil
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
-		return 0, region, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusOK && (truncated || len(body) == 0) {
-		return 0, region, fmt.Errorf("Netflix 响应不完整，无法确认可用性")
+		return http.StatusNotFound, region, false, nil
 	}
 	if resp.StatusCode == http.StatusOK {
-		id := titleURL[strings.LastIndex(titleURL, "/")+1:]
-		if !strings.Contains(lower, "og:title") || !strings.Contains(lower, strings.ToLower(id)) || strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-			return 0, region, fmt.Errorf("Netflix 影片页面缺少有效证据")
+		if len(body) == 0 {
+			return 0, region, false, fmt.Errorf("Netflix 响应不完整，无法确认可用性")
 		}
+		id := titleURL[strings.LastIndex(titleURL, "/")+1:]
+		if !strings.Contains(lower, "og:title") || !strings.Contains(lower, strings.ToLower(id)) {
+			if truncated {
+				return 0, region, false, fmt.Errorf("Netflix 响应不完整且缺少有效证据")
+			}
+			return 0, region, false, fmt.Errorf("Netflix 影片页面缺少有效证据")
+		}
+		// 证据已在读取范围内成立时，不因响应被截断而丢弃；截断只影响授权标记的完整性。
+		// 授权内容标记（参考 UnlockTests 的判定特征，Apache-2.0）：页面存在可播剧集/视频标记时证据更强。
+		licensed = strings.Contains(lower, `property="og:video"`) || strings.Contains(lower, `data-uia="episodes"`) || strings.Contains(lower, "playablevideo")
+		return resp.StatusCode, region, licensed, nil
 	}
-	return resp.StatusCode, region, nil
+	if resp.StatusCode == http.StatusNotFound {
+		return http.StatusNotFound, region, false, nil
+	}
+	return 0, region, false, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
 }
 
 func parseNetflixRegionURL(u string) string {
@@ -186,7 +236,7 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
 	}
 	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
-		return fmtLocked()
+		return fmtLockedReason("forbidden_location", "Disney+ 设备接口返回 forbidden-location")
 	}
 	var device struct {
 		Assertion string `json:"assertion"`
@@ -204,7 +254,7 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
 	}
 	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
-		return fmtLocked()
+		return fmtLockedReason("forbidden_location", "Disney+ 令牌接口返回 forbidden-location")
 	}
 	var token struct {
 		Refresh string `json:"refresh_token"`
@@ -222,7 +272,7 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
 	}
 	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
-		return fmtLocked()
+		return fmtLockedReason("forbidden_location", "Disney+ 会话接口返回 forbidden-location")
 	}
 	var response struct {
 		Errors     []json.RawMessage `json:"errors"`
@@ -241,7 +291,7 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("Disney+ 地区响应无法确认 HTTP %d", code))
 	}
 	if !*response.Extensions.SDK.Session.Supported {
-		return fmtLocked()
+		return fmtLockedReason("unsupported_location", "Disney+ 会话报告不在支持地区")
 	}
 	return fmtUnlocked(strings.ToUpper(response.Extensions.SDK.Session.Location.Country))
 }

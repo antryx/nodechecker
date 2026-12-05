@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/biter777/countries"
@@ -32,9 +33,10 @@ var geminiBlockedAlpha3 = map[string]bool{
 }
 
 var (
-	reGeminiRegion = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
-	reGeminiEdHLke = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
-	reGeminiXgpeRd = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
+	reGeminiRegion    = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
+	reGeminiEdHLke    = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
+	reGeminiXgpeRd    = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
+	reGeminiRegionAlt = regexp.MustCompile(`,2,1,200,"([A-Z]{3})"`)
 )
 
 func init() {
@@ -122,6 +124,9 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(fmt.Errorf("ChatGPT 地区证据不一致：合规接口 %s，服务边缘 %s", region, traceRegion))
 	}
 	if openAIBlockedCountries[region] {
+		if source == "openai_compliance" {
+			return Result{Status: StatusLocked, Region: region, Evidence: "合规接口国家在不受支持名单", RegionSource: source, Reason: "unsupported_region"}
+		}
 		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
 	}
 	return Result{Status: StatusUnlocked, Region: region, Evidence: evidence, RegionSource: source}
@@ -257,8 +262,57 @@ func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
 	return Result{Status: StatusUnlocked, Region: region, Evidence: "移动端状态接口返回成功状态", RegionSource: source}
 }
 
-// detectGemini 检测 Google Gemini 可用性与三位地区码（含 /sorry/ 风控自动降级校准）
+// detectGemini 检测 Google Gemini 可用性与三位地区码（含 /sorry/ 风控自动降级校准）。
+// 先探 /app 应用页（政策数据与功能标记更完整），不结论时回退根路径复核。
+// 判定纪律：地区特征码本身不是可用性证据，解锁仍要求功能标记为真；
+// 政策地区落在封锁名单且标记不为真时才判明确限制；标记矛盾/缺失/风控页保持未知。
 func detectGemini(ctx context.Context, env *SharedEnv) Result {
+	// 双页并发探测：结论合并优先级不变，但总耗时约等于单页（与单请求超时契约一致）。
+	targets := []string{"https://gemini.google.com/app", "https://gemini.google.com/"}
+	type geminiProbeResult struct {
+		idx int
+		o   geminiPageOutcome
+	}
+	results := make(chan geminiProbeResult, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func(idx int, target string) {
+			defer wg.Done()
+			results <- geminiProbeResult{idx: idx, o: probeGeminiPage(ctx, env, target)}
+		}(i, target)
+	}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	ordered := make([]geminiPageOutcome, len(targets))
+	for r := range results {
+		ordered[r.idx] = r.o
+	}
+	app, root := ordered[0], ordered[1]
+	if app.conclusive {
+		return app.result
+	}
+	if root.conclusive {
+		return root.result
+	}
+	if app.result.Reason == "suspect_region" {
+		return app.result
+	}
+	return root.result
+}
+
+type geminiPageOutcome struct {
+	result     Result
+	conclusive bool
+}
+
+func geminiInconclusive(reason string, err error) geminiPageOutcome {
+	return geminiPageOutcome{result: Result{Status: StatusError, Reason: reason, Err: err}}
+}
+
+func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiPageOutcome {
 	var botDetected bool
 	cli := &http.Client{
 		Transport: env.BaseTransport,
@@ -274,57 +328,74 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 		},
 	}
 
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://gemini.google.com/", nil, nil, 1024*1024)
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, target, nil, nil, 4*1024*1024)
 	if err != nil {
-		return fmtErr(err)
+		return geminiInconclusive("request_error", err)
 	}
-
 	if botDetected {
-		return fmtErr(fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
+		return geminiInconclusive("bot_detected", fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
 	}
 	u, parseErr := url.Parse(finalURL)
 	if parseErr != nil || !strings.EqualFold(u.Hostname(), "gemini.google.com") {
-		return fmtErr(fmt.Errorf("Gemini 重定向到其他站点，无法确认可用性"))
+		return geminiInconclusive("foreign_redirect", fmt.Errorf("Gemini 重定向到其他站点，无法确认可用性"))
 	}
-
 	if code != http.StatusOK {
-		return fmtErr(fmt.Errorf("Gemini HTTP %d，无法判断地区限制", code))
+		return geminiInconclusive("http_error", fmt.Errorf("Gemini HTTP %d，无法判断地区限制", code))
 	}
 	lowerBody := strings.ToLower(string(body))
 	if strings.Contains(lowerBody, "cf_chl") || strings.Contains(lowerBody, "just a moment") {
-		return fmtErr(fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
+		return geminiInconclusive("challenge", fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
 	}
 
-	// 地区代码和静态地区表本身不是服务可用/限制证据。只有匹配完整
-	// 功能开关的正向值才作网页可用推断；矛盾或未知地区保留未知。
 	region := ""
 	if m := reGeminiRegion.FindSubmatch(body); len(m) > 1 {
 		region = string(m[1])
-		country := countries.ByName(region)
-		if country == countries.Unknown || country.Alpha3() != region {
-			return fmtErr(fmt.Errorf("Gemini 页面地区代码无效"))
-		}
-		if geminiBlockedAlpha3[region] {
-			return fmtErr(fmt.Errorf("Gemini 地区 %s 需进一步确认，静态名单不构成限制证据", region))
-		}
+	} else if m := reGeminiRegionAlt.FindSubmatch(body); len(m) > 1 {
+		region = string(m[1])
 	}
-	ed := reGeminiEdHLke.FindSubmatch(body)
-	xg := reGeminiXgpeRd.FindSubmatch(body)
-	if (len(ed) > 1 && string(ed[1]) == "false") || (len(xg) > 1 && string(xg[1]) == "false") {
-		return fmtErr(fmt.Errorf("Gemini 页面功能标记不明确"))
+	if region == "" {
+		return geminiInconclusive("no_region", fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
 	}
-	if (len(ed) > 1 && string(ed[1]) == "true") || (len(xg) > 1 && string(xg[1]) == "true") {
-		return Result{Status: StatusUnlocked, Region: region, Evidence: "Gemini 页面功能标记为真；未验证登录和对话"}
+	country := countries.ByName(region)
+	if country == countries.Unknown || country.Alpha3() != region {
+		return geminiInconclusive("invalid_region", fmt.Errorf("Gemini 页面地区代码无效"))
 	}
 
-	return fmtErr(fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
+	edTrue := geminiFlagTrue(reGeminiEdHLke, body) || strings.Contains(lowerBody, "45700351,null,true")
+	edFalse := geminiFlagFalse(reGeminiEdHLke, body)
+	xgTrue := geminiFlagTrue(reGeminiXgpeRd, body) || strings.Contains(lowerBody, "45631641,null,true")
+	xgFalse := geminiFlagFalse(reGeminiXgpeRd, body)
+
+	if geminiBlockedAlpha3[region] {
+		if edTrue && xgTrue {
+			return geminiInconclusive("suspect_region", fmt.Errorf("Gemini 地区 %s 在封锁名单但功能标记均为真，可能已解封，需进一步确认", region))
+		}
+		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面政策地区在封锁名单且功能标记不为真", Reason: "policy_region_blocked"}}
+	}
+	if edFalse || xgFalse {
+		return geminiInconclusive("contradictory_flags", fmt.Errorf("Gemini 页面功能标记不明确"))
+	}
+	if edTrue || xgTrue {
+		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusUnlocked, Region: region, Evidence: "Gemini 页面功能标记为真；未验证登录和对话"}}
+	}
+	return geminiInconclusive("missing_flags", fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
+}
+
+func geminiFlagTrue(re *regexp.Regexp, body []byte) bool {
+	m := re.FindSubmatch(body)
+	return len(m) > 1 && string(m[1]) == "true"
+}
+
+func geminiFlagFalse(re *regexp.Regexp, body []byte) bool {
+	m := re.FindSubmatch(body)
+	return len(m) > 1 && string(m[1]) == "false"
 }
 
 // detectClaude 检测 Anthropic Claude 区域解锁情况
 func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(10*time.Second, 5)
 	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://claude.ai/login", nil, nil, 128*1024)
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://claude.ai/login", nil, nil, 2*1024*1024)
 	if err != nil {
 		return fmtErr(err)
 	}

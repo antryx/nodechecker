@@ -41,7 +41,7 @@ func TestFirstStageResultOutcomes(t *testing.T) {
 }
 
 func TestFirstStageRegionalAmbiguousHTTPAndChallenge(t *testing.T) {
-	ids := []string{"bilibili_cn", "bilibili_hkmctw", "bilibili_tw", "bahamut"}
+	ids := []string{"bilibili_hkmctw", "bilibili_tw", "bahamut"}
 	for _, tc := range []struct {
 		name string
 		code int
@@ -72,13 +72,13 @@ func TestFirstStageStructuredRegionalEvidence(t *testing.T) {
 		body string
 		want Status
 	}{
-		{"bilibili_cn", `{}`, StatusError},
-		{"bilibili_cn", `{"code":0}`, StatusUnlocked},
-		{"bilibili_cn", `{"code":-10403}`, StatusLocked},
+		{"bilibili_hkmctw", `{}`, StatusError},
+		{"bilibili_hkmctw", `{"code":0}`, StatusUnlocked},
+		{"bilibili_hkmctw", `{"code":-10403}`, StatusLocked},
 		{"bilibili_hkmctw", `{"code":-10403}`, StatusLocked},
 		{"bilibili_tw", `{"code":-10403}`, StatusLocked},
-		{"bilibili_cn", `{"code":-400}`, StatusError},
-		{"bilibili_cn", `{"code":-412}`, StatusError},
+		{"bilibili_hkmctw", `{"code":-400}`, StatusError},
+		{"bilibili_hkmctw", `{"code":-412}`, StatusError},
 	} {
 		env, close := localEnv(t, 200, tc.body)
 		def, _ := GetPlatform(tc.id)
@@ -270,7 +270,7 @@ func TestFirstStageRegionalDiagnosticReasons(t *testing.T) {
 		{200, `{"code":-400}`, "business_error"},
 	} {
 		env, close := localEnv(t, tc.code, tc.body)
-		got := detectBilibiliCN(context.Background(), env)
+		got := detectBilibiliHKMCTW(context.Background(), env)
 		close()
 		if got.Status != StatusError || got.Reason != tc.reason || got.Outcome() != "unknown" {
 			t.Errorf("code=%d body=%q got=%+v want reason=%s", tc.code, tc.body, got, tc.reason)

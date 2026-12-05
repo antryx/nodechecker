@@ -132,7 +132,7 @@ speedtest:
   skip_if_dead: true
 
 # ------------------------------------------------------------------------------
-# 5. 流媒体与 AI 解锁检测配置（内置 17 个检测器，支持自由开关与调整列顺序）
+# 5. 流媒体与 AI 解锁检测配置（内置 16 个检测器，支持自由开关与调整列顺序）
 # 可运行 `node-checker -list-platforms` 查看完整内置平台清单
 # ------------------------------------------------------------------------------
 unlock:
@@ -172,7 +172,6 @@ unlock:
     - "youtube"          # YouTube (页面证据不足时为 -；无会员时标记 √(无会员))
     - "tiktok"           # TikTok
     - "netflix"           # Netflix
-    - "bilibili_cn"      # B站大陆
     - "bilibili_hkmctw"  # B站港澳台
     - "bilibili_tw"      # B站台湾
     - "spotify"          # Spotify

@@ -63,7 +63,7 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 		"chatgpt_web": true, "chatgpt_android": true, "chatgpt_ios": true,
 		"gemini": true, "claude": true, "youtube": true, "tiktok": true,
 		"netflix": true, "spotify": true, "disney": true,
-		"bilibili_cn": true, "bilibili_hkmctw": true, "bilibili_tw": true, "bahamut": true,
+		"bilibili_hkmctw": true, "bilibili_tw": true, "bahamut": true,
 	}
 	ids := AllPlatformIDs()
 	if len(ids) != len(want) {
@@ -78,10 +78,10 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing platforms: %v", want)
 	}
-	if len(MediaPlatformIDs()) != 14 {
-		t.Fatal("expected 14 media/AI detectors")
+	if len(MediaPlatformIDs()) != 13 {
+		t.Fatal("expected 13 media/AI detectors")
 	}
-	for _, id := range []string{"copilot", "meta_ai", "steam", "youtube_cdn", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
+	for _, id := range []string{"copilot", "meta_ai", "steam", "youtube_cdn", "google_play", "hulu", "prime_video", "kktv", "dmm", "bilibili_cn"} {
 		if _, ok := GetPlatform(id); ok {
 			t.Errorf("removed detector %q is still registered", id)
 		}
