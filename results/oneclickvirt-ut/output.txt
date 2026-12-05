@@ -1,18 +1,18 @@
 === v2rayfree #3 未知 SS-03 | free-nodes ===
 rc=2
--timeout requires -json, -structured, or -table
+-s and -b are not used with structured or table output
 
 
 === v2rayfree #4 未知 SS-04 | free-nodes ===
 rc=2
--timeout requires -json, -structured, or -table
+-s and -b are not used with structured or table output
 
 
 === shaoyouvip #1 🇩🇪DE_1|1.9MB/s ===
 rc=2
--timeout requires -json, -structured, or -table
+-s and -b are not used with structured or table output
 
 
 === shaoyouvip #2 🇮🇹IT_1|1.2MB/s ===
 rc=2
--timeout requires -json, -structured, or -table
+-s and -b are not used with structured or table output

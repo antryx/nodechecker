@@ -1,99 +1,99 @@
-=== v2rayfree produced=True named=0 ===
-成功
-12-05 03:57:43 INF 配置文件监听启动
-12-05 03:57:43 WRN 未设置api-key，已随机生成 api-key=q2ibkDDUfs
-12-05 03:57:43 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=q2ibkDDUfs
-12-05 03:57:43 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射
-12-05 03:57:43 INF Sub-Store 资源更新 后端=2.44.30 前端=2.34.5
-12-05 03:57:44 INF 已随机生成 sub-store-path=/ekJZHkGwbWeAyJiw14Xc
-12-05 03:57:44 INF Sub-Store 服务启动 port=18299 path=/ekJZHkGwbWeAyJiw14Xc
-12-05 03:57:44 INF Sub-Store 面板地址 url="http://localhost:18299/subs?api=/ekJZHkGwbWeAyJiw14Xc"
-12-05 03:57:44 INF Sub-Store 定时任务 Gist同步="55 5-23/4 * * *" 订阅缓存="0 */4 * * *,sub,sub"
-12-05 03:57:44 WRN 当前为开发/调试版本，不执行自动更新
-12-05 03:57:44 INF 最新版本 version=3.6.3
-12-05 03:57:44 INF 手动更新 url=https://github.com/sinspired/subs-check-pro/releases/download/v3.6.3/subs-check-pro_Linux_x86_64.tar.gz
-12-05 03:57:44 INF 启动检测任务 终端进度条=隐藏
-12-05 03:57:44 INF 获取系统代理和 Github 代理状态
-12-05 03:57:45 INF 最佳GitHub代理 URL=https://github.abyss.moe/ 耗时=212ms 速度=474.1KB/s
-12-05 03:57:45 INF  -github-proxy=https://github.abyss.moe/
-12-05 03:57:45 INF 运行内存上限 memory=11.71_GB
-12-05 03:57:45 INF 读取本地订阅列表
-12-05 03:57:45 INF 订阅数量 本地=1 总计=1
-12-05 03:57:45 INF 订阅处理完成 总数=1 可用=1 大小="8.35 KB"
-12-05 03:57:45 INF 节点解析统计 合计=24 结果=24 去重=0
-12-05 03:57:45 INF 订阅排序 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/stats/sub-urls.yaml
-12-05 03:57:45 INF 已获取节点 数量=24
-12-05 03:57:45 INF 去重后节点 数量=24
-12-05 03:57:45 INF 节点乱序, 相同 CIDR /24 或 主域名 最小间距: 50
-12-05 03:57:45 INF 开始检测节点
-12-05 03:57:45 INF 当前参数 enable-speedtest=false media-check=true drop-bad-cf-nodes=false concurrent=10 :alive=20 :media=8 success-limit=100 timeout=6000 analysis=true isp-check=false ipv6=false custom-dns=true
-12-05 03:58:55 INF 可用节点数量: 15
-12-05 03:58:55 INF 检测消耗流量: 12.81 MB
-12-05 03:59:05 INF 订阅统计 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/stats/subs-filter.yaml
-12-05 03:59:05 INF 分析结果 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/stats/subs-analysis.yaml
-12-05 03:59:05 INF 检测摘要 耗时="1分 10秒" CF=7% VPS=93% 协议=ss|vless
-12-05 03:59:05 INF 消耗流量统计 总计="12.82 MB" 订阅="8.35 KB" 检测="12.81 MB"
-12-05 03:59:05 INF 检测完成
-12-05 03:59:06 INF Sub-Store 订阅已同步 name=sub
-12-05 03:59:06 INF Sub-Store 订阅已创建 name=mihomo
-12-05 03:59:06 INF Sub-Store 订阅已创建 name=singbox-1.14
-12-05 03:59:06 INF Sub-Store 订阅已创建 name=singbox-1.15-pre
-12-05 03:59:06 INF Sub-Store 同步完成
-12-05 03:59:06 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/sub/all.yaml
-[GIN] 2026/12/05 - 03:59:06 | 200 | 28.945µs |       [ip] | GET      "/sub-info"
-12-05 03:59:06 WRN 远程获取 mihomo 失败，回退到本地生成 err=<nil> status=500
-12-05 03:59:06 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/sub/mihomo.yaml
-[GIN] 2026/12/05 - 03:59:06 | 200 |  10.89µs |       [ip] | GET      "/sub-info"
-12-05 03:59:06 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/sub/base64.txt
-12-05 03:59:06 ERR 请配置通知目标: recipient-url
-12-05 03:59:06 INF 下次检测时间 time="2027-02-12 14:39:06 UTC+0"
-12-05 03:59:11 WRN 已发送停止检测信号，正在等待结果收集。再次按 Ctrl+C 将立即退出程序
+=== v2rayfree produced=True named=30 ===
+F 配置文件读取成功
+12-05 04:18:47 INF 配置文件监听启动
+12-05 04:18:47 WRN 未设置api-key，已随机生成 api-key=lls6OqXUNp
+12-05 04:18:47 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=lls6OqXUNp
+12-05 04:18:47 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射
+12-05 04:18:47 INF Sub-Store 资源更新 后端=2.44.30 前端=2.34.5
+12-05 04:18:47 INF 已随机生成 sub-store-path=/PIh5yffnIHRM8MW9bm1d
+12-05 04:18:47 INF Sub-Store 服务启动 port=18299 path=/PIh5yffnIHRM8MW9bm1d
+12-05 04:18:47 INF Sub-Store 面板地址 url="http://localhost:18299/subs?api=/PIh5yffnIHRM8MW9bm1d"
+12-05 04:18:47 INF Sub-Store 定时任务 Gist同步="55 5-23/4 * * *" 订阅缓存="0 */4 * * *,sub,sub"
+12-05 04:18:48 WRN 当前为开发/调试版本，不执行自动更新
+12-05 04:18:48 INF 最新版本 version=3.6.3
+12-05 04:18:48 INF 手动更新 url=https://github.com/sinspired/subs-check-pro/releases/download/v3.6.3/subs-check-pro_Linux_x86_64.tar.gz
+12-05 04:18:48 INF 启动检测任务 终端进度条=隐藏
+12-05 04:18:48 INF 获取系统代理和 Github 代理状态
+12-05 04:18:49 INF 最佳GitHub代理 URL=https://gh.wglee.org/ 耗时=216ms 速度=467.3KB/s
+12-05 04:18:49 INF  -github-proxy=https://gh.wglee.org/
+12-05 04:18:49 INF 运行内存上限 memory=11.71_GB
+12-05 04:18:49 INF 读取本地订阅列表
+12-05 04:18:49 INF 订阅数量 本地=1 总计=1
+12-05 04:18:49 INF 订阅处理完成 总数=1 可用=1 大小="8.35 KB"
+12-05 04:18:49 INF 节点解析统计 合计=24 结果=24 去重=0
+12-05 04:18:49 INF 订阅排序 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/stats/sub-urls.yaml
+12-05 04:18:49 INF 已获取节点 数量=24
+12-05 04:18:49 INF 去重后节点 数量=24
+12-05 04:18:49 INF 节点乱序, 相同 CIDR /24 或 主域名 最小间距: 50
+12-05 04:18:49 INF 开始检测节点
+12-05 04:18:49 INF 当前参数 enable-speedtest=false media-check=true drop-bad-cf-nodes=false concurrent=10 :alive=20 :media=8 success-limit=100 timeout=6000 analysis=true isp-check=false ipv6=false custom-dns=true
+12-05 04:20:02 INF 可用节点数量: 15
+12-05 04:20:02 INF 检测消耗流量: 12.84 MB
+12-05 04:20:12 INF 订阅统计 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/stats/subs-filter.yaml
+12-05 04:20:12 INF 分析结果 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/stats/subs-analysis.yaml
+12-05 04:20:12 INF 检测摘要 耗时="1分 12秒" CF=7% VPS=93% 协议=ss|vless
+12-05 04:20:12 INF 消耗流量统计 总计="12.85 MB" 订阅="8.35 KB" 检测="12.84 MB"
+12-05 04:20:12 INF 检测完成
+12-05 04:20:12 INF Sub-Store 订阅已同步 name=sub
+12-05 04:20:12 INF Sub-Store 订阅已创建 name=mihomo
+12-05 04:20:12 INF Sub-Store 订阅已创建 name=singbox-1.14
+12-05 04:20:12 INF Sub-Store 订阅已创建 name=singbox-1.15-pre
+12-05 04:20:12 INF Sub-Store 同步完成
+12-05 04:20:12 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/sub/all.yaml
+12-05 04:20:12 WRN 远程获取 mihomo 失败，回退到本地生成 err=<nil> status=500
+12-05 04:20:12 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/sub/mihomo.yaml
+[GIN] 2026/12/05 - 04:20:12 | 200 | 30.786µs |       [ip] | GET      "/sub-info"
+12-05 04:20:12 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-v2rayfree/sub/base64.txt
+12-05 04:20:12 ERR 请配置通知目标: recipient-url
+12-05 04:20:12 INF 下次检测时间 time="2027-02-12 15:00:12 UTC+0"
+[GIN] 2026/12/05 - 04:20:12 | 200 |  8.012µs |       [ip] | GET      "/sub-info"
+12-05 04:20:20 WRN 已发送停止检测信号，正在等待结果收集。再次按 Ctrl+C 将立即退出程序
 
-=== shaoyouvip produced=True named=0 ===
-:26 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=enTLNZoIqq
-12-05 03:59:26 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射
-12-05 03:59:26 INF Sub-Store 资源更新 后端=2.44.30 前端=2.34.5
-12-05 03:59:27 INF 已随机生成 sub-store-path=/XwdMeEe0fH8IJ7pAO4K2
-12-05 03:59:27 INF Sub-Store 服务启动 port=18299 path=/XwdMeEe0fH8IJ7pAO4K2
-12-05 03:59:27 INF Sub-Store 面板地址 url="http://localhost:18299/subs?api=/XwdMeEe0fH8IJ7pAO4K2"
-12-05 03:59:27 INF Sub-Store 定时任务 Gist同步="55 5-23/4 * * *" 订阅缓存="0 */4 * * *,sub,sub"
-12-05 03:59:27 WRN 当前为开发/调试版本，不执行自动更新
-12-05 03:59:27 INF 最新版本 version=3.6.3
-12-05 03:59:27 INF 手动更新 url=https://github.com/sinspired/subs-check-pro/releases/download/v3.6.3/subs-check-pro_Linux_x86_64.tar.gz
-12-05 03:59:27 INF 启动检测任务 终端进度条=隐藏
-12-05 03:59:27 INF 获取系统代理和 Github 代理状态
-12-05 03:59:28 INF 最佳GitHub代理 URL=https://github.abyss.moe/ 耗时=68ms 速度=1479.4KB/s
-12-05 03:59:28 INF  -github-proxy=https://github.abyss.moe/
-12-05 03:59:28 INF 运行内存上限 memory=11.71_GB
-12-05 03:59:28 INF 读取本地订阅列表
-12-05 03:59:28 INF 订阅数量 本地=1 总计=1
-12-05 03:59:28 INF 订阅处理完成 总数=1 可用=1 大小="11.92 KB"
-12-05 03:59:28 INF 节点解析统计 合计=30 结果=30 去重=0
-12-05 03:59:28 INF 订阅排序 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/stats/sub-urls.yaml
-12-05 03:59:28 INF 已获取节点 数量=30
-12-05 03:59:28 INF 去重后节点 数量=30
-12-05 03:59:28 INF 节点乱序, 相同 CIDR /24 或 主域名 最小间距: 50
-12-05 03:59:28 INF 开始检测节点
-12-05 03:59:28 INF 当前参数 enable-speedtest=false media-check=true drop-bad-cf-nodes=false concurrent=10 :alive=20 :media=8 success-limit=100 timeout=6000 analysis=true isp-check=false ipv6=false custom-dns=true
-12-05 04:00:00 ERR Sub-Store 定时任务执行失败 任务=缓存订阅「sub」 结果=""
-12-05 04:01:23 INF 可用节点数量: 26
-12-05 04:01:23 INF 检测消耗流量: 20.27 MB
-12-05 04:01:33 INF 订阅统计 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/stats/subs-filter.yaml
-12-05 04:01:33 INF 分析结果 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/stats/subs-analysis.yaml
-12-05 04:01:33 INF 检测摘要 耗时="1分 55秒" CF=4% VPS=85% 协议=vless|hysteria2|ss|trojan|http|wireguard
-12-05 04:01:33 INF 消耗流量统计 总计="20.28 MB" 订阅="11.92 KB" 检测="20.27 MB"
-12-05 04:01:33 INF 检测完成
-12-05 04:01:33 INF Sub-Store 订阅已同步 name=sub
-12-05 04:01:33 INF Sub-Store 订阅已创建 name=mihomo
-12-05 04:01:33 INF Sub-Store 订阅已创建 name=singbox-1.14
-12-05 04:01:33 INF Sub-Store 订阅已创建 name=singbox-1.15-pre
-12-05 04:01:33 INF Sub-Store 同步完成
-12-05 04:01:33 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/sub/all.yaml
-[GIN] 2026/12/05 - 04:01:33 | 200 | 28.664µs |       [ip] | GET      "/sub-info"
-12-05 04:01:34 WRN 远程获取 mihomo 失败，回退到本地生成 err=<nil> status=500
-12-05 04:01:34 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/sub/mihomo.yaml
-[GIN] 2026/12/05 - 04:01:34 | 200 |  9.688µs |       [ip] | GET      "/sub-info"
-12-05 04:01:34 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/sub/base64.txt
-12-05 04:01:34 ERR 请配置通知目标: recipient-url
-12-05 04:01:34 INF 下次检测时间 time="2027-02-12 14:41:34 UTC+0"
-12-05 04:01:39 WRN 已发送停止检测信号，正在等待结果收集。再次按 Ctrl+C 将立即退出程序
+=== shaoyouvip produced=True named=50 ===
+0:35 WRN 未设置api-key，已随机生成 api-key=kokspDTBol
+12-05 04:20:35 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=kokspDTBol
+12-05 04:20:35 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射
+12-05 04:20:35 INF Sub-Store 资源更新 后端=2.44.30 前端=2.34.5
+12-05 04:20:35 INF 已随机生成 sub-store-path=/f0EkMFQKvsKtPDNAp5Hi
+12-05 04:20:35 INF Sub-Store 服务启动 port=18299 path=/f0EkMFQKvsKtPDNAp5Hi
+12-05 04:20:35 INF Sub-Store 面板地址 url="http://localhost:18299/subs?api=/f0EkMFQKvsKtPDNAp5Hi"
+12-05 04:20:35 INF Sub-Store 定时任务 Gist同步="55 5-23/4 * * *" 订阅缓存="0 */4 * * *,sub,sub"
+12-05 04:20:36 WRN 当前为开发/调试版本，不执行自动更新
+12-05 04:20:36 INF 最新版本 version=3.6.3
+12-05 04:20:36 INF 手动更新 url=https://github.com/sinspired/subs-check-pro/releases/download/v3.6.3/subs-check-pro_Linux_x86_64.tar.gz
+12-05 04:20:36 INF 启动检测任务 终端进度条=隐藏
+12-05 04:20:36 INF 获取系统代理和 Github 代理状态
+12-05 04:20:37 INF 最佳GitHub代理 URL=https://github.abyss.moe/ 耗时=84ms 速度=1200.7KB/s
+12-05 04:20:37 INF  -github-proxy=https://github.abyss.moe/
+12-05 04:20:37 INF 运行内存上限 memory=11.71_GB
+12-05 04:20:37 INF 读取本地订阅列表
+12-05 04:20:37 INF 订阅数量 本地=1 总计=1
+12-05 04:20:37 INF 订阅处理完成 总数=1 可用=1 大小="11.92 KB"
+12-05 04:20:37 INF 节点解析统计 合计=30 结果=30 去重=0
+12-05 04:20:37 INF 订阅排序 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/stats/sub-urls.yaml
+12-05 04:20:37 INF 已获取节点 数量=30
+12-05 04:20:37 INF 去重后节点 数量=30
+12-05 04:20:37 INF 节点乱序, 相同 CIDR /24 或 主域名 最小间距: 50
+12-05 04:20:37 INF 开始检测节点
+12-05 04:20:37 INF 当前参数 enable-speedtest=false media-check=true drop-bad-cf-nodes=false concurrent=10 :alive=20 :media=8 success-limit=100 timeout=6000 analysis=true isp-check=false ipv6=false custom-dns=true
+12-05 04:21:57 INF 可用节点数量: 25
+12-05 04:21:57 INF 检测消耗流量: 19.70 MB
+12-05 04:22:07 INF 订阅统计 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/stats/subs-filter.yaml
+12-05 04:22:07 INF 分析结果 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/stats/subs-analysis.yaml
+12-05 04:22:07 INF 检测摘要 耗时="1分 19秒" CF=12% VPS=84% 协议=vless|ss|hysteria2|http|trojan|wireguard
+12-05 04:22:07 INF 消耗流量统计 总计="19.72 MB" 订阅="11.92 KB" 检测="19.70 MB"
+12-05 04:22:07 INF 检测完成
+12-05 04:22:07 INF Sub-Store 订阅已同步 name=sub
+12-05 04:22:07 INF Sub-Store 订阅已创建 name=mihomo
+12-05 04:22:07 INF Sub-Store 订阅已创建 name=singbox-1.14
+12-05 04:22:07 INF Sub-Store 订阅已创建 name=singbox-1.15-pre
+12-05 04:22:07 INF Sub-Store 同步完成
+12-05 04:22:07 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/sub/all.yaml
+12-05 04:22:07 WRN 远程获取 mihomo 失败，回退到本地生成 err=<nil> status=500
+12-05 04:22:07 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/sub/mihomo.yaml
+[GIN] 2026/12/05 - 04:22:07 | 200 | 39.939µs |       [ip] | GET      "/sub-info"
+12-05 04:22:07 INF 保存本地成功 路径=/home/runner/work/_temp/research/subscheck-shaoyouvip/sub/base64.txt
+12-05 04:22:07 ERR 请配置通知目标: recipient-url
+12-05 04:22:07 INF 下次检测时间 time="2027-02-12 15:02:07 UTC+0"
+[GIN] 2026/12/05 - 04:22:07 | 200 | 10.886µs |       [ip] | GET      "/sub-info"
+12-05 04:22:13 WRN 已发送停止检测信号，正在等待结果收集。再次按 Ctrl+C 将立即退出程序

@@ -18,30 +18,10 @@ cloned netflix-verify 3f6643fc7fb1
 cloned yt1988-unlock-check 12dbcb2ff5b0
 cloned proxysprint 3fc9e938c1cc
 cloned vpncheck 2844a289f54d
-baseline v2rayfree rc=0 109s
-baseline shaoyouvip rc=0 89s
+baseline v2rayfree rc=0 112s
+baseline shaoyouvip rc=0 80s
 [baseline] partial 
-[subscheckpro] ok === v2rayfree produced=True named=0 === 成功 12-05 03:57:43 INF 配置文件监听启动 12-05 03:57:43 WRN 未设置api-key，已随机生成 api-key=q2ibkDDUfs 12-05 03:57:43 INF 启用Web管理界面 path=
-  proxychecker-openai v2rayfree#3 done
-  proxychecker-openai v2rayfree#4 done
-  proxychecker-openai shaoyouvip#1 done
-  proxychecker-openai shaoyouvip#2 done
-  proxychecker-gemini v2rayfree#3 done
-  proxychecker-gemini v2rayfree#4 done
-  proxychecker-gemini shaoyouvip#1 done
-  proxychecker-gemini shaoyouvip#2 done
-  proxychecker-claude v2rayfree#3 done
-  proxychecker-claude v2rayfree#4 done
-  proxychecker-claude shaoyouvip#1 done
-  proxychecker-claude shaoyouvip#2 done
-[proxychecker] ok ##### profile=openai ##### === v2rayfree #3 未知 SS-03 | free-nodes === profile=openai rc=0 {"valid": true, "grade": "A", "service_reachable": true, "api_reachabl
-  xykt-rrc v2rayfree#3 done
-  xykt-rrc v2rayfree#4 done
-  xykt-rrc v2rayfree#5 done
-  xykt-rrc shaoyouvip#1 done
-  xykt-rrc shaoyouvip#2 done
-  xykt-rrc shaoyouvip#3 done
-[xykt-rrc] ok === v2rayfree #3 未知 SS-03 | free-nodes === rc=0  【原版脚本广告推广】 ================================================ 什么!? 一个DNS竟可解锁所有欧洲流媒体？还能免费试用？ 浏览以下TG频道一探究竟 https://
+[subscheckpro] ok === v2rayfree produced=True named=30 === F 配置文件读取成功 12-05 04:18:47 INF 配置文件监听启动 12-05 04:18:47 WRN 未设置api-key，已随机生成 api-key=lls6OqXUNp 12-05 04:18:47 INF 启用Web管
   onestream-rrc v2rayfree#3 done
   onestream-rrc v2rayfree#4 done
   onestream-rrc shaoyouvip#1 done
@@ -50,36 +30,10 @@ baseline shaoyouvip rc=0 89s
   onestream-rrc v2rayfree#4 done
   onestream-rrc shaoyouvip#1 done
   onestream-rrc shaoyouvip#2 done
-[onestream-rrc] ok ##### func=AI_UnlockTest ##### === v2rayfree #3 未知 SS-03 | free-nodes === rc=127 IPv4: check.sh: line 4009: AI_UnlockTest: command not found IPv6: check.sh: lin
-  xykt-ipquality v2rayfree#3 done
-  xykt-ipquality v2rayfree#4 done
-  xykt-ipquality shaoyouvip#1 done
-  xykt-ipquality shaoyouvip#2 done
-[xykt-ipquality] ok === v2rayfree #3 未知 SS-03 | free-nodes === rc=1 SPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSP ONSORSPONSORSPONSORSPONSORSPONSORSPONSO
-  nkeonkeo-mut v2rayfree#3 done
-  nkeonkeo-mut v2rayfree#4 done
-  nkeonkeo-mut shaoyouvip#1 done
-  nkeonkeo-mut shaoyouvip#2 done
-[nkeonkeo-mut] ok === v2rayfree #3 未知 SS-03 | free-nodes === rc=2 2026/12/05 04:07:22 http://[ip]:41907 项目地址: https://github.com/nkeonkeo/MediaUnlockTest 使用方式: curl -Ls unlock.mo
+[onestream-rrc] ok ##### func=AI(menu=10) ##### === v2rayfree #3 未知 SS-03 | free-nodes === rc=0  [流媒体平台及游戏区域限制测试]  项目地址 https://github.com/1-stream/RegionRestrictionCheck  [商家]TG群
   oneclickvirt-ut v2rayfree#3 done
   oneclickvirt-ut v2rayfree#4 done
   oneclickvirt-ut shaoyouvip#1 done
   oneclickvirt-ut shaoyouvip#2 done
-[oneclickvirt-ut] ok === v2rayfree #3 未知 SS-03 | free-nodes === rc=2 -timeout requires -json, -structured, or -table   === v2rayfree #4 未知 SS-04 | free-nodes === rc=2 -timeout requi
-[openai-checker] ok === v2rayfree #3 未知 SS-03 | free-nodes rc=0 === OpenAI Access Checker 2.1.0 https://github.com/liandu2024/OpenAI-Checker ───────────────────────────────────────
-[shenguanqing] ok === v2rayfree #3 未知 SS-03 | free-nodes rc=0 ===  🔍 正在检测流媒体与 AI 服务连通性...  Apple          🇮🇹IT Netflix        已完整解锁，🇮🇹IT Disney+        不可用（IP 被封禁） Prime Video   
-  netflix-verify v2rayfree#3 done
-  netflix-verify v2rayfree#4 done
-  netflix-verify v2rayfree#5 done
-  netflix-verify shaoyouvip#1 done
-  netflix-verify shaoyouvip#2 done
-  netflix-verify shaoyouvip#3 done
-[netflix-verify] ok === v2rayfree #3 未知 SS-03 | free-nodes === rc=0 **NetFlix 解锁检测小工具 v3.0 By @sjlleo** [IPv4] 您的出口IP完整解锁Netflix，支持非自制剧的观看 NF所识别的IP地域信息：意大利  [IPv6] 您的网络可能没有正常配置IPv6
-[bestsub] source-only probe types (grep): pkg/probe/delay.go:12:const TypeDelay ProbeType = "delay" pkg/probe/country.go:12:const TypeCountry ProbeType = "country" // 国家代码探测类型。 pkg/p
-[singbox-speedtest] source-only CLI args (grep): 92:    p.add_argument("--core", default=None, help="service_core.json 路径") 93:    p.add_argument("--subscribe", default=None, help="karing_subs
-[mmwx-speedtest] source-only requires -master/-token pairing with a controller; download tester only. 66:	Targets   []string      `json:"targets,omitempty"` // master→tester:待拨测的 host:port 
-[liquid-prism] source-only repo contains only install scripts/readme/screenshots, no gateway/checker source: README.md README_EN.md agent_install.sh install.sh screenshots/1-dashboard.web
-[ip-quality-check-1837620622] source-only Cloudflare Worker; checks caller's own egress only (no per-node input). build rc=0:  > ip-quality-check@1.0.0 build > wrangler deploy --dry-run    ⛅️ wrangler 4
-[yt1988-unlock-check] source-only browser static page (150 services via browser fetch); not run per-node in CI. npm test rc=0: ubtest: every icon the page builds in JavaScript says it is SVG (\#
-[vpncheck] source-only Windows Win32 GUI tool (AI-link monitor via current Clash node); cannot run on Linux CI. py_compile rc=0: 
-[_total] done elapsed=1177s
+[oneclickvirt-ut] ok === v2rayfree #3 未知 SS-03 | free-nodes === rc=2 -s and -b are not used with structured or table output   === v2rayfree #4 未知 SS-04 | free-nodes === rc=2 -s and 
+[_total] done elapsed=585s

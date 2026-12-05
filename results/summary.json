@@ -2,96 +2,26 @@
   "baseline": {
     "status": "partial",
     "detail": "",
-    "seconds": 198.8
+    "seconds": 191.4
   },
   "subscheckpro": {
     "status": "ok",
-    "detail": "=== v2rayfree produced=True named=0 === 成功 12-05 03:57:43 INF 配置文件监听启动 12-05 03:57:43 WRN 未设置api-key，已随机生成 api-key=q2ibkDDUfs 12-05 03:57:43 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=q2ibkDDUfs 12-05 03:57:43 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射 12-05 03:57:43 INF Sub-Store 资源更新",
-    "seconds": 373.4
-  },
-  "proxychecker": {
-    "status": "ok",
-    "detail": "##### profile=openai ##### === v2rayfree #3 未知 SS-03 | free-nodes === profile=openai rc=0 {\"valid\": true, \"grade\": \"A\", \"service_reachable\": true, \"api_reachable\": true, \"cf_challenge\": true, \"country\": \"IT\", \"ip_type\": \"unknown\", \"target_profile\": \"openai\", \"error\": null, \"latency\": 1360}   === v2r",
-    "seconds": 51.0
-  },
-  "xykt-rrc": {
-    "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=0  【原版脚本广告推广】 ================================================ 什么!? 一个DNS竟可解锁所有欧洲流媒体？还能免费试用？ 浏览以下TG频道一探究竟 https://t.me/LMT_Unblock/59 还提供更多不同地区的DNS解锁 了解详情请关注频道: https://t.me/LMT_Unblock ================================================  【友情链接】 ===========",
-    "seconds": 52.3
+    "detail": "=== v2rayfree produced=True named=30 === F 配置文件读取成功 12-05 04:18:47 INF 配置文件监听启动 12-05 04:18:47 WRN 未设置api-key，已随机生成 api-key=lls6OqXUNp 12-05 04:18:47 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=lls6OqXUNp 12-05 04:18:47 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射 12-05 04:18:47 INF Sub-S",
+    "seconds": 299.8
   },
   "onestream-rrc": {
     "status": "ok",
-    "detail": "##### func=AI_UnlockTest ##### === v2rayfree #3 未知 SS-03 | free-nodes === rc=127 IPv4: check.sh: line 4009: AI_UnlockTest: command not found IPv6: check.sh: line 4011: AI_UnlockTest: command not found   === v2rayfree #4 未知 SS-04 | free-nodes === rc=127 IPv4: check.sh: line 4009: AI_UnlockTest: comma",
-    "seconds": 3.8
-  },
-  "xykt-ipquality": {
-    "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=1 SPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSP ONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPON SORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSORSPONSO RSPONSORSPONSORSPONSORSPONSORSPON",
-    "seconds": 219.2
-  },
-  "nkeonkeo-mut": {
-    "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=2 2026/12/05 04:07:22 http://[ip]:41907 项目地址: https://github.com/nkeonkeo/MediaUnlockTest 使用方式: curl -Ls unlock.moe | sh  Your IPV4 address:  [ip]  Your IPV6 address:  [ip]  请选择检测项目,直接按回车将进行全部检测:  [0]: 跨国平台 [1]: 台湾平台 [2]: 香港平台 [3]: 日本平台 [4]: 北美平台 请输入对应数字",
-    "seconds": 177.4
+    "detail": "##### func=AI(menu=10) ##### === v2rayfree #3 未知 SS-03 | free-nodes === rc=0  [流媒体平台及游戏区域限制测试]  项目地址 https://github.com/1-stream/RegionRestrictionCheck  [商家]TG群组 https://t.me/streamunblock1    ** 测试时间: 2026-12-05 04:22:30 UTC  请选择检测项目，直接按回车将进行全区域检测 输入数字  [1]: [ 跨国平台+台湾平台 ]检测 输入数字  [2]: [ 跨国平台+香港平台 ]",
+    "seconds": 71.9
   },
   "oneclickvirt-ut": {
     "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=2 -timeout requires -json, -structured, or -table   === v2rayfree #4 未知 SS-04 | free-nodes === rc=2 -timeout requires -json, -structured, or -table   === shaoyouvip #1 🇩🇪DE_1|1.9MB/s === rc=2 -timeout requires -json, -structured, or -table   === shaoyouv",
-    "seconds": 15.9
-  },
-  "openai-checker": {
-    "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes rc=0 === OpenAI Access Checker 2.1.0 https://github.com/liandu2024/OpenAI-Checker ────────────────────────────────────────────────────────────   Region list   188 regions  live from developers.openai.com   note: unrecognised region name \"Aland Islands\" — treate",
-    "seconds": 23.5
-  },
-  "shenguanqing": {
-    "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes rc=0 ===  🔍 正在检测流媒体与 AI 服务连通性...  Apple          🇮🇹IT Netflix        已完整解锁，🇮🇹IT Disney+        不可用（IP 被封禁） Prime Video    已解锁，🇮🇹IT YouTube        不可用 TikTok         已解锁，🇬🇨GCP Bilibili       港澳台 不可用 · 大陆 不可用 Spotify        已解锁，🇮🇹IT ChatGPT        Web + iOS 已解锁，🇮",
-    "seconds": 21.0
-  },
-  "netflix-verify": {
-    "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=0 **NetFlix 解锁检测小工具 v3.0 By @sjlleo** [IPv4] 您的出口IP完整解锁Netflix，支持非自制剧的观看 NF所识别的IP地域信息：意大利  [IPv6] 您的网络可能没有正常配置IPv6，或者没有IPv6网络接入   === v2rayfree #4 未知 SS-04 | free-nodes === rc=0 **NetFlix 解锁检测小工具 v3.0 By @sjlleo** [IPv4] 您的出口IP完整解锁Netflix，支持非自制剧的观看 NF所识别",
-    "seconds": 13.9
-  },
-  "bestsub": {
-    "status": "source-only",
-    "detail": "probe types (grep): pkg/probe/delay.go:12:const TypeDelay ProbeType = \"delay\" pkg/probe/country.go:12:const TypeCountry ProbeType = \"country\" // 国家代码探测类型。 pkg/probe/speed.go:12:const TypeSpeed ProbeType = \"speed\"  no media/AI checker registered; nothing to run for unlock.",
-    "seconds": 0.0
-  },
-  "singbox-speedtest": {
-    "status": "source-only",
-    "detail": "CLI args (grep): 92:    p.add_argument(\"--core\", default=None, help=\"service_core.json 路径\") 93:    p.add_argument(\"--subscribe\", default=None, help=\"karing_subscribe.json 路径（用于订阅分组）\") 94:    p.add_argument(\"--singbox\", default=None, help=\"sing-box.exe 路径\") 95:    p.add_argument(\"--bytes\", type=int, ",
-    "seconds": 0.0
-  },
-  "mmwx-speedtest": {
-    "status": "source-only",
-    "detail": "requires -master/-token pairing with a controller; download tester only. 66:\tTargets   []string      `json:\"targets,omitempty\"` // master→tester:待拨测的 host:port 列表 68:\tResults   []probeResult `json:\"results,omitempty\"` // tester→master 93:\tmaster := flag.String(\"master\", envOr(\"MMWX_MASTER\", \"\"), \"主控",
-    "seconds": 0.0
-  },
-  "liquid-prism": {
-    "status": "source-only",
-    "detail": "repo contains only install scripts/readme/screenshots, no gateway/checker source: README.md README_EN.md agent_install.sh install.sh screenshots/1-dashboard.webp screenshots/2-nodes.webp screenshots/3-rules.webp screenshots/4-unlock.webp",
-    "seconds": 0.0
-  },
-  "ip-quality-check-1837620622": {
-    "status": "source-only",
-    "detail": "Cloudflare Worker; checks caller's own egress only (no per-node input). build rc=0:  > ip-quality-check@1.0.0 build > wrangler deploy --dry-run    ⛅️ wrangler 4.61.1 (update available 4.171.0) ────────────────────────────────────────────── Total Upload: 107.26 KiB / gzip: 25.84 KiB Your Worker has a",
-    "seconds": 7.4
-  },
-  "yt1988-unlock-check": {
-    "status": "source-only",
-    "detail": "browser static page (150 services via browser fetch); not run per-node in CI. npm test rc=0: ubtest: every icon the page builds in JavaScript says it is SVG (\\#146 一.3) ok 17 - every icon the page builds in JavaScript says it is SVG (\\#146 一.3)   ---   duration_ms: 3.983687   type: 'test'   ... # Su",
-    "seconds": 6.7
-  },
-  "vpncheck": {
-    "status": "source-only",
-    "detail": "Windows Win32 GUI tool (AI-link monitor via current Clash node); cannot run on Linux CI. py_compile rc=0: ",
-    "seconds": 0.1
+    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=2 -s and -b are not used with structured or table output   === v2rayfree #4 未知 SS-04 | free-nodes === rc=2 -s and -b are not used with structured or table output   === shaoyouvip #1 🇩🇪DE_1|1.9MB/s === rc=2 -s and -b are not used with structured or table ",
+    "seconds": 10.4
   },
   "_total": {
     "status": "done",
-    "detail": "elapsed=1177s",
-    "seconds": 1177.0
+    "detail": "elapsed=585s",
+    "seconds": 585.2
   }
 }
