@@ -227,7 +227,7 @@ func DefaultConfig() *Config {
 				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
 				"gemini", "claude",
 				"youtube", "tiktok", "netflix",
-				"bilibili_cn", "bilibili_hkmctw", "bilibili_tw",
+				"bilibili_hkmctw", "bilibili_tw",
 				"spotify", "disney", "bahamut",
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明

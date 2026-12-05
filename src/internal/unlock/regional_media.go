@@ -19,7 +19,6 @@ import (
 
 func init() {
 	// ================= 大陆 / 港 / 澳 / 台 区域流媒体 =================
-	Register(PlatformDef{ID: "bilibili_cn", ColumnName: "B站大陆", Category: "CN/HK/TW", Detect: detectBilibiliCN})
 	Register(PlatformDef{ID: "bilibili_hkmctw", ColumnName: "B站港澳台", Category: "CN/HK/TW", Detect: detectBilibiliHKMCTW})
 	Register(PlatformDef{ID: "bilibili_tw", ColumnName: "B站台湾", Category: "CN/HK/TW", Detect: detectBilibiliTW})
 	Register(PlatformDef{ID: "bahamut", ColumnName: "巴哈姆特", Category: "CN/HK/TW", Detect: detectBahamut})
@@ -99,11 +98,6 @@ func probeBilibiliBangumi(ctx context.Context, env *SharedEnv, epID, cid, defaul
 	default:
 		return Result{Status: StatusError, Reason: "business_error", Err: fmt.Errorf("Bilibili 接口状态码 %d，无法判断地区限制", *res.Code)}
 	}
-}
-
-// B站大陆限定番剧 (ep_id=307247 / cid=142717393)
-func detectBilibiliCN(ctx context.Context, env *SharedEnv) Result {
-	return probeBilibiliBangumi(ctx, env, "307247", "142717393", "CN")
 }
 
 // B站港澳台限定番剧 (ep_id=183799 / cid=32116299)

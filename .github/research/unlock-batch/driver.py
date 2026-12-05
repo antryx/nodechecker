@@ -58,7 +58,7 @@ REPOS = {
 
 MEDIA_PLATFORMS = [
     "chatgpt_web", "chatgpt_android", "chatgpt_ios", "gemini", "claude",
-    "youtube", "tiktok", "netflix", "bilibili_cn", "bilibili_hkmctw",
+    "youtube", "tiktok", "netflix", "bilibili_hkmctw",
     "bilibili_tw", "spotify", "disney", "bahamut",
 ]
 

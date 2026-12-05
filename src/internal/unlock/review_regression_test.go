@@ -257,7 +257,7 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 
 func TestAuditAmbiguousHTTPStatusIsNotLocked(t *testing.T) {
 	for _, detect := range []func(context.Context, *SharedEnv) Result{
-		detectBilibiliCN, detectYouTube,
+		detectBilibiliHKMCTW, detectYouTube,
 	} {
 		env, close := localEnv(t, 429, "rate limited")
 		got := detect(context.Background(), env)

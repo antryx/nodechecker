@@ -63,7 +63,7 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 		"chatgpt_web": true, "chatgpt_android": true, "chatgpt_ios": true,
 		"gemini": true, "claude": true, "youtube": true, "tiktok": true,
 		"netflix": true, "spotify": true, "disney": true,
-		"bilibili_cn": true, "bilibili_hkmctw": true, "bilibili_tw": true, "bahamut": true,
+		"bilibili_hkmctw": true, "bilibili_tw": true, "bahamut": true,
 	}
 	ids := AllPlatformIDs()
 	if len(ids) != len(want) {
