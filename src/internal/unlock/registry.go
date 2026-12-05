@@ -545,15 +545,6 @@ func alpha3ToAlpha2(a3 string) string {
 	return c.Alpha2()
 }
 
-func alpha2ToAlpha3(a2 string) string {
-	a2 = strings.ToUpper(strings.TrimSpace(a2))
-	c := countries.ByName(a2)
-	if c == countries.Unknown {
-		return a2
-	}
-	return c.Alpha3()
-}
-
 func fmtUnlocked(region string) Result {
 	return Result{Status: StatusUnlocked, Region: strings.ToUpper(strings.TrimSpace(region))}
 }
