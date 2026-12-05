@@ -83,6 +83,7 @@ jobs:
           SUBCONVERT_BIN: ${{ runner.temp }}/bin/subconvert
           MIHOMO_BIN: ${{ runner.temp }}/bin/mihomo
           RESEARCH_WORK: ${{ runner.temp }}/research
+          NC_SUB_URL: ${{ secrets.sub }}
         run: |
           set -o pipefail
           ONLY="${{ inputs.only }}"

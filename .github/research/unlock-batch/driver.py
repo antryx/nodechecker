@@ -311,8 +311,13 @@ class Driver:
         if yaml is None:
             raise RuntimeError("pyyaml missing")
         cfg = yaml.safe_load(Path("config.yaml").read_text(encoding="utf-8"))
-        cfg["inputs"]["subscriptions"] = [u for _, u in SUBS]
-        cfg["inputs"]["source_names"] = {u: a for a, u in SUBS}
+        subs = list(SUBS)
+        secret_url = os.environ.get("NC_SUB_URL", "").strip()
+        if secret_url:
+            subs.append(("secret-sub", secret_url))
+        print(f"baseline aliases: {[a for a, _ in subs]}", flush=True)
+        cfg["inputs"]["subscriptions"] = [u for _, u in subs]
+        cfg["inputs"]["source_names"] = {u: a for a, u in subs}
         cfg["inputs"]["local_files"] = []
         cfg["inputs"]["manual_nodes"] = []
         cfg["network"]["preflight"] = False
@@ -328,14 +333,15 @@ class Driver:
 
         outdir = self.results / "baseline"
         outdir.mkdir(parents=True, exist_ok=True)
-        for alias, url in SUBS:
+        for alias, url in subs:
             out_csv = outdir / f"{alias}.csv"
             t0 = time.time()
             rc, out = run_cmd(
                 [self.nodechecker, "-u", url, "-c", str(cfgpath),
                  "-o", str(out_csv), "-no-progress", "-no-color"],
                 timeout=1800)
-            write_result(self.results, "baseline", f"{alias}.log", out)
+            write_result(self.results, "baseline", f"{alias}.log",
+                         out.replace(url, f"[{alias}-subscription]"))
             print(f"baseline {alias} rc={rc} {time.time()-t0:.0f}s", flush=True)
             rows = []
             # split_by_source may append timestamp; find produced csv
@@ -350,7 +356,7 @@ class Driver:
             self.baseline_rows[alias] = rows
             self.collect_debug_traces(alias, t0)
         # sample selection: rows with any unlocked mark first
-        for alias, _ in SUBS:
+        for alias, _ in subs:
             rows = self.baseline_rows.get(alias, [])
             def score(i_row):
                 i, row = i_row
