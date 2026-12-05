@@ -2,26 +2,16 @@
   "baseline": {
     "status": "partial",
     "detail": "",
-    "seconds": 191.4
-  },
-  "subscheckpro": {
-    "status": "ok",
-    "detail": "=== v2rayfree produced=True named=30 === F 配置文件读取成功 12-05 04:18:47 INF 配置文件监听启动 12-05 04:18:47 WRN 未设置api-key，已随机生成 api-key=lls6OqXUNp 12-05 04:18:47 INF 启用Web管理界面 path=http://localhost:18199/admin api-key=lls6OqXUNp 12-05 04:18:47 INF 远程Web管理就绪 info=公网域名访问建议使用Cloudflare隧道映射 12-05 04:18:47 INF Sub-S",
-    "seconds": 299.8
-  },
-  "onestream-rrc": {
-    "status": "ok",
-    "detail": "##### func=AI(menu=10) ##### === v2rayfree #3 未知 SS-03 | free-nodes === rc=0  [流媒体平台及游戏区域限制测试]  项目地址 https://github.com/1-stream/RegionRestrictionCheck  [商家]TG群组 https://t.me/streamunblock1    ** 测试时间: 2026-12-05 04:22:30 UTC  请选择检测项目，直接按回车将进行全区域检测 输入数字  [1]: [ 跨国平台+台湾平台 ]检测 输入数字  [2]: [ 跨国平台+香港平台 ]",
-    "seconds": 71.9
+    "seconds": 188.1
   },
   "oneclickvirt-ut": {
     "status": "ok",
-    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=2 -s and -b are not used with structured or table output   === v2rayfree #4 未知 SS-04 | free-nodes === rc=2 -s and -b are not used with structured or table output   === shaoyouvip #1 🇩🇪DE_1|1.9MB/s === rc=2 -s and -b are not used with structured or table ",
-    "seconds": 10.4
+    "detail": "=== v2rayfree #3 未知 SS-03 | free-nodes === rc=0 {\"schema_version\":\"goecs.unlocktests/v1\",\"results\":[{\"name\":\"Amazon Prime Video\",\"status\":\"Yes\",\"region\":\"it\",\"unlock_type\":\"Native\",\"ip_version\":\"ipv4\"},{\"name\":\"Apple\",\"status\":\"Yes\",\"region\":\"ita\",\"unlock_type\":\"Native\",\"ip_version\":\"ipv4\"},{\"name\":",
+    "seconds": 58.5
   },
   "_total": {
     "status": "done",
-    "detail": "elapsed=585s",
-    "seconds": 585.2
+    "detail": "elapsed=254s",
+    "seconds": 254.4
   }
 }
