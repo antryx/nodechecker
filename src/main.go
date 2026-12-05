@@ -26,7 +26,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.9.1 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.10.3 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files         []string
@@ -226,6 +226,7 @@ func main() {
 	}
 
 	if len(entries) == 0 {
+		closeDebugLogs(sink, sourceSinks, groups, nil, nil, false)
 		fmt.Fprintln(os.Stderr, "\n[提示] 未读取到任何待测节点！")
 		fmt.Fprintln(os.Stderr, "  1) 请编辑 config.yaml 中的 inputs.subscriptions / inputs.local_files / inputs.manual_nodes；或")
 		fmt.Fprintln(os.Stderr, "  2) 使用命令行参数直接指定，例如:")
@@ -380,60 +381,73 @@ func main() {
 	splitRes, splitErr := exporter.WriteSplitBySource(cfg, groups, reports)
 	if splitErr != nil {
 		exporter.PrintSplitSummary(splitRes)
+		closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
 		fmt.Fprintf(os.Stderr, "\n[错误] 按订阅源拆分导出失败: %v\n", splitErr)
 		os.Exit(1)
 	}
 	exporter.PrintSplitSummary(splitRes)
+	closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+}
 
-	if sink.Enabled() {
-		alive, retried := 0, 0
-		for _, r := range reports {
-			if r.Alive {
-				alive++
-			}
-			if r.Retried {
-				retried++
-			}
+func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []parser.SourceGroup, reports []tester.NodeReport, splitRes *exporter.SplitResult, debugMode bool) {
+	if sink == nil || !sink.Enabled() {
+		return
+	}
+	alive, retried := 0, 0
+	for _, r := range reports {
+		if r.Alive {
+			alive++
 		}
-		if err := sink.Close(debuglog.Summary{
-			Total:   len(reports),
-			Alive:   alive,
-			Dead:    len(reports) - alive,
-			Retried: retried,
-			CSVPath: redact.Text(splitRes.OutputDir),
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "[警告] 写入日志索引失败: %v\n", err)
+		if r.Retried {
+			retried++
 		}
-		byIndex := make(map[int]tester.NodeReport, len(reports))
-		for _, report := range reports {
-			byIndex[report.Index] = report
+	}
+	outDir := ""
+	if splitRes != nil {
+		outDir = redact.Text(splitRes.OutputDir)
+	}
+	if err := sink.Close(debuglog.Summary{
+		Total:   len(reports),
+		Alive:   alive,
+		Dead:    len(reports) - alive,
+		Retried: retried,
+		CSVPath: outDir,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "[警告] 写入日志索引失败: %v\n", err)
+	}
+	byIndex := make(map[int]tester.NodeReport, len(reports))
+	for _, report := range reports {
+		byIndex[report.Index] = report
+	}
+	for i, child := range sourceSinks {
+		if child == nil {
+			continue
 		}
-		for i, child := range sourceSinks {
-			if child == nil {
-				continue
-			}
-			summary := debuglog.Summary{Total: len(groups[i].Entries), CSVPath: redact.Text(splitRes.Files[i].Path)}
-			for _, entry := range groups[i].Entries {
-				if report, ok := byIndex[entry.Index]; ok {
-					if report.Alive {
-						summary.Alive++
-					}
-					if report.Retried {
-						summary.Retried++
-					}
+		csvPath := ""
+		if splitRes != nil && i < len(splitRes.Files) {
+			csvPath = redact.Text(splitRes.Files[i].Path)
+		}
+		summary := debuglog.Summary{Total: len(groups[i].Entries), CSVPath: csvPath}
+		for _, entry := range groups[i].Entries {
+			if report, ok := byIndex[entry.Index]; ok {
+				if report.Alive {
+					summary.Alive++
+				}
+				if report.Retried {
+					summary.Retried++
 				}
 			}
-			summary.Dead = summary.Total - summary.Alive
-			if err := child.Close(summary); err != nil {
-				fmt.Fprintf(os.Stderr, "[警告] 写入来源日志索引失败: %v\n", err)
-			}
-			fmt.Printf("[日志] 来源日志: %s\n", child.RunDir())
 		}
-		if debugMode {
-			sink.OpenRunDir()
+		summary.Dead = summary.Total - summary.Alive
+		if err := child.Close(summary); err != nil {
+			fmt.Fprintf(os.Stderr, "[警告] 写入来源日志索引失败: %v\n", err)
 		}
-		fmt.Printf("[日志] 本次运行日志已写入: %s\n", sink.RunDir())
+		fmt.Printf("[日志] 来源日志: %s\n", child.RunDir())
 	}
+	if debugMode {
+		sink.OpenRunDir()
+	}
+	fmt.Printf("[日志] 本次运行日志已写入: %s\n", sink.RunDir())
 }
 
 // sourceLogName 不使用订阅路径、凭据或查询参数，也不把手动节点内容写进目录名。

@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -95,7 +96,7 @@ func NewRunner(cfg *config.Config) *Runner {
 	return &Runner{
 		cfg:      cfg,
 		bucket:   bucket,
-		speedSem: make(chan struct{}, cfg.Network.SpeedConcurrent),
+		speedSem: make(chan struct{}, max(cfg.Network.SpeedConcurrent, 1)),
 	}
 }
 
@@ -114,7 +115,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 		return reports
 	}
 
-	workerCount := min(r.cfg.Network.Concurrent, total)
+	workerCount := min(max(r.cfg.Network.Concurrent, 1), total)
 	jobCh := make(chan int, total)
 	for i := range total {
 		jobCh <- i
@@ -252,7 +253,13 @@ func cutUnlockResults(unlocks map[string]unlock.Result) {
 }
 
 // testSingleNodeAttempt 单次完整检测（一个节点一轮：延迟 → 落地识别 → 解锁 → 带宽），并把过程写入诊断链路
-func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt int, tr *debuglog.NodeTrace) NodeReport {
+func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt int, tr *debuglog.NodeTrace) (rep NodeReport) {
+	defer func() {
+		if !rep.Alive && rep.ErrorMsg != "" && r.cfg != nil && !r.cfg.Output.IncludeServerColumn {
+			rep.ErrorMsg = sanitizeServerFromError(rep.ErrorMsg, rep.Server)
+		}
+	}()
+
 	if entry.ParseError != "" || entry.RawConfig == nil {
 		msg := entry.ParseError
 		if msg == "" {
@@ -269,7 +276,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	defer pClient.Close()
 	budget := newNodeBudget(time.Duration(r.cfg.Network.NodeTimeoutSec) * time.Second)
 
-	rep := NodeReport{
+	rep = NodeReport{
 		Index:    entry.Index,
 		Name:     entry.Name,
 		Type:     entry.Type,
@@ -410,6 +417,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		// 排队等测速并发位的时间不计入节点预算：那是别人占着带宽，不是这个节点慢。
 		// 排队期间只响应全局取消（ctx），不响应预算。
 		var queued time.Duration
+		var cancelledWhileQueued bool
 		select {
 		case r.speedSem <- struct{}{}:
 			queued = time.Since(speedStart)
@@ -418,15 +426,18 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			cancelSpeed()
 			<-r.speedSem
 		case <-ctx.Done():
+			cancelledWhileQueued = true
 		}
-		budget.settle(time.Since(speedStart) - queued)
-		if !r.cfg.Latency.Enabled && rep.BandwidthMBps > 0 {
-			rep.Alive = true
-		}
-		addStage(tr, "阶段4 下载带宽测速", speedStart, rep.BandwidthMBps > 0, fmt.Sprintf("%.2f MB/s", rep.BandwidthMBps))
-		// 已经算出带宽数值就不算截断（下载被预算掐断但已拿到足够字节，数值仍有效）
-		if rep.BandwidthMBps <= 0 {
-			budget.markTruncated(&rep, "带宽测速", tr, speedStart)
+		if !cancelledWhileQueued {
+			budget.settle(time.Since(speedStart) - queued)
+			if !r.cfg.Latency.Enabled && rep.BandwidthMBps > 0 {
+				rep.Alive = true
+			}
+			addStage(tr, "阶段4 下载带宽测速", speedStart, rep.BandwidthMBps > 0, fmt.Sprintf("%.2f MB/s", rep.BandwidthMBps))
+			// 已经算出带宽数值就不算截断（下载被预算掐断但已拿到足够字节，数值仍有效）
+			if rep.BandwidthMBps <= 0 {
+				budget.markTruncated(&rep, "带宽测速", tr, speedStart)
+			}
 		}
 	}
 
@@ -473,8 +484,10 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 			stopKernel = kernellog.Capture(&kernelLines, r.cfg.Advanced.DebugLogMaxPerNode)
 		}
 
-		cur := r.testSingleNodeAttempt(ctx, entry, attempt, trace)
-		stopKernel()
+		cur := func() NodeReport {
+			defer stopKernel()
+			return r.testSingleNodeAttempt(ctx, entry, attempt, trace)
+		}()
 
 		if trace != nil && len(kernelLines) > 0 {
 			trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（可能包含其他节点，不代表本节点） ---", attempt))
@@ -840,7 +853,7 @@ func classifyRequestError(err error) string {
 		return "连接被拒绝（服务端未监听该端口）"
 	case strings.Contains(lower, "connection reset"):
 		return "连接被重置（可能被中间设备阻断）"
-	case strings.Contains(lower, "no such host"):
+	case strings.Contains(lower, "no such host"), strings.Contains(lower, "dns resolve failed"), strings.Contains(lower, "couldn't find ip"):
 		return "域名解析失败（DNS 无结果）"
 	case strings.Contains(lower, "tls"), strings.Contains(lower, "x509"), strings.Contains(lower, "handshake"), strings.Contains(lower, "certificate"), strings.Contains(lower, "fingerprint"), strings.Contains(lower, "crypto_error"):
 		return "TLS/握手失败（证书或 SNI 不匹配）"
@@ -851,7 +864,27 @@ func classifyRequestError(err error) string {
 	case strings.Contains(lower, "authentication"), strings.Contains(lower, "unauthorized"), strings.Contains(lower, "invalid password"):
 		return "认证失败（密码 / UUID 错误）"
 	}
+	var ue *url.Error
+	if errors.As(err, &ue) && ue.Err != nil {
+		return "请求失败: " + ue.Err.Error()
+	}
 	return "请求失败: " + err.Error()
+}
+
+func sanitizeServerFromError(msg, server string) string {
+	msg = strings.TrimSpace(msg)
+	server = strings.TrimSpace(server)
+	if msg == "" || server == "" {
+		return msg
+	}
+	msg = strings.ReplaceAll(msg, server, "[入口已隐藏]")
+	if host, _, err := net.SplitHostPort(server); err == nil {
+		host = strings.TrimSpace(host)
+		if len(host) >= 4 {
+			msg = strings.ReplaceAll(msg, host, "[入口已隐藏]")
+		}
+	}
+	return msg
 }
 
 func calcPercentile(sorted []float64, p float64) float64 {

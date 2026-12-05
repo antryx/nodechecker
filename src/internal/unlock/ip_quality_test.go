@@ -2,9 +2,15 @@ package unlock
 
 import (
 	"context"
+	"crypto/tls"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -288,5 +294,59 @@ func TestCloudflareAloneIsNotRelay(t *testing.T) {
 	EvaluateCleanIPModel(p)
 	if p.Attribution != AttrCDN || slices.Contains(p.Badges, "隐私中继") {
 		t.Fatalf("%+v", p)
+	}
+}
+
+func TestIPInfoOnlyProfileIsNotDiscardedAndSingleflightsWithoutLandingIP(t *testing.T) {
+	var ipInfoHits atomic.Int32
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "ipinfo.test" {
+			ipInfoHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ip":"203.0.113.9","country":"JP","org":"AS20473 Vultr Holdings, LLC"}`)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer tlsSrv.Close()
+
+	addr := strings.TrimPrefix(tlsSrv.URL, "https://")
+	tr := tlsSrv.Client().Transport.(*http.Transport).Clone()
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.InsecureSkipVerify = true
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	defer tr.CloseIdleConnections()
+
+	env := &SharedEnv{
+		BaseTransport: tr,
+		IPApiURL:      "https://ipapi.test/json",
+		IPHTTPSURL:    "https://ipinfo.test/json",
+	}
+
+	var wg sync.WaitGroup
+	profiles := make([]*IPProfile, 3)
+	for i := range profiles {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			profiles[idx] = env.getOrFetchIPProfile(context.Background())
+		}(i)
+	}
+	wg.Wait()
+
+	if got := ipInfoHits.Load(); got != 1 {
+		t.Fatalf("expected singleflight ipinfo request count 1 when LandingIP is empty, got %d", got)
+	}
+	for i, p := range profiles {
+		if p == nil || !p.HasIPInfo || p.Attribution == "-" || p.PrimaryType == "-" {
+			t.Fatalf("profile %d with HasIPInfo should not be discarded: %+v", i, p)
+		}
+		if p.PrimaryType != TypeHosting {
+			t.Errorf("profile %d PrimaryType = %q, want %q", i, p.PrimaryType, TypeHosting)
+		}
 	}
 }

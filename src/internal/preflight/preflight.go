@@ -330,7 +330,7 @@ func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6
 			r := &net.Resolver{
 				PreferGo: true,
 				Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
-					return net.Dial(network, addr)
+					return (&net.Dialer{}).DialContext(ctx, network, addr)
 				},
 			}
 			if ips, err := r.LookupIP(lctx, "ip", host); err == nil {

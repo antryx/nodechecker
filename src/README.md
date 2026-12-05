@@ -59,7 +59,7 @@ go build -trimpath -ldflags="-s -w" -o release\node-checker-windows-amd64.exe .
 go mod verify
 gofmt -l .
 go test ./...
-go test -race ./internal/unlock -run ^TestFirstStage
+go test -race ./internal/preflight ./internal/parser ./internal/unlock -count=1
 go vet ./...
 ```
 

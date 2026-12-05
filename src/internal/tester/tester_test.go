@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/csv"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -521,5 +523,38 @@ func TestParseFailureDoesNotRetry(t *testing.T) {
 	r := NewRunner(c).testSingleNode(context.Background(), parser.NodeEntry{Index: 1, Name: "broken", ParseError: "invalid"})
 	if r.FailureKind != "parse" || r.ErrorMsg != "invalid" || r.Attempts != 1 || r.Retried || r.RetryReason != "" {
 		t.Fatalf("unexpected result: %+v", r)
+	}
+}
+
+func TestClassifyAndSanitizeRequestError(t *testing.T) {
+	dnsErr := &url.Error{Op: "Get", URL: "https://cp.cloudflare.com/generate_204", Err: errors.New("secret.node.example:443 connect error: dns resolve failed: couldn't find ip")}
+	if got := classifyRequestError(dnsErr); got != "域名解析失败（DNS 无结果）" {
+		t.Fatalf("dns error = %q", got)
+	}
+
+	statusErr := &url.Error{Op: "Get", URL: "https://cp.cloudflare.com/generate_204", Err: errors.New("146.75.57.238:443 connect error: unexpected status: 503 Service Unavailable")}
+	classified := classifyRequestError(statusErr)
+	if strings.Contains(classified, "cp.cloudflare.com") {
+		t.Fatalf("probe URL should be unwrapped from fallback error: %q", classified)
+	}
+	masked := sanitizeServerFromError(classified, "146.75.57.238:443")
+	if strings.Contains(masked, "146.75.57.238") || !strings.Contains(masked, "503 Service Unavailable") {
+		t.Fatalf("unexpected masked error = %q", masked)
+	}
+}
+
+func TestNewRunnerHandlesZeroConcurrency(t *testing.T) {
+	c := config.DefaultConfig()
+	c.Network.Concurrent = 0
+	c.Network.SpeedConcurrent = 0
+	r := NewRunner(c)
+	if cap(r.speedSem) < 1 {
+		t.Fatalf("speedSem capacity = %d, want >= 1", cap(r.speedSem))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reports := r.RunAll(ctx, []parser.NodeEntry{{Index: 1, Name: "n"}}, nil)
+	if len(reports) != 1 || reports[0].FailureKind != "cancelled" {
+		t.Fatalf("unexpected reports: %+v", reports)
 	}
 }

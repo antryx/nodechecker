@@ -268,3 +268,33 @@ func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteCSVDeduplicatesPlatformAliases(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "alias.csv")
+	cfg.Unlock.Enabled = true
+	cfg.Unlock.EnableAllPlatforms = false
+	cfg.Unlock.Platforms = []string{"chatgpt", "chatgpt_web", "Netflix", "netflix"}
+
+	p, err := WriteCSVToPath(cfg, []tester.NodeReport{{Name: "n", Type: "ss", Alive: true, Region: "US"}}, cfg.Output.CSVFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(b), "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, h := range rows[0] {
+		counts[h]++
+	}
+	for _, col := range []string{"ChatGPT网页", "Netflix"} {
+		if counts[col] != 1 {
+			t.Errorf("column %q appeared %d times, want 1 (headers: %v)", col, counts[col], rows[0])
+		}
+	}
+}

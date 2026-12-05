@@ -178,10 +178,14 @@ func ActivePlatformIDs(enabled, enableAll bool, platforms []string) []string {
 		seen[id] = struct{}{}
 	}
 	for _, id := range platforms {
-		if _, dup := seen[id]; dup {
+		key := id
+		if def, ok := GetPlatform(id); ok {
+			key = def.ID
+		}
+		if _, dup := seen[key]; dup {
 			continue
 		}
-		seen[id] = struct{}{}
+		seen[key] = struct{}{}
 		ids = append(ids, id)
 	}
 	return ids
@@ -236,6 +240,9 @@ type SharedEnv struct {
 
 	googleOnce    sync.Once
 	googleCountry string
+
+	ipProfileOnce sync.Once
+	ipProfileData *IPProfile
 
 	chatGPTMu      sync.Mutex
 	chatGPTPending chan struct{}
@@ -342,12 +349,17 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	sem := make(chan struct{}, concurrent)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	seenRun := make(map[string]struct{}, len(platformIDs))
 
 	for _, rawID := range platformIDs {
 		def, ok := GetPlatform(rawID)
 		if !ok {
 			continue
 		}
+		if _, dup := seenRun[def.ID]; dup {
+			continue
+		}
+		seenRun[def.ID] = struct{}{}
 		wg.Add(1)
 		go func(d PlatformDef) {
 			defer wg.Done()

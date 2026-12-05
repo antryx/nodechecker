@@ -211,3 +211,30 @@ http=example.com:bad, tag=quanx-broken, password=secret
 		}
 	}
 }
+
+func TestNormalizeRawNetworkAndAllowInsecureAndFlagMetaURL(t *testing.T) {
+	data := []byte(`proxies:
+  - {"type":"vless","name":"raw-node","server":"example.com","port":443,"uuid":"00000000-0000-0000-0000-000000000001","network":"raw","tls":true}
+  - {"type":"anytls","name":"insec-node","server":"example.com","port":443,"password":"p","allowInsecure":"1"}
+`)
+	entries, err := ParseContentOrderPreserving(data, "test.yaml", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("got %d entries, want 2", len(entries))
+	}
+	if got := entries[0].RawConfig["network"]; got != "tcp" {
+		t.Errorf("raw network = %v, want tcp", got)
+	}
+	if got, _ := entries[1].RawConfig["skip-cert-verify"].(bool); !got {
+		t.Errorf("allowInsecure should set skip-cert-verify=true, got %#v", entries[1].RawConfig["skip-cert-verify"])
+	}
+
+	if got, ok := appendFlagMetaURL("https://example.com/sub?token=1#my-sub"); !ok || got != "https://example.com/sub?token=1&flag=meta#my-sub" {
+		t.Errorf("appendFlagMetaURL with fragment = %q, ok=%v", got, ok)
+	}
+	if _, ok := appendFlagMetaURL("https://example.com/sub?flag=clash#frag"); ok {
+		t.Error("expected false when flag= already present")
+	}
+}
