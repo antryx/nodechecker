@@ -82,14 +82,22 @@ jobs:
           MIHOMO_BIN: ${{ runner.temp }}/bin/mihomo
           RESEARCH_WORK: ${{ runner.temp }}/research
         run: |
+          set -o pipefail
+          ONLY="${{ inputs.only }}"
+          if [ -z "$ONLY" ] && [ -f .github/research/unlock-batch/only.txt ]; then
+            ONLY=$(tr -d '[:space:]' < .github/research/unlock-batch/only.txt)
+          fi
+          SAMPLE="${{ inputs.sample }}"
+          if [ -z "$SAMPLE" ]; then SAMPLE=3; fi
+          echo "only=$ONLY sample=$SAMPLE"
           python3 .github/research/unlock-batch/driver.py \
             --work "$RESEARCH_WORK" \
             --results results \
-            --sample "${{ inputs.sample }}" \
+            --sample "$SAMPLE" \
             --sample-small 2 \
             --openai-sample 6 \
             --shell-timeout 420 \
-            --only "${{ inputs.only }}" 2>&1 | tee driver.log
+            --only "$ONLY" 2>&1 | tee driver.log
           echo "--- summary.json ---"
           cat results/summary.json || true
 
@@ -99,22 +107,29 @@ jobs:
         env:
           BRANCH: ${{ github.ref_name }}
         run: |
-          exec > >(tee results/commit-back.log) 2>&1
-          set -x
-          cp driver.log results/driver.log 2>/dev/null || true
-          sed -E -i 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/x.x.x.x/g' results/driver.log 2>/dev/null || true
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f results/
-          git status --short | head -n 50
-          if git diff --cached --quiet; then
-            echo "no results to commit"
-            exit 0
-          fi
-          git commit -m "Unlock batch research results (run ${{ github.run_id }})"
-          git fetch origin "$BRANCH"
-          git rebase "origin/$BRANCH"
-          git push origin "HEAD:$BRANCH"
+          set +e
+          mkdir -p results
+          {
+            set -x
+            pwd; ls -la; ls -la results/ 2>&1 | head -n 30
+            cp driver.log results/driver.log 2>/dev/null || true
+            sed -E -i 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/x.x.x.x/g' results/driver.log 2>/dev/null || true
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f results/
+            git status --short | head -n 50
+            if git diff --cached --quiet; then
+              echo "no results to commit"
+            else
+              git commit -m "Unlock batch research results (run ${{ github.run_id }})"
+              git fetch origin "$BRANCH"
+              git rebase "origin/$BRANCH"
+              git push origin "HEAD:$BRANCH"
+            fi
+          } > results/commit-back.log 2>&1
+          STATUS=$?
+          cat results/commit-back.log
+          exit $STATUS
 
       - name: Report commit-back failure as issue
         if: failure() && steps.commitback.outcome == 'failure'
@@ -124,8 +139,17 @@ jobs:
         run: |
           {
             echo "Commit-back step failed in run ${{ github.run_id }}."
+            echo "--- ls ---"
+            ls -la
+            echo "--- find results ---"
+            find results -type f 2>&1 | head -n 50
             echo "--- commit-back.log (tail) ---"
-            tail -c 55000 results/commit-back.log 2>/dev/null || echo "(no log file)"
+            tail -c 20000 results/commit-back.log 2>/dev/null || echo "(no log file)"
+            echo "--- driver.log (tail) ---"
+            tail -c 20000 driver.log 2>/dev/null || echo "(no driver log)"
+            echo "--- python check ---"
+            python3 --version
+            python3 -m py_compile .github/research/unlock-batch/driver.py && echo COMPILE_OK || echo COMPILE_FAIL
           } > issue-body.md
           gh issue create --title "unlock-batch commit-back failure (run ${{ github.run_id }})" --body-file issue-body.md || true
 
