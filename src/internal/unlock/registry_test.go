@@ -81,7 +81,7 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 	if len(MediaPlatformIDs()) != 13 {
 		t.Fatal("expected 13 media/AI detectors")
 	}
-	for _, id := range []string{"copilot", "meta_ai", "steam", "youtube_cdn", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
+	for _, id := range []string{"copilot", "meta_ai", "steam", "youtube_cdn", "google_play", "hulu", "prime_video", "kktv", "dmm", "bilibili_cn"} {
 		if _, ok := GetPlatform(id); ok {
 			t.Errorf("removed detector %q is still registered", id)
 		}

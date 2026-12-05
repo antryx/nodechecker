@@ -377,6 +377,7 @@ func checkSpeed(res *Result, cfg *config.Config) {
 // 这些 ID，若按「未知平台」报错会让整份配置不可用（参考 print_table 的处理方式）。
 var retiredPlatforms = map[string]string{
 	"ai_studio":   "AI Studio（Google 地区判定无法在无凭据时准确检测）",
+	"bilibili_cn": "此版本已移除该检测器",
 	"copilot":     "此版本已移除该检测器",
 	"meta_ai":     "此版本已移除该检测器",
 	"steam":       "此版本已移除该检测器",
