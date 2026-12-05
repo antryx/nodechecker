@@ -31,10 +31,15 @@ func TestCollectTargets(t *testing.T) {
 		{Index: 10, RawConfig: map[string]any{"server": "badport.example.org", "port": "https"}},              // 端口非数字：跳过
 		{Index: 11, Type: "hysteria2", RawConfig: map[string]any{"server": "udp.example.net", "port": "443"}}, // UDP 协议：跳过
 		{Index: 12, Type: "TUIC", RawConfig: map[string]any{"server": "udp2.example.net", "port": "443"}},     // UDP 协议：跳过
+		{Index: 13, Type: "hysteria", RawConfig: map[string]any{"server": "udp3.example.net", "port": "443"}},
+		{Index: 14, Type: "hy", RawConfig: map[string]any{"server": "udp4.example.net", "port": "443"}},
+		{Index: 15, Type: "wireguard", RawConfig: map[string]any{"server": "udp5.example.net", "port": "51820"}},
+		{Index: 16, Type: "wg", RawConfig: map[string]any{"server": "udp6.example.net", "port": "51820"}},
+		{Index: 17, Type: "masque", RawConfig: map[string]any{"server": "udp7.example.net", "port": "443"}},
 	}
 	targets, skipped := collectTargets(entries)
-	if skipped != 8 {
-		t.Fatalf("skipped = %d, want 8", skipped)
+	if skipped != 13 {
+		t.Fatalf("skipped = %d, want 13", skipped)
 	}
 	if len(targets) != 2 {
 		t.Fatalf("targets = %d, want 2: %+v", len(targets), targets)

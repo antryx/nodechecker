@@ -252,25 +252,76 @@ var (
 )
 
 func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
-	cacheKey := e.LandingIP + "|" + e.LandingCountry
-	if e.LandingIP != "" {
-		actual, _ := ipProfileCache.LoadOrStore(cacheKey, &cachedIPProfile{})
-		entry := actual.(*cachedIPProfile)
-		entry.once.Do(func() {
-			entry.profile = e.buildIPProfile(ctx)
-		})
-		if entry.profile != nil {
-			if !entry.profile.HasIPPure && !entry.profile.HasIPAPI && !entry.profile.HasIPInfo && !entry.profile.HasWHOIS && entry.profile.FraudScore < 0 {
-				// 一次超时或无数据不能永久污染其他节点，后续调用可重试。
-				ipProfileCache.CompareAndDelete(cacheKey, entry)
-			}
-			return entry.profile
+	emptyProfile := func() *IPProfile {
+		return &IPProfile{
+			IP:             strings.TrimSpace(e.LandingIP),
+			LandingCountry: strings.ToUpper(strings.TrimSpace(e.LandingCountry)),
+			FraudScore:     -1,
+			Attribution:    "-",
+			PrimaryType:    "-",
 		}
 	}
-	e.ipProfileOnce.Do(func() {
-		e.ipProfileData = e.buildIPProfile(ctx)
-	})
-	return e.ipProfileData
+	if ctx != nil && ctx.Err() != nil {
+		return emptyProfile()
+	}
+
+	for {
+		e.ipProfileMu.Lock()
+		if e.ipProfileData != nil {
+			prof := e.ipProfileData
+			e.ipProfileMu.Unlock()
+			return prof
+		}
+		if pending := e.ipProfilePending; pending != nil {
+			e.ipProfileMu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return emptyProfile()
+			}
+		}
+		pending := make(chan struct{})
+		e.ipProfilePending = pending
+		e.ipProfileMu.Unlock()
+
+		fetchCtx := ctx
+		if e.RootCtx != nil && e.RootCtx.Err() == nil {
+			fetchCtx = e.RootCtx
+		}
+
+		var prof *IPProfile
+		cacheKey := e.LandingIP + "|" + e.LandingCountry
+		if e.LandingIP != "" {
+			actual, _ := ipProfileCache.LoadOrStore(cacheKey, &cachedIPProfile{})
+			entry := actual.(*cachedIPProfile)
+			entry.once.Do(func() {
+				entry.profile = e.buildIPProfile(fetchCtx)
+			})
+			if entry.profile != nil {
+				hasAnySource := entry.profile.HasIPPure || entry.profile.HasIPAPI || entry.profile.HasIPInfo || entry.profile.HasWHOIS || entry.profile.FraudScore >= 0
+				hasAttrEvidence := entry.profile.HasWHOIS || entry.profile.HasIPPure || publicDNSIPs[entry.profile.IP] || cdnASNs[entry.profile.ASN] != ""
+				if !hasAnySource || !hasAttrEvidence {
+					// 超时或缺少 WHOIS/ippure 归属依据的半残画像不长期留存，避免同 IP 其他节点永久误判为未知。
+					ipProfileCache.CompareAndDelete(cacheKey, entry)
+				}
+				prof = entry.profile
+			}
+		}
+		if prof == nil {
+			prof = e.buildIPProfile(fetchCtx)
+		}
+
+		e.ipProfileMu.Lock()
+		// 仅当至少一个数据源返回有效结果时才缓存到本节点实例；全失败时留空以便 detectWithRetry 重试。
+		if prof != nil && prof.Attribution != "" && prof.Attribution != "-" {
+			e.ipProfileData = prof
+		}
+		e.ipProfilePending = nil
+		close(pending)
+		e.ipProfileMu.Unlock()
+		return prof
+	}
 }
 
 // acceptProfileSourceIP 拒绝缺少或不匹配目标的自查数据；不同协议族的出口不能混用。
@@ -293,7 +344,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		FraudScore:     -1,
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, 12*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 14*time.Second)
 	defer cancel()
 	cli := e.NewClient(8*time.Second, 3)
 
@@ -301,6 +352,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	var mu sync.Mutex
 
 	initialIP := p.IP // 启动并发请求前固定目标，避免并发读取 p.IP
+	scamScore := -1
 
 	// 数据源 1：my.ippure.com/v1/info（走节点出口自查：获取 isResidential、isBroadcast、fraudScore、ASN）
 	wg.Add(1)
@@ -418,16 +470,16 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	// 数据源 2b：ipinfo.io（免费 HTTPS 伴生源，约 5 万次/月，无需 key）
 	// 与 ip-api 并发双查，互相印证；响应缺 ip/country/org 视为本源无数据，不影响 ip-api 结果。
 	{
-		url := strings.TrimSpace(e.IPHTTPSURL)
-		enabled := !strings.EqualFold(url, "off") // 显式 off 关闭本源
-		if url == "" || strings.EqualFold(url, "off") {
-			url = "https://ipinfo.io/json"
+		ipInfoURL := strings.TrimSpace(e.IPHTTPSURL)
+		enabled := !strings.EqualFold(ipInfoURL, "off") // 显式 off 关闭本源
+		if ipInfoURL == "" || strings.EqualFold(ipInfoURL, "off") {
+			ipInfoURL = "https://ipinfo.io/json"
 		}
 		if initialIP != "" {
 			// 支持在端点模板中显式带 {ip} 占位符（如自定义镜像 https://example.com/api/{ip}）
-			url = strings.ReplaceAll(url, "{ip}", initialIP)
+			ipInfoURL = strings.ReplaceAll(ipInfoURL, "{ip}", initialIP)
 		}
-		if strings.Contains(url, "{ip}") {
+		if strings.Contains(ipInfoURL, "{ip}") {
 			// 模板要求已知落地 IP，但本次检测尚未拿到 → 跳过本源（不阻断 ip-api/WHOIS）
 			enabled = false
 		}
@@ -435,7 +487,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, url, map[string]string{
+				code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, ipInfoURL, map[string]string{
 					"Accept": "application/json",
 				}, nil, 16*1024)
 				if err != nil || code != http.StatusOK {
@@ -472,23 +524,24 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 					p.ReverseDNS = strings.ToLower(strings.TrimSpace(res.Hostname))
 				}
 				if org := strings.TrimSpace(res.Org); org != "" {
-					if m := reASNNum.FindStringSubmatch(org); len(m) > 1 {
+					rest := org
+					if idx := strings.IndexByte(org, ' '); idx > 0 && reASNNum.MatchString(org[:idx]) {
 						if p.ASN == 0 {
-							p.ASN, _ = strconv.Atoi(m[1])
+							if m := reASNNum.FindStringSubmatch(org[:idx]); len(m) > 1 {
+								p.ASN, _ = strconv.Atoi(m[1])
+							}
 						}
+						rest = strings.TrimSpace(org[idx+1:])
 					}
-					if idx := strings.IndexByte(org, ' '); idx > 0 {
-						rest := strings.TrimSpace(org[idx+1:])
-						if rest != "" {
-							if p.ASOrg == "" {
-								p.ASOrg = rest
-							}
-							if p.OrgName == "" {
-								p.OrgName = rest
-							}
-							if p.ISPName == "" {
-								p.ISPName = rest
-							}
+					if rest != "" {
+						if p.ASOrg == "" {
+							p.ASOrg = rest
+						}
+						if p.OrgName == "" {
+							p.OrgName = rest
+						}
+						if p.ISPName == "" {
+							p.ISPName = rest
 						}
 					}
 				}
@@ -512,9 +565,26 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			p.WHOISNetName = wNet
 			p.WHOISDescr = wDescr
 		}(initialIP)
+
+		// 数据源 4：Scamalytics 欺诈分兜底（与前置源并发，避免阻塞额外一轮超时）
+		wg.Add(1)
+		go func(targetIP string) {
+			defer wg.Done()
+			sc := queryScamalyticsScore(ctx, cli, targetIP)
+			if sc < 0 {
+				return
+			}
+			mu.Lock()
+			scamScore = sc
+			mu.Unlock()
+		}(initialIP)
 	}
 
 	wg.Wait()
+
+	if p.FraudScore < 0 && scamScore >= 0 {
+		p.FraudScore = scamScore
+	}
 
 	// 若刚通过数据源 1/2 才拿到 IP 且尚未查 WHOIS，补查一次 RIR 登记国
 	if !p.HasWHOIS && p.IP != "" {
@@ -527,27 +597,10 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 	}
 
-	// 若尚未拿到 FraudScore，回退查询 Scamalytics
-	if p.FraudScore < 0 && p.IP != "" {
-		code, body, _, err := doRequestRead(
-			ctx,
-			cli,
-			http.MethodGet,
-			"https://scamalytics.com/ip/"+url.PathEscape(p.IP),
-			nil,
-			nil,
-			64*1024,
-		)
-		if err == nil && code == http.StatusOK {
-			if m := reScamalyticsSc.FindSubmatch(body); len(m) > 0 {
-				s := string(m[1])
-				if s == "" && len(m) > 2 {
-					s = string(m[2])
-				}
-				if v, convErr := strconv.Atoi(s); convErr == nil {
-					p.FraudScore = v
-				}
-			}
+	// 若尚未拿到 FraudScore 且此前未并发查 Scamalytics，补查一次
+	if p.FraudScore < 0 && initialIP == "" && p.IP != "" {
+		if sc := queryScamalyticsScore(ctx, cli, p.IP); sc >= 0 {
+			p.FraudScore = sc
 		}
 	}
 
@@ -559,6 +612,31 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	}
 	EvaluateCleanIPModel(p)
 	return p
+}
+
+func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int {
+	code, body, _, err := doRequestRead(
+		ctx,
+		cli,
+		http.MethodGet,
+		"https://scamalytics.com/ip/"+url.PathEscape(ip),
+		nil,
+		nil,
+		64*1024,
+	)
+	if err != nil || code != http.StatusOK {
+		return -1
+	}
+	if m := reScamalyticsSc.FindSubmatch(body); len(m) > 0 {
+		s := string(m[1])
+		if s == "" && len(m) > 2 {
+			s = string(m[2])
+		}
+		if v, convErr := strconv.Atoi(s); convErr == nil {
+			return v
+		}
+	}
+	return -1
 }
 
 func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
@@ -883,24 +961,24 @@ func appendUnique(slice []string, item string) []string {
 
 func detectIPNative(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
-	if prof == nil || prof.Attribution == "" {
-		return Result{RawValue: "-"}
+	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" {
+		return Result{RawValue: "-", Err: context.DeadlineExceeded}
 	}
 	return Result{RawValue: prof.Attribution}
 }
 
 func detectIPUsage(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
-	if prof == nil || prof.PrimaryType == "" {
-		return Result{RawValue: "-"}
+	if prof == nil || prof.PrimaryType == "" || prof.PrimaryType == "-" {
+		return Result{RawValue: "-", Err: context.DeadlineExceeded}
 	}
 	return Result{RawValue: prof.PrimaryType}
 }
 
 func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
-	if prof == nil || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0) {
-		return Result{RawValue: "-"}
+	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0) {
+		return Result{RawValue: "-", Err: context.DeadlineExceeded}
 	}
 	if len(prof.Badges) == 0 {
 		return Result{RawValue: "无"}

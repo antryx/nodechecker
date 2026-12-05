@@ -62,6 +62,7 @@ type NodeReport struct {
 	// 单节点总预算（network.node_timeout_sec）耗尽时的截断标记：后续阶段被跳过，已得结果保留，不影响 Alive 结论
 	Truncated      bool   // 是否因总预算耗尽而截断
 	TruncatedStage string // 被截断的阶段短名：延迟采样 / 落地识别 / 解锁检测 / 带宽测速
+	SpeedFailed    bool   // 节点存活且未因预算截断，但下载测速未能测得有效带宽（0 MB/s）
 }
 
 // ProgressFunc 节点完成进度回调
@@ -349,6 +350,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		unlockCtx, cancelUnlock := budget.context(ctx)
 		env := &unlock.SharedEnv{
 			BaseTransport:  pClient.Transport,
+			RootCtx:        unlockCtx,
 			LandingIP:      rep.LandingIP,
 			LandingCountry: country,
 			IPApiURL:       r.cfg.Unlock.IPApiURL,
@@ -420,11 +422,13 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		var cancelledWhileQueued bool
 		select {
 		case r.speedSem <- struct{}{}:
-			queued = time.Since(speedStart)
-			speedCtx, cancelSpeed := budget.context(ctx)
-			rep.BandwidthMBps = r.measureDownloadSpeed(speedCtx, pClient)
-			cancelSpeed()
-			<-r.speedSem
+			func() {
+				defer func() { <-r.speedSem }()
+				queued = time.Since(speedStart)
+				speedCtx, cancelSpeed := budget.context(ctx)
+				defer cancelSpeed()
+				rep.BandwidthMBps = r.measureDownloadSpeed(speedCtx, pClient)
+			}()
 		case <-ctx.Done():
 			cancelledWhileQueued = true
 		}
@@ -436,7 +440,9 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			addStage(tr, "阶段4 下载带宽测速", speedStart, rep.BandwidthMBps > 0, fmt.Sprintf("%.2f MB/s", rep.BandwidthMBps))
 			// 已经算出带宽数值就不算截断（下载被预算掐断但已拿到足够字节，数值仍有效）
 			if rep.BandwidthMBps <= 0 {
-				budget.markTruncated(&rep, "带宽测速", tr, speedStart)
+				if !budget.markTruncated(&rep, "带宽测速", tr, speedStart) && rep.Alive {
+					rep.SpeedFailed = true
+				}
 			}
 		}
 	}
@@ -494,7 +500,7 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 			trace.Kernel = append(trace.Kernel, kernelLines...)
 		}
 
-		// 重测结果择优：任一次成功即认为节点可用；带宽取多次尝试中的最高值，其余字段以首次成功结果为准
+		// 重测结果择优：任一次成功即认为节点可用；带宽取多次尝试中的最高值，并回填重测补全的落地与解锁项
 		switch {
 		case !hasRep:
 			rep, hasRep = cur, true
@@ -505,10 +511,17 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 			if cur.BandwidthMBps > rep.BandwidthMBps {
 				rep.BandwidthMBps = cur.BandwidthMBps
 			}
+			if rep.BandwidthMBps > 0 {
+				rep.SpeedFailed = false
+			}
 			if rep.LandingIP == "" && cur.LandingIP != "" {
 				rep.LandingIP = cur.LandingIP
 				rep.Region = cur.Region
 			}
+			if rep.Unlocks == nil {
+				rep.Unlocks = make(map[string]unlock.Result, len(cur.Unlocks))
+			}
+			mergeUnlockResults(rep.Unlocks, cur.Unlocks)
 		}
 
 		if attempt >= maxAttempts {
@@ -554,6 +567,24 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 		_ = r.sink.WriteNodeTrace(trace)
 	}
 	return rep
+}
+
+func isWeakUnlockResult(r unlock.Result) bool {
+	if r.RawValue != "" {
+		return r.RawValue == "-" || r.RawValue == "未知"
+	}
+	return r.Status != unlock.StatusUnlocked && r.Status != unlock.StatusLocked
+}
+
+func mergeUnlockResults(dst, src map[string]unlock.Result) {
+	for pid, sr := range src {
+		if isWeakUnlockResult(sr) {
+			continue
+		}
+		if dr, ok := dst[pid]; !ok || isWeakUnlockResult(dr) {
+			dst[pid] = sr
+		}
+	}
 }
 
 // addStage 记录阶段耗时与结果到诊断链路

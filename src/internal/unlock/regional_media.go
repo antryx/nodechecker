@@ -116,13 +116,26 @@ func detectBilibiliTW(ctx context.Context, env *SharedEnv) Result {
 
 // 巴哈姆特动画疯 (ani.gamer.com.tw)
 func detectBahamut(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewBrowserClient(10*time.Second, 5)
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return fmtErr(err)
 	}
 	cli.Jar = jar
-	_, devBody, _, err := regionalRequest(ctx, cli, http.MethodGet, "https://ani.gamer.com.tw/ajax/getdeviceid.php", nil, nil, 16*1024)
+	headers := map[string]string{
+		"Accept":             "application/json, text/javascript, */*; q=0.01",
+		"Accept-Language":    "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+		"Referer":            "https://ani.gamer.com.tw/",
+		"Origin":             "https://ani.gamer.com.tw",
+		"X-Requested-With":   "XMLHttpRequest",
+		"Sec-Ch-Ua":          `"Chromium";v="131", "Not_A Brand";v="24"`,
+		"Sec-Ch-Ua-Mobile":   "?0",
+		"Sec-Ch-Ua-Platform": `"Windows"`,
+		"Sec-Fetch-Dest":     "empty",
+		"Sec-Fetch-Mode":     "cors",
+		"Sec-Fetch-Site":     "same-origin",
+	}
+	_, devBody, _, err := regionalRequest(ctx, cli, http.MethodGet, "https://ani.gamer.com.tw/ajax/getdeviceid.php", headers, nil, 16*1024)
 	if err != nil {
 		return regionalError(err)
 	}
@@ -134,7 +147,7 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 	}
 
 	tokURL := fmt.Sprintf("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=37783&device=%s", url.QueryEscape(dev.DeviceID))
-	_, tokBody, _, err2 := regionalRequest(ctx, cli, http.MethodGet, tokURL, nil, nil, 16*1024)
+	_, tokBody, _, err2 := regionalRequest(ctx, cli, http.MethodGet, tokURL, headers, nil, 16*1024)
 	if err2 != nil {
 		return regionalError(err2)
 	}

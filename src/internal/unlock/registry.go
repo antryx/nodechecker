@@ -227,6 +227,7 @@ func normalizePlatformAlias(id string) string {
 // SharedEnv 单节点内多平台共享的检测上下文（避免重复请求 Google/OpenAI 公共探测页）
 type SharedEnv struct {
 	BaseTransport  *http.Transport
+	RootCtx        context.Context
 	LandingIP      string
 	LandingCountry string
 	// DistinguishNetflixOriginals 已弃用：没有任何检测器读取它，
@@ -241,8 +242,12 @@ type SharedEnv struct {
 	googleOnce    sync.Once
 	googleCountry string
 
-	ipProfileOnce sync.Once
-	ipProfileData *IPProfile
+	ipProfileMu      sync.Mutex
+	ipProfilePending chan struct{}
+	ipProfileData    *IPProfile
+
+	browserOnce sync.Once
+	browserRT   http.RoundTripper
 
 	chatGPTMu      sync.Mutex
 	chatGPTPending chan struct{}

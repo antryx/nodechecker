@@ -22,6 +22,7 @@ import (
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/parser"
 	"github.com/antryx/nodechecker/internal/proxyclient"
+	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 // startLocalHTTPProxy 启动一个标准本地 HTTP CONNECT / 转发代理用于端到端验收 Mihomo 代理隧道与测速管线
@@ -556,5 +557,34 @@ func TestNewRunnerHandlesZeroConcurrency(t *testing.T) {
 	reports := r.RunAll(ctx, []parser.NodeEntry{{Index: 1, Name: "n"}}, nil)
 	if len(reports) != 1 || reports[0].FailureKind != "cancelled" {
 		t.Fatalf("unexpected reports: %+v", reports)
+	}
+}
+
+func TestMergeUnlockResultsBackfillsWeakEntries(t *testing.T) {
+	dst := map[string]unlock.Result{
+		"netflix":     {Status: unlock.StatusUnlocked, Region: "US"},
+		"claude":      {Status: unlock.StatusError, Reason: "challenge"},
+		"ip_native":   {RawValue: "未知"},
+		"ip_badges":   {RawValue: "-"},
+		"chatgpt_web": {Status: unlock.StatusLocked},
+	}
+	// 强结论不覆盖；弱结论/缺失项按 src 强结论回填；仍弱的项不写入
+	src := map[string]unlock.Result{
+		"netflix":   {Status: unlock.StatusLocked},
+		"claude":    {Status: unlock.StatusUnlocked, Region: "US"},
+		"ip_native": {RawValue: "原生 IP"},
+		"ip_badges": {RawValue: "无"},
+		"bahamut":   {Status: unlock.StatusUnlocked},
+		"disney":    {Status: unlock.StatusError},
+	}
+	mergeUnlockResults(dst, src)
+	if dst["netflix"].Status != unlock.StatusUnlocked {
+		t.Fatalf("strong result overwritten: %+v", dst["netflix"])
+	}
+	if dst["claude"].Status != unlock.StatusUnlocked || dst["ip_native"].RawValue != "原生 IP" || dst["ip_badges"].RawValue != "无" || dst["bahamut"].Status != unlock.StatusUnlocked {
+		t.Fatalf("expected weak/missing entries to backfill: %+v", dst)
+	}
+	if _, ok := dst["disney"]; ok {
+		t.Fatalf("weak src entry should not be added: %+v", dst["disney"])
 	}
 }

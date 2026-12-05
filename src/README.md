@@ -9,6 +9,7 @@
 | `go.mod` / `go.sum` | Go 模块定义（module `github.com/antryx/nodechecker`），Go 版本以 `go.mod` 为准 |
 | `main.go` | 命令行入口：参数解析、配置加载、调度各包完成测速与导出 |
 | `main_cli_test.go` / `main_source_log_test.go` | 覆盖 CLI 参数合并与来源日志 |
+| `cmd/subconvert` | 辅助订阅转换命令行工具（把分享链接或混合文本转换为 Mihomo YAML） |
 | `build.bat` | Windows 一键编译，见下文 |
 | `nodes.example.txt` | 示例节点文件（占位地址），可拖给 `release\run.bat` 做冒烟测试 |
 | `internal/` | 业务包，`internal` 保证不会被外部模块导入 |
@@ -59,7 +60,7 @@ go build -trimpath -ldflags="-s -w" -o release\node-checker-windows-amd64.exe .
 go mod verify
 gofmt -l .
 go test ./...
-go test -race ./internal/preflight ./internal/parser ./internal/unlock -count=1
+go test -race ./internal/preflight ./internal/parser ./internal/unlock ./internal/tester ./internal/progressbar -count=1
 go vet ./...
 ```
 

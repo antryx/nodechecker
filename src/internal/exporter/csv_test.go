@@ -298,3 +298,41 @@ func TestWriteCSVDeduplicatesPlatformAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVStatusDistinguishesZeroBandwidthFailure(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "status.csv")
+	cfg.Output.IncludeStatusColumn = true
+	cfg.Unlock.Enabled = false
+
+	reports := []tester.NodeReport{
+		{Index: 1, Name: "normal", Type: "ss", Alive: true, Region: "US", BandwidthMBps: 5.0},
+		{Index: 2, Name: "zero-speed", Type: "ss", Alive: true, Region: "NL", BandwidthMBps: 0, SpeedFailed: true},
+		{Index: 3, Name: "truncated", Type: "ss", Alive: true, Region: "JP", BandwidthMBps: 0, Truncated: true, TruncatedStage: "带宽测速", SpeedFailed: true},
+	}
+	p, err := WriteCSVToPath(cfg, reports, cfg.Output.CSVFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(b), "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusIdx := slices.Index(rows[0], "状态备注")
+	if statusIdx < 0 {
+		t.Fatalf("missing 状态备注 column: %v", rows[0])
+	}
+	if rows[1][statusIdx] != "正常" {
+		t.Errorf("normal status = %q", rows[1][statusIdx])
+	}
+	if rows[2][statusIdx] != "正常（测速失败/带宽为0）" {
+		t.Errorf("zero-speed status = %q", rows[2][statusIdx])
+	}
+	if rows[3][statusIdx] != "正常（超出单节点总预算：带宽测速未完成）" {
+		t.Errorf("truncated status = %q", rows[3][statusIdx])
+	}
+}

@@ -162,6 +162,8 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 						stage = "后续阶段"
 					}
 					status = "正常（超出单节点总预算：" + stage + "未完成）"
+				} else if rep.SpeedFailed {
+					status = "正常（测速失败/带宽为0）"
 				}
 				row = append(row, safeCSVText(status))
 			} else {

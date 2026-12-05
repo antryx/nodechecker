@@ -134,10 +134,13 @@ func NormalizeNode(m map[string]any) bool {
 				m["tls"] = true
 			}
 		}
-		if netType, ok := m["network"].(string); ok {
-			if strings.EqualFold(strings.TrimSpace(netType), "raw") {
+		if netTypeRaw, ok := m["network"].(string); ok {
+			netType := strings.ToLower(strings.TrimSpace(netTypeRaw))
+			switch netType {
+			case "raw":
 				m["network"] = "tcp"
-			} else if netType == "xhttp" {
+			case "xhttp", "splithttp":
+				m["network"] = "xhttp"
 				xhttpOpts, _ := m["xhttp-opts"].(map[string]any)
 				if xhttpOpts == nil {
 					xhttpOpts = make(map[string]any, 1)
@@ -165,11 +168,11 @@ func NormalizeNode(m map[string]any) bool {
 			}
 		}
 
-	// WireGuard 致命参数拦截
+	// WireGuard 致命参数拦截（兼容顶层 public-key 与 Mihomo 多 peer 数组 peers[].public-key）
 	case "wireguard":
 		pk, _ := m["private-key"].(string)
 		pubk, _ := m["public-key"].(string)
-		if pk == "" || pubk == "" {
+		if pk == "" || (pubk == "" && !hasWireGuardPeerPubKey(m["peers"])) {
 			m["type"] = "invalid"
 			slog.Debug("发现缺失公钥或私钥的畸形 WireGuard 节点，已拦截", "name", m["name"])
 			return false
@@ -198,12 +201,51 @@ func NormalizeNode(m map[string]any) bool {
 				delete(m, "port") // Mihomo 规定 port 与 port-range 不可同时存在
 			}
 		}
+		if (server == "" || server == "<nil>" || !validPort) && t == "wireguard" && hasValidWireGuardPeerEndpoint(m["peers"]) {
+			return true
+		}
 		if server == "" || server == "<nil>" || !validPort {
 			return false
 		}
 	}
 
 	return true
+}
+
+func hasWireGuardPeerPubKey(v any) bool {
+	peers, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	for _, rawPeer := range peers {
+		pm, ok := rawPeer.(map[string]any)
+		if !ok {
+			continue
+		}
+		if pk, _ := pm["public-key"].(string); strings.TrimSpace(pk) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasValidWireGuardPeerEndpoint(v any) bool {
+	peers, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	for _, rawPeer := range peers {
+		pm, ok := rawPeer.(map[string]any)
+		if !ok {
+			continue
+		}
+		s := strField(pm, "server")
+		p := ToIntPort(pm["port"])
+		if s != "" && p > 0 && p <= 65535 {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeWsFields(m map[string]any) {
