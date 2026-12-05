@@ -333,7 +333,7 @@ class Driver:
             t0 = time.time()
             rc, out = run_cmd(
                 [self.nodechecker, "-u", url, "-c", str(cfgpath),
-                 "-o", str(out_csv), "-no-progress", "-no-color", "-debug"],
+                 "-o", str(out_csv), "-no-progress", "-no-color"],
                 timeout=1800)
             write_result(self.results, "baseline", f"{alias}.log", out)
             print(f"baseline {alias} rc={rc} {time.time()-t0:.0f}s", flush=True)
