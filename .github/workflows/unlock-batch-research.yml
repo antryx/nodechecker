@@ -28,7 +28,8 @@ on:
         default: 3
 
 permissions:
-  contents: read
+  contents: write
+  issues: write
 
 jobs:
   batch:
@@ -94,21 +95,39 @@ jobs:
 
       - name: Commit results back to branch
         if: always()
+        id: commitback
         env:
           BRANCH: ${{ github.ref_name }}
         run: |
+          exec > >(tee results/commit-back.log) 2>&1
+          set -x
           cp driver.log results/driver.log 2>/dev/null || true
           sed -E -i 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/x.x.x.x/g' results/driver.log 2>/dev/null || true
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add results/
+          git add -f results/
+          git status --short | head -n 50
           if git diff --cached --quiet; then
             echo "no results to commit"
             exit 0
           fi
           git commit -m "Unlock batch research results (run ${{ github.run_id }})"
-          git pull --rebase origin "$BRANCH"
+          git fetch origin "$BRANCH"
+          git rebase "origin/$BRANCH"
           git push origin "HEAD:$BRANCH"
+
+      - name: Report commit-back failure as issue
+        if: failure() && steps.commitback.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "Commit-back step failed in run ${{ github.run_id }}."
+            echo "--- commit-back.log (tail) ---"
+            tail -c 55000 results/commit-back.log 2>/dev/null || echo "(no log file)"
+          } > issue-body.md
+          gh issue create --title "unlock-batch commit-back failure (run ${{ github.run_id }})" --body-file issue-body.md || true
 
       - name: Upload results artifact
         if: always()
