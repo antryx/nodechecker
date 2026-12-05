@@ -350,3 +350,71 @@ func TestIPInfoOnlyProfileIsNotDiscardedAndSingleflightsWithoutLandingIP(t *test
 		}
 	}
 }
+
+func TestPartialProfileNotPinnedInGlobalCacheAndRetriesAfterTotalFailure(t *testing.T) {
+	var mode atomic.Int32
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case 0:
+			// 全部数据源失败：detectIPNative 必须返回 Err，且下一次重试应重新发起请求
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 1:
+			// 仅有 ipinfo（缺少 WHOIS 与 ippure）：当前节点可用，但不应写入全局 ipProfileCache 污染后续节点
+			if r.Host == "ipinfo.test" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"ip":"198.51.100.88","country":"US","org":"Example Hosting Corp"}`)
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer tlsSrv.Close()
+
+	addr := strings.TrimPrefix(tlsSrv.URL, "https://")
+	tr := tlsSrv.Client().Transport.(*http.Transport).Clone()
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.InsecureSkipVerify = true
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	defer tr.CloseIdleConnections()
+
+	ipProfileCache.Delete("198.51.100.88|US")
+	defer ipProfileCache.Delete("198.51.100.88|US")
+
+	env := &SharedEnv{
+		BaseTransport:  tr,
+		LandingIP:      "198.51.100.88",
+		LandingCountry: "US",
+		IPApiURL:       "https://ipapi.test/json",
+		IPHTTPSURL:     "https://ipinfo.test/json",
+	}
+
+	r1 := detectIPNative(context.Background(), env)
+	if r1.RawValue != "-" || r1.Err == nil {
+		t.Fatalf("total failure should return '-' with retryable Err, got %+v", r1)
+	}
+
+	mode.Store(1)
+	p2 := env.getOrFetchIPProfile(context.Background())
+	if p2 == nil || !p2.HasIPInfo || p2.OrgName != "Example Hosting Corp" {
+		t.Fatalf("expected retry to parse non-AS org from ipinfo, got %+v", p2)
+	}
+	if _, cached := ipProfileCache.Load("198.51.100.88|US"); cached {
+		t.Fatal("partial profile without WHOIS/IPPure must not remain in ipProfileCache")
+	}
+}
+
+func TestCanUseUTLSSelection(t *testing.T) {
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) { return nil, net.ErrClosed }
+	prodEnv := &SharedEnv{BaseTransport: &http.Transport{DialContext: dial}}
+	if !prodEnv.canUseUTLS() {
+		t.Fatal("expected proxy transport without custom TLSClientConfig to enable uTLS")
+	}
+	testEnv := &SharedEnv{BaseTransport: &http.Transport{DialContext: dial, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	if testEnv.canUseUTLS() {
+		t.Fatal("expected transport with custom TLSClientConfig to bypass uTLS")
+	}
+}

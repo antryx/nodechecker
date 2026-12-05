@@ -53,8 +53,8 @@ jobs:
       - name: Run tests
         run: go test ./... 2>&1 | tee "$RUNNER_TEMP/ci-tests.txt"
 
-      - name: Race-check parser, preflight and unlock packages
-        run: go test -race ./internal/preflight ./internal/parser ./internal/unlock -count=1 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
+      - name: Race-check core packages
+        run: go test -race ./internal/preflight ./internal/parser ./internal/unlock ./internal/tester ./internal/progressbar -count=1 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
 
       - name: Run vet
         run: go vet ./... 2>&1 | tee "$RUNNER_TEMP/ci-vet.txt"

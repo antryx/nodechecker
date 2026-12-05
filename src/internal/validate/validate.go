@@ -515,7 +515,7 @@ func checkOutput(res *Result, cfg *config.Config) {
 	}
 	for key, alias := range cfg.Inputs.SourceNames {
 		if strings.TrimSpace(alias) == "" {
-			res.add(LevelWarn, "inputs.source_names", fmt.Sprintf("来源别名 %q 的值为空", redact.Text(key)), "填写一个易读的名字，如 机场A")
+			res.add(LevelWarn, "inputs.source_names", fmt.Sprintf("来源别名 %q 的值为空", redact.Source(key)), "填写一个易读的名字，如 机场A")
 		}
 	}
 

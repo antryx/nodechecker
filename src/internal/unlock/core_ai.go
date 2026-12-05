@@ -273,13 +273,20 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 		idx int
 		o   geminiPageOutcome
 	}
+	subCtxs := make([]context.Context, len(targets))
+	cancels := make([]context.CancelFunc, len(targets))
+	for i := range targets {
+		subCtxs[i], cancels[i] = context.WithCancel(ctx)
+		defer cancels[i]()
+	}
+
 	results := make(chan geminiProbeResult, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Add(1)
 		go func(idx int, target string) {
 			defer wg.Done()
-			results <- geminiProbeResult{idx: idx, o: probeGeminiPage(ctx, env, target)}
+			results <- geminiProbeResult{idx: idx, o: probeGeminiPage(subCtxs[idx], env, target)}
 		}(i, target)
 	}
 	go func() {
@@ -289,6 +296,9 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 	ordered := make([]geminiPageOutcome, len(targets))
 	for r := range results {
 		ordered[r.idx] = r.o
+		if r.idx == 0 && r.o.conclusive {
+			cancels[1]()
+		}
 	}
 	app, root := ordered[0], ordered[1]
 	if app.conclusive {
@@ -315,7 +325,7 @@ func geminiInconclusive(reason string, err error) geminiPageOutcome {
 func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiPageOutcome {
 	var botDetected bool
 	cli := &http.Client{
-		Transport: env.BaseTransport,
+		Transport: env.BrowserTransport(),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if strings.Contains(req.URL.Path, "/sorry/") {
 				botDetected = true
@@ -393,9 +403,20 @@ func geminiFlagFalse(re *regexp.Regexp, body []byte) bool {
 
 // detectClaude 检测 Anthropic Claude 区域解锁情况
 func detectClaude(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewBrowserClient(10*time.Second, 5)
 	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://claude.ai/login", nil, nil, 2*1024*1024)
+	headers := map[string]string{
+		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+		"Sec-Ch-Ua":                 `"Chromium";v="131", "Not_A Brand";v="24"`,
+		"Sec-Ch-Ua-Mobile":          "?0",
+		"Sec-Ch-Ua-Platform":        `"Windows"`,
+		"Sec-Fetch-Dest":            "document",
+		"Sec-Fetch-Mode":            "navigate",
+		"Sec-Fetch-Site":            "none",
+		"Sec-Fetch-User":            "?1",
+		"Upgrade-Insecure-Requests": "1",
+	}
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://claude.ai/login", headers, nil, 2*1024*1024)
 	if err != nil {
 		return fmtErr(err)
 	}

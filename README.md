@@ -38,7 +38,7 @@ inputs:
 .\node-checker-windows-amd64.exe -list-platforms
 ```
 
-`-validate` 不测速，并会按正常运行时相同的规则先应用本次命令行参数，再校验最终生效配置。例如 `-c config.yaml -n 24 -no-speed -validate` 会校验 24 个节点并发且关闭带宽测速的配置。`-f` 和 `-u` 会在配置文件已有来源后追加；`-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发；`-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能；`-node-timeout 120` 覆盖单节点整轮检测的总预算（秒，`0` 表示不限制，默认取 `network.node_timeout_sec`）；`-debug` 逐节点记录完整执行链路到 `crash-logs/`。`-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`；`-list-platforms` 可查看 ID）。若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
+`-validate` 不测速，并会按正常运行时相同的规则先应用本次命令行参数，再校验最终生效配置。例如 `-c config.yaml -n 24 -no-speed -validate` 会校验 24 个节点并发且关闭带宽测速的配置。`-f` 和 `-u` 会在配置文件已有来源后追加；`-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发；`-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能；`-node-timeout 120` 覆盖单节点整轮检测的总预算（秒，`0` 表示不限制，默认取 `network.node_timeout_sec`）；`-debug` 逐节点记录完整执行链路到 `crash-logs/`；`-crash-log` 强制开启崩溃与运行日志；`-no-progress` 与 `-no-color` 分别关闭实时进度条与彩色输出（适合日志重定向或老旧终端）；`-split` 仅作旧命令行兼容保留（默认已按来源拆分导出）；`-version` 打印程序及内置 Mihomo 内核版本。`-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`；`-list-platforms` 可查看 ID）。若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
 
 ## 从源码编译
 

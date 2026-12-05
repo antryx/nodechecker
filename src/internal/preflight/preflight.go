@@ -131,7 +131,16 @@ func addrFromIPs(ips []net.IP) []netip.Addr {
 }
 
 // udpTypes 基于 UDP / QUIC 的协议：TCP 探测对其没有意义。
-var udpTypes = map[string]bool{"hysteria2": true, "hy2": true, "tuic": true}
+var udpTypes = map[string]bool{
+	"hysteria":  true,
+	"hy":        true,
+	"hysteria2": true,
+	"hy2":       true,
+	"tuic":      true,
+	"wireguard": true,
+	"wg":        true,
+	"masque":    true,
+}
 
 type hostTarget struct {
 	host  string // 首次出现时的原始写法（Mihomo hosts 匹配不区分大小写）

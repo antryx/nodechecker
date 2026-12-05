@@ -122,3 +122,45 @@ func TestAuditProviderURLsAreDeterministic(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeXHTTPCaseSplitHTTPAndWireGuardPeers(t *testing.T) {
+	for _, netVal := range []string{"XHTTP", " splithttp "} {
+		m := map[string]any{
+			"name":       "n",
+			"type":       "vless",
+			"server":     "example.com",
+			"port":       443,
+			"network":    netVal,
+			"xhttp-opts": map[string]any{"x-padding-bytes": "0-0"},
+		}
+		if !NormalizeNode(m) {
+			t.Fatalf("NormalizeNode failed for network=%q", netVal)
+		}
+		if m["network"] != "xhttp" {
+			t.Fatalf("network=%v, want xhttp", m["network"])
+		}
+		opts := m["xhttp-opts"].(map[string]any)
+		if opts["path"] != "/" {
+			t.Fatalf("xhttp-opts.path=%v, want /", opts["path"])
+		}
+		if _, exists := opts["x-padding-bytes"]; exists {
+			t.Fatalf("x-padding-bytes 0-0 should be deleted: %+v", opts)
+		}
+	}
+
+	wgPeers := map[string]any{
+		"name":        "wg-peers",
+		"type":        "wireguard",
+		"private-key": "priv",
+		"peers": []any{
+			map[string]any{
+				"server":     "198.51.100.1",
+				"port":       51820,
+				"public-key": "pub",
+			},
+		},
+	}
+	if !NormalizeNode(wgPeers) {
+		t.Fatalf("NormalizeNode rejected valid WireGuard peers node: %+v", wgPeers)
+	}
+}
