@@ -1,0 +1,447 @@
+{
+  "xykt-rrc": {
+    "repo": "xykt/RegionRestrictionCheck",
+    "subdir": "",
+    "commit": "37792f7bf738f02f8673598483e1e2ebe4c72d7c",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "Dockerfile",
+      "LICENSE",
+      "README.md",
+      "README_EN.md",
+      "binary",
+      "check.sh",
+      "cookies",
+      "reference"
+    ]
+  },
+  "onestream-rrc": {
+    "repo": "1-stream/RegionRestrictionCheck",
+    "subdir": "",
+    "commit": "ef841d0a2910a44a6ca565e3a03de0f2282d83b3",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "Dockerfile",
+      "LICENSE",
+      "README.md",
+      "README_EN.md",
+      "check.sh",
+      "cookies",
+      "ipcheck.sh",
+      "reference"
+    ]
+  },
+  "xykt-ipquality": {
+    "repo": "xykt/IPQuality",
+    "subdir": "",
+    "commit": "625a7750e34ab10f5f70c9f806e654f6d066ad9a",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "README.md",
+      "README_EN.md",
+      "ip.sh",
+      "ref",
+      "res"
+    ]
+  },
+  "ip-quality-check-1837620622": {
+    "repo": "1837620622/ip-quality-check",
+    "subdir": "",
+    "commit": "6246de0465b8b434e4a117627bd2036277971eb4",
+    "license_files": [],
+    "top_level": [
+      "README.md",
+      "package-lock.json",
+      "package.json",
+      "src",
+      "tsconfig.json",
+      "wrangler.toml"
+    ]
+  },
+  "anixops": {
+    "repo": "AnixOps/AnixOps-speedtest",
+    "subdir": "",
+    "commit": "7dcb25dce568d628b3a14468ca1a947dae4651c6",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "CONTRIBUTING.md",
+      "Dockerfile",
+      "LICENSE",
+      "README.md",
+      "cmd",
+      "go.mod",
+      "go.sum",
+      "internal",
+      "scripts"
+    ]
+  },
+  "bestsub": {
+    "repo": "bestruirui/BestSub",
+    "subdir": "",
+    "commit": "723515d7c1a3f09d9790b4e34712ae30df578937",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "README.md",
+      "cmd",
+      "go.mod",
+      "go.sum",
+      "internal",
+      "main.go",
+      "pkg",
+      "scripts",
+      "static",
+      "web"
+    ]
+  },
+  "openai-checker": {
+    "repo": "liandu2024/OpenAI-Checker",
+    "subdir": "",
+    "commit": "8f2ea424d683c23c9f89f893b162db1cd9aa3ed2",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "README.md",
+      "openai.sh",
+      "verify.sh"
+    ]
+  },
+  "singbox-speedtest": {
+    "repo": "liangxiao1714/singbox-speedtest",
+    "subdir": "",
+    "commit": "01f233384e24ba4d3baf99a0483d97cc9347b7ff",
+    "license_files": [],
+    "top_level": [
+      "AGENTS.md",
+      "README.md",
+      "requirements.txt",
+      "screenshot.png",
+      "singbox_speedtest.py",
+      "spec_git"
+    ]
+  },
+  "mmwx-speedtest": {
+    "repo": "mmwx-group/mmwX-plugins",
+    "subdir": "speedtest",
+    "commit": "bdb8fee13889b65f46a536a7dccd8a392e6a7189",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "proxyparser",
+      "skills",
+      "speedtest"
+    ]
+  },
+  "nodepilot": {
+    "repo": "moshuiNW/clash-nodepilot",
+    "subdir": "",
+    "commit": "2bcb0afbcabaad9b3c05e0f329bb78146985607b",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "README.md",
+      "package-lock.json",
+      "package.json",
+      "run.ps1",
+      "src",
+      "start.sh",
+      "stop.sh",
+      "tests",
+      "tools",
+      "停止.cmd",
+      "停止.ps1",
+      "启动.cmd"
+    ]
+  },
+  "liquid-prism": {
+    "repo": "mslxi/Liquid-Glass-Prism-dns",
+    "subdir": "",
+    "commit": "607e1c3860eb49f0d68741d15b719e12136f9cb7",
+    "license_files": [],
+    "top_level": [
+      "README.md",
+      "README_EN.md",
+      "agent_install.sh",
+      "install.sh",
+      "screenshots"
+    ]
+  },
+  "nkeonkeo-mut": {
+    "repo": "nkeonkeo/MediaUnlockTest",
+    "subdir": "",
+    "commit": "3b9399c4292ca3709615303a5c32f717e3086d50",
+    "license_files": [],
+    "top_level": [
+      "4GTV.go",
+      "AcornTV.go",
+      "BahamutAnime.go",
+      "BritBox.go",
+      "CBCGem.go",
+      "CWTV.go",
+      "Catchplay.go",
+      "ChatGPT.go",
+      "Crunchyroll.go",
+      "DirectvStream.go",
+      "Discovery+.go",
+      "ESPN+.go",
+      "Epix.go",
+      "FXNOW.go",
+      "FuboTV.go",
+      "Funimation.go",
+      "GYAO.go",
+      "HamiVideo.go",
+      "J_COM_ON_DEMAND.go",
+      "Kancolle.go",
+      "Karaoke.go",
+      "KonosubaFD.go",
+      "LineTV.go",
+      "MyVideo.go",
+      "NBA-TV.go",
+      "NFLPlus.go",
+      "PCRJP.go",
+      "Paramount+.go",
+      "Paravi.go",
+      "PeacockTV.go",
+      "PlutoTV.go",
+      "Popcornflix.go",
+      "PrettyDerby.go",
+      "PrimeVideo.go",
+      "README.md",
+      "Radiko.go",
+      "SHOWTIME.go",
+      "Shudder.go",
+      "SlingTV.go",
+      "TLC-GO.go"
+    ]
+  },
+  "oneclickvirt-ut": {
+    "repo": "oneclickvirt/UnlockTests",
+    "subdir": "",
+    "commit": "4be4ecff21551721624a414fa6c13e8889695341",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "README.md",
+      "SKILL.md",
+      "SKILL_ZH.md",
+      "africa",
+      "agent",
+      "asia",
+      "au",
+      "ca",
+      "ch",
+      "cmd",
+      "de",
+      "es",
+      "eu",
+      "executor",
+      "fr",
+      "go.mod",
+      "go.sum",
+      "hk",
+      "id",
+      "in",
+      "it",
+      "jp",
+      "kr",
+      "model",
+      "nl",
+      "nz",
+      "ru",
+      "scripts",
+      "sg",
+      "skills",
+      "th",
+      "transnation",
+      "tw",
+      "uk",
+      "us",
+      "ut_install.sh",
+      "utils",
+      "vn"
+    ]
+  },
+  "shenguanqing": {
+    "repo": "shenguanqing/unlock-checker",
+    "subdir": "",
+    "commit": "c964d8dfcc8316159200b52c3f3e18e2b832c864",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "README.md",
+      "cli",
+      "override",
+      "package.json",
+      "scripts",
+      "src",
+      "test"
+    ]
+  },
+  "proxychecker": {
+    "repo": "sinoser/ProxyChecker",
+    "subdir": "",
+    "commit": "d3f95642172c23470bea938cfcdcc118a2571ac5",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "PRODUCT.md",
+      "README.md",
+      "api",
+      "app.js",
+      "config.json",
+      "fetch_proxies.py",
+      "index.html",
+      "login.html",
+      "proxy_check.py",
+      "requirements.txt",
+      "server.py",
+      "tools"
+    ]
+  },
+  "subscheckpro": {
+    "repo": "sinspired/subs-check-pro",
+    "subdir": "",
+    "commit": "19cdbcdcbddfa602d1cc5be9a16f9c39e7a5eb1b",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "Dockerfile",
+      "Dockerfile.goreleaser",
+      "LICENSE",
+      "Makefile",
+      "README.md",
+      "app",
+      "assets",
+      "check",
+      "config",
+      "doc",
+      "docs-site",
+      "go.mod",
+      "go.sum",
+      "go_build.ps1",
+      "init.go",
+      "main.go",
+      "proxy",
+      "save",
+      "stdout_unix.go",
+      "stdout_windows.go",
+      "substore",
+      "utils",
+      "winres"
+    ]
+  },
+  "netflix-verify": {
+    "repo": "sjlleo/netflix-verify",
+    "subdir": "",
+    "commit": "3f6643fc7fb142e1b9ac28a551197e2564677bb3",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "LICENSE",
+      "README.md",
+      "go.mod",
+      "main.go",
+      "printer",
+      "util",
+      "verify"
+    ]
+  },
+  "yt1988-unlock-check": {
+    "repo": "yt1988/unlock-check",
+    "subdir": "",
+    "commit": "12dbcb2ff5b0d65aff11306a7869986fd3ed974f",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "AGENTS.md",
+      "LICENSE",
+      "README.md",
+      "README.zh-CN.md",
+      "docs",
+      "package-lock.json",
+      "package.json",
+      "public",
+      "scripts",
+      "src",
+      "test",
+      "watch",
+      "wrangler.toml"
+    ]
+  },
+  "proxysprint": {
+    "repo": "yyyzl/ProxySprint",
+    "subdir": "",
+    "commit": "3fc9e938c1ccd602760659898b3803dda337d67b",
+    "license_files": [],
+    "top_level": [
+      "CONTRIBUTING.md",
+      "DESIGN.md",
+      "HANDOFF-WINDOWS.md",
+      "README.en.md",
+      "README.md",
+      "THIRD_PARTY_NOTICES.md",
+      "VALIDATION.md",
+      "desktop",
+      "desktop_host.py",
+      "engine.py",
+      "node_sources.py",
+      "packaging",
+      "preview.png",
+      "prototypes",
+      "requirements.txt",
+      "scripts",
+      "server.py",
+      "static",
+      "tests",
+      "third_party",
+      "windows_support.py",
+      "启动.command"
+    ]
+  },
+  "vpncheck": {
+    "repo": "zeroner37/VPNCheck",
+    "subdir": "",
+    "commit": "2844a289f54de2987e74b76d03032041346a87e9",
+    "license_files": [
+      "LICENSE"
+    ],
+    "top_level": [
+      "CONTRIBUTING.md",
+      "LICENSE",
+      "README.md",
+      "SECURITY.md",
+      "build.ps1",
+      "config.example.json",
+      "pyproject.toml",
+      "run-debug.bat",
+      "tests",
+      "vpncheck.py"
+    ]
+  }
+}

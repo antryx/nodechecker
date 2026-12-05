@@ -1,0 +1,32 @@
++ pwd
+/home/runner/work/nodechecker/nodechecker
++ ls -la
+total 68
+drwxr-xr-x 7 runner runner  4096 Dec  5 03:33 .
+drwxr-xr-x 3 runner runner  4096 Dec  5 03:32 ..
+drwxr-xr-x 7 runner runner  4096 Dec  5 03:33 .git
+drwxr-xr-x 6 runner runner  4096 Dec  5 03:32 .github
+-rw-r--r-- 1 runner runner   433 Dec  5 03:32 .gitignore
+-rw-r--r-- 1 runner runner 11202 Dec  5 03:32 README.md
+-rw-r--r-- 1 runner runner 14561 Dec  5 03:32 config.yaml
+-rw-r--r-- 1 runner runner   782 Dec  5 03:37 driver.log
+drwxr-xr-x 2 runner runner  4096 Dec  5 03:32 reports
+drwxr-xr-x 4 runner runner  4096 Dec  5 03:37 results
+-rw-r--r-- 1 runner runner  1559 Dec  5 03:32 run.bat
+drwxr-xr-x 4 runner runner  4096 Dec  5 03:32 src
++ ls -la results/
++ head -n 30
+total 40
+drwxr-xr-x 4 runner runner 4096 Dec  5 03:37 .
+drwxr-xr-x 7 runner runner 4096 Dec  5 03:33 ..
+drwxr-xr-x 2 runner runner 4096 Dec  5 03:34 _meta
+drwxr-xr-x 2 runner runner 4096 Dec  5 03:37 baseline
+-rw-r--r-- 1 runner runner  739 Dec  5 03:37 commit-back.log
+-rw-r--r-- 1 runner runner 8858 Dec  5 03:34 inventory.json
+-rw-r--r-- 1 runner runner  248 Dec  5 03:34 subscriptions.json
+-rw-r--r-- 1 runner runner  179 Dec  5 03:37 summary.json
++ cp driver.log results/driver.log
++ sed -E -i 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/x.x.x.x/g' results/driver.log
++ git config user.name 'github-actions[bot]'
++ git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
++ git add -f results/

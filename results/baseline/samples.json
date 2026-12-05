@@ -1,0 +1,42 @@
+{
+  "sample": {
+    "v2rayfree": [
+      3,
+      4,
+      5
+    ],
+    "shaoyouvip": [
+      1,
+      2,
+      3
+    ]
+  },
+  "sample_small": {
+    "v2rayfree": [
+      3,
+      4
+    ],
+    "shaoyouvip": [
+      1,
+      2
+    ]
+  },
+  "openai": {
+    "v2rayfree": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "shaoyouvip": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ]
+  }
+}

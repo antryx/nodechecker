@@ -1,0 +1,109 @@
+[配置] 已加载配置文件: /home/runner/work/_temp/research/baseline-config.yaml
+[加载] 正在读取并解析订阅链接与本地节点...
+[就绪] 共载入 96 个节点（严格 1:1 模式：不去重、不丢弃，原样输出 96 行）
+  来源 1) v2rayfree -> 33 个节点
+  来源 2) shaoyouvip -> 30 个节点
+  来源 3) v2rayfree -> 33 个节点
+[导出模式] 按订阅源拆分：3 个来源将各自导出一份 CSV（不再合并成一份）
+[参数] 节点并发=12 | 测速并发=4 | 延迟采样=30次 | 单节点测速上限=20MB | 解锁平台=14项 | 单节点总预算=180s
+
+[  1/ 96] × CA VLESS-01 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[  2/ 96] × 未知 VLESS-02 | free-n..   (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[  3/ 96] × US VLESS-14 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[  4/ 96] √ 未知 SS-05 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[  5/ 96] √ 未知 SS-11 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[  6/ 96] √ 未知 SS-04 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[  7/ 96] √ 未知 SS-09 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[  8/ 96] √ 未知 SS-10 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[  9/ 96] √ 未知 SS-07 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 10/ 96] √ 未知 SS-03 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 11/ 96] √ 未知 SS-06 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 12/ 96] √ 未知 SS-08 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 13/ 96] √ 未知 VLESS-12 | free-n..   (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 14/ 96] √ 未知 VLESS-13 | free-n..   (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 15/ 96] × US HY2-16 | free-nodes   (hysteria2) | 0.00 MB/s   | 未确认节点连通性
+[ 16/ 96] √ DE SS-20 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 17/ 96] √ DE SS-19 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 18/ 96] √ DE SS-22 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 19/ 96] √ DE SS-23 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 20/ 96] √ DE SS-25 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 21/ 96] × US VLESS-32 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 22/ 96] √ DE SS-24 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 23/ 96] √ DE SS-21 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 24/ 96] × US VLESS-30 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 25/ 96] √ RU VLESS-17 | free-nod.. (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 RU
+[ 26/ 96] √ DE SS-26 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 27/ 96] √ 未知 VLESS-18 | free-n..   (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 28/ 96] √ DE SS-28 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 29/ 96] √ DE SS-27 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 30/ 96] √ 🇮🇹IT_2|1.9MB/s           (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 31/ 96] √ 🇮🇹IT_1|1.2MB/s           (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 32/ 96] √ 🇮🇹IT_3|1.1MB/s           (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 33/ 96] √ 🇺🇸US_1|1.8MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 US
+[ 34/ 96] √ 🇷🇺RU_1|3.0MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 RU
+[ 35/ 96] √ 🇳🇱NL_2|1.2MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 36/ 96] √ 🇳🇱NL_1|1.0MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 37/ 96] √ 🇵🇱PL_1|1.6MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 PL
+[ 38/ 96] √ 🇨🇿CZ_2|2.6MB/s           (http    ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 CZ
+[ 39/ 96] √ 🇨🇿CZ_1|1.0MB/s           (http    ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 CZ
+[ 40/ 96] √ 🇬🇧GB_1|1.2MB/s           (http    ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 GB
+[ 41/ 96] √ 🇳🇱NL_3|1.7MB/s           (http    ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 42/ 96] √ 🇹🇼TW_1|2.7MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 TW
+[ 43/ 96] √ 🇹🇼TW_2|5.3MB/s           (hysteria2) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 TW
+[ 44/ 96] √ 🇪🇸ES_1|1.0MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 ES
+[ 45/ 96] √ 🇰🇷KR_1|1.9MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 KR
+[ 46/ 96] √ 🇺🇸US_2|1.4MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 US
+[ 47/ 96] √ 🇨🇳CN_1|1.4MB/s           (wireguard) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 US
+[ 48/ 96] √ 🇰🇷KR_2|2.5MB/s           (hysteria2) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 KR
+[ 49/ 96] √ 🇳🇱NL_4|1.4MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 50/ 96] √ 🇸🇬SG_1|1.3MB/s           (hysteria2) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 SG
+[ 51/ 96] √ 🇩🇪DE_4|2.2MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 DE
+[ 52/ 96] √ 🇺🇸US_3|1.6MB/s           (http    ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 US
+[ 53/ 96] √ 🇩🇪DE_3|1.2MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 DE
+[ 54/ 96] × CA VLESS-01 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 55/ 96] √ 未知 VLESS-15 | free-n..   (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 SE
+[ 56/ 96] √ 🇪🇪EE_1|1.0MB/s           (trojan  ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 EE
+[ 57/ 96] × 未知 VLESS-02 | free-n..   (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 58/ 96] × 🇳🇱NL_6|2.4MB/s           (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 59/ 96] √ 🇩🇪DE_2|1.3MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 DE
+[ 60/ 96] √ 🇩🇪DE_5|2.9MB/s           (http    ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 DE
+[ 61/ 96] √ 未知 SS-04 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 62/ 96] √ 未知 SS-03 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 63/ 96] √ 未知 SS-05 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 64/ 96] √ 未知 SS-06 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 65/ 96] √ 未知 SS-07 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 66/ 96] × US VLESS-14 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 67/ 96] √ 未知 SS-09 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 68/ 96] √ 未知 SS-10 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 69/ 96] √ 未知 SS-08 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 70/ 96] √ 未知 SS-11 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 71/ 96] √ 未知 VLESS-12 | free-n..   (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 72/ 96] √ 未知 VLESS-13 | free-n..   (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 73/ 96] √ 未知 VLESS-18 | free-n..   (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 NL
+[ 74/ 96] × US HY2-16 | free-nodes   (hysteria2) | 0.00 MB/s   | 未确认节点连通性
+[ 75/ 96] √ DE SS-19 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 76/ 96] √ DE SS-20 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 77/ 96] √ 🇩🇪DE_1|1.9MB/s           (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 DE
+[ 78/ 96] √ RU VLESS-17 | free-nod.. (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 RU
+[ 79/ 96] √ DE SS-21 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 80/ 96] √ DE SS-23 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 81/ 96] √ DE SS-22 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 82/ 96] × US VLESS-30 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 83/ 96] √ DE SS-27 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 84/ 96] × US VLESS-32 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 85/ 96] √ DE SS-25 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 86/ 96] √ DE SS-24 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 87/ 96] √ DE SS-26 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 88/ 96] √ 🇳🇱NL_5|1.3MB/s           (trojan  ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 DE
+[ 89/ 96] √ DE SS-28 | free-nodes    (ss      ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 IT
+[ 90/ 96] √ 未知 VLESS-15 | free-n..   (vless   ) |   0.00 MB/s | TTFB    0ms | P95    -ms | 地区 SE
+[ 91/ 96] × US VLESS-29 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 92/ 96] × HK VLESS-31 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 93/ 96] × SG VLESS-33 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 94/ 96] × US VLESS-29 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 95/ 96] × HK VLESS-31 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[ 96/ 96] × SG VLESS-33 | free-nod.. (vless   ) | 0.00 MB/s   | 未确认节点连通性
+[完成] 3 份 CSV → /home/runner/work/nodechecker/nodechecker/results/baseline
+  1) v2rayfree → v2rayfree_20261205_033603.csv（33 行）
+  2) shaoyouvip → shaoyouvip_20261205_033603.csv（30 行）
+  3) v2rayfree → v2rayfree_2_20261205_033603.csv（33 行）
