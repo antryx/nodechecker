@@ -1,1 +1,1 @@
-baseline,subscheckpro,proxychecker,xykt-rrc,onestream-rrc,xykt-ipquality,nkeonkeo-mut,oneclickvirt-ut,openai-checker,shenguanqing,netflix-verify,bestsub,singbox-speedtest,mmwx-speedtest,liquid-prism,ip-quality-check-1837620622,yt1988-unlock-check,vpncheck
+baseline,subscheckpro,onestream-rrc,oneclickvirt-ut

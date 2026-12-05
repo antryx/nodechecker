@@ -456,7 +456,8 @@ class Driver:
                         pass
             logtxt = logpath.read_text(encoding="utf-8", errors="replace") if logpath.exists() else ""
             names = []
-            for p in sorted(outdir.glob("*.yaml")):
+            cands = sorted(outdir.glob("*.yaml")) + sorted((outdir / "sub").glob("*.yaml"))
+            for p in cands:
                 try:
                     doc = yaml.safe_load(p.read_text(encoding="utf-8"))
                 except Exception:
@@ -578,12 +579,16 @@ class Driver:
 
     def onestream_rrc(self):
         src = self.repo_dir("onestream-rrc")
+        # 上游 check.sh 的 -F 分发块位于函数定义之前，-F 调用必报 command not found；
+        # 改走交互菜单：0=跨国平台(Global)，10=AI 平台。
         chunks = []
-        for func in ("AI_UnlockTest", "Global_UnlockTest"):
-            def make(alias, seq, entry, port, func=func):
-                return (["bash", "check.sh", "-P", f"http://127.0.0.1:{port}", "-M", "4", "-F", func],
+        for label, choice in (("AI(menu=10)", "10"), ("Global(menu=0)", "0")):
+            def make(alias, seq, entry, port, choice=choice):
+                return (["bash", "-c",
+                         f"printf '{choice}\\n' | timeout {self.args.shell_timeout} "
+                         f"bash check.sh -P http://127.0.0.1:{port} -M 4"],
                         str(src))
-            chunks.append(f"##### func={func} #####\n" +
+            chunks.append(f"##### func={label} #####\n" +
                           self.shell_sample("onestream-rrc", self.sample_small, make,
                                             timeout=self.args.shell_timeout + 60))
         return "\n\n".join(chunks)
@@ -619,8 +624,7 @@ class Driver:
             return f"build failed rc={rc}: {clean(out)[:800]}"
         def make(alias, seq, entry, port):
             return ([str(binary), "-m", "4", "-b=false", "-s=false", "-conc", "8",
-                     "-timeout", "3m", "-http-proxy", f"http://127.0.0.1:{port}",
-                     "-test", "Netflix,Disney+,YouTube,TikTok,ChatGPT,Claude,Gemini,Spotify,Bilibili,PrimeVideo"],
+                     "-json", "-timeout", "3m", "-http-proxy", f"http://127.0.0.1:{port}"],
                     str(src))
         return self.shell_sample("oneclickvirt-ut", self.sample_small, make, timeout=420)
 
