@@ -437,14 +437,14 @@ class Driver:
                 while time.time() < deadline:
                     if proc.poll() is not None:
                         break
-                    yamls = [p for p in outdir.rglob("*.yaml") if p.stat().st_size > 100]
-                    if yamls:
-                        # 等文件写完（大小稳定两轮）
-                        sizes = {str(p): p.stat().st_size for p in yamls}
-                        time.sleep(8)
-                        if all(p.stat().st_size == sizes[str(p)] for p in yamls if p.exists()):
-                            produced = True
-                            break
+                    try:
+                        logtxt_now = logpath.read_text(encoding="utf-8", errors="replace")
+                    except Exception:
+                        logtxt_now = ""
+                    if "检测完成" in logtxt_now:
+                        produced = True
+                        time.sleep(3)
+                        break
                     time.sleep(5)
                 try:
                     os.killpg(proc.pid, signal.SIGTERM)
@@ -456,7 +456,7 @@ class Driver:
                         pass
             logtxt = logpath.read_text(encoding="utf-8", errors="replace") if logpath.exists() else ""
             names = []
-            for p in sorted(outdir.rglob("*.yaml")):
+            for p in sorted(outdir.glob("*.yaml")):
                 try:
                     doc = yaml.safe_load(p.read_text(encoding="utf-8"))
                 except Exception:
@@ -593,7 +593,7 @@ class Driver:
         def make(alias, seq, entry, port):
             out = self.work / f"ipq-{alias}-{seq}.txt"
             # -y: 跳过交互确认; -p: 不生成报告链接; -4: 只测 IPv4; -x: 代理
-            cmd = ["bash", "ip.sh", "-4", "-y", "-p", "-x", f"http://127.0.0.1:{port}"]
+            cmd = ["bash", "ip.sh", "-4", "-y", "-p", "-n", "-l", "cn", "-x", f"http://127.0.0.1:{port}"]
             return (cmd, str(src))
         return self.shell_sample("xykt-ipquality", self.sample_small, make, timeout=600)
 
