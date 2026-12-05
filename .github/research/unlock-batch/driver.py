@@ -281,6 +281,31 @@ class Driver:
         return idx
 
     # ---------- baseline (nodechecker, unlock only) ----------
+    def collect_debug_traces(self, alias):
+        # -debug 轨迹（crash-logs/<run>/node-traces/*.json，工具侧已脱敏）→ 抽取关键平台行
+        try:
+            runs = sorted((Path.cwd() / "crash-logs").glob("*"))
+            if not runs:
+                return
+            lines = []
+            for tf in sorted((runs[-1] / "node-traces").glob("*.json")):
+                try:
+                    doc = json.loads(tf.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                for u in doc.get("unlock") or []:
+                    if u.get("platform") in ("netflix", "gemini", "claude", "chatgpt_web",
+                                             "chatgpt_android", "chatgpt_ios", "disney"):
+                        lines.append(
+                            f"#{doc.get('index')} {str(doc.get('name', ''))[:28]} {u.get('platform')} "
+                            f"status={u.get('status')} outcome={u.get('outcome')} reason={u.get('reason')} "
+                            f"region={u.get('region')} note={u.get('note')} evidence={u.get('evidence')} "
+                            f"err={str(u.get('error'))[:150]}")
+            if lines:
+                write_result(self.results, "baseline", f"debug-{alias}.txt", "\n".join(lines))
+        except Exception as e:  # noqa: BLE001
+            print(f"debug collect {alias} failed: {e}", flush=True)
+
     def baseline(self):
         if yaml is None:
             raise RuntimeError("pyyaml missing")
@@ -307,7 +332,7 @@ class Driver:
             t0 = time.time()
             rc, out = run_cmd(
                 [self.nodechecker, "-u", url, "-c", str(cfgpath),
-                 "-o", str(out_csv), "-no-progress", "-no-color"],
+                 "-o", str(out_csv), "-no-progress", "-no-color", "-debug"],
                 timeout=1800)
             write_result(self.results, "baseline", f"{alias}.log", out)
             print(f"baseline {alias} rc={rc} {time.time()-t0:.0f}s", flush=True)
@@ -322,6 +347,7 @@ class Driver:
                         cand.rename(out_csv)
                     break
             self.baseline_rows[alias] = rows
+            self.collect_debug_traces(alias)
         # sample selection: rows with any unlocked mark first
         for alias, _ in SUBS:
             rows = self.baseline_rows.get(alias, [])

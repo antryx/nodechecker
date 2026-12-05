@@ -75,10 +75,10 @@ func TestNetflixTieredOriginalsOnly(t *testing.T) {
 		return `<meta property="og:title" content="t">` + id
 	}
 	for _, tc := range []struct {
-		name                               string
-		licensed, selfMade, area           string
-		wantStatus                         Status
-		wantNote                           string
+		name                     string
+		licensed, selfMade, area string
+		wantStatus               Status
+		wantNote                 string
 	}{
 		{"licensed unavailable self-made ok", "Oh no!", okBody("80197526"), "Oh no!", StatusUnlocked, "仅自制"},
 		{"licensed forbidden self-made ok", "nsez-403", okBody("80197526"), "nsez-403", StatusUnlocked, "仅自制"},

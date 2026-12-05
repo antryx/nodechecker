@@ -158,7 +158,7 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (
 	}
 
 	// 实测错误特征可能出现在 128 KiB 之后；限量读取并明确识别截断和读取失败。
-	const maxNetflixBody = 2 * 1024 * 1024
+	const maxNetflixBody = 4 * 1024 * 1024
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxNetflixBody+1))
 	if readErr != nil {
 		return 0, region, false, fmt.Errorf("Netflix 响应读取失败: %w", readErr)
@@ -189,21 +189,26 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (
 	if strings.Contains(lower, "oh no!") || strings.Contains(lower, "page-404") {
 		return http.StatusNotFound, region, false, nil
 	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
-		return 0, region, false, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusOK && (truncated || len(body) == 0) {
-		return 0, region, false, fmt.Errorf("Netflix 响应不完整，无法确认可用性")
-	}
 	if resp.StatusCode == http.StatusOK {
+		if len(body) == 0 {
+			return 0, region, false, fmt.Errorf("Netflix 响应不完整，无法确认可用性")
+		}
 		id := titleURL[strings.LastIndex(titleURL, "/")+1:]
-		if !strings.Contains(lower, "og:title") || !strings.Contains(lower, strings.ToLower(id)) || strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
+		if !strings.Contains(lower, "og:title") || !strings.Contains(lower, strings.ToLower(id)) {
+			if truncated {
+				return 0, region, false, fmt.Errorf("Netflix 响应不完整且缺少有效证据")
+			}
 			return 0, region, false, fmt.Errorf("Netflix 影片页面缺少有效证据")
 		}
+		// 证据已在读取范围内成立时，不因响应被截断而丢弃；截断只影响授权标记的完整性。
 		// 授权内容标记（参考 UnlockTests 的判定特征，Apache-2.0）：页面存在可播剧集/视频标记时证据更强。
 		licensed = strings.Contains(lower, `property="og:video"`) || strings.Contains(lower, `data-uia="episodes"`) || strings.Contains(lower, "playablevideo")
+		return resp.StatusCode, region, licensed, nil
 	}
-	return resp.StatusCode, region, licensed, nil
+	if resp.StatusCode == http.StatusNotFound {
+		return http.StatusNotFound, region, false, nil
+	}
+	return 0, region, false, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
 }
 
 func parseNetflixRegionURL(u string) string {

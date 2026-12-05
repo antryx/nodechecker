@@ -32,9 +32,9 @@ var geminiBlockedAlpha3 = map[string]bool{
 }
 
 var (
-	reGeminiRegion = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
-	reGeminiEdHLke = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
-	reGeminiXgpeRd = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
+	reGeminiRegion    = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
+	reGeminiEdHLke    = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
+	reGeminiXgpeRd    = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
 	reGeminiRegionAlt = regexp.MustCompile(`,2,1,200,"([A-Z]{3})"`)
 )
 
@@ -305,7 +305,7 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 		},
 	}
 
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, target, nil, nil, 1024*1024)
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, target, nil, nil, 4*1024*1024)
 	if err != nil {
 		return geminiInconclusive("request_error", err)
 	}
@@ -338,9 +338,9 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 		return geminiInconclusive("invalid_region", fmt.Errorf("Gemini 页面地区代码无效"))
 	}
 
-	edTrue := geminiFlagTrue(reGeminiEdHLke, body)
+	edTrue := geminiFlagTrue(reGeminiEdHLke, body) || strings.Contains(lowerBody, "45700351,null,true")
 	edFalse := geminiFlagFalse(reGeminiEdHLke, body)
-	xgTrue := geminiFlagTrue(reGeminiXgpeRd, body)
+	xgTrue := geminiFlagTrue(reGeminiXgpeRd, body) || strings.Contains(lowerBody, "45631641,null,true")
 	xgFalse := geminiFlagFalse(reGeminiXgpeRd, body)
 
 	if geminiBlockedAlpha3[region] {
