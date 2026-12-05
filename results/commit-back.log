@@ -1,35 +1,51 @@
 + pwd
 /home/runner/work/nodechecker/nodechecker
 + ls -la
-total 68
-drwxr-xr-x 7 runner runner  4096 Dec  5 03:39 .
-drwxr-xr-x 3 runner runner  4096 Dec  5 03:38 ..
-drwxr-xr-x 7 runner runner  4096 Dec  5 03:39 .git
-drwxr-xr-x 6 runner runner  4096 Dec  5 03:38 .github
--rw-r--r-- 1 runner runner   433 Dec  5 03:38 .gitignore
--rw-r--r-- 1 runner runner 11202 Dec  5 03:38 README.md
--rw-r--r-- 1 runner runner 14561 Dec  5 03:38 config.yaml
--rw-r--r-- 1 runner runner  1723 Dec  5 03:48 driver.log
-drwxr-xr-x 2 runner runner  4096 Dec  5 03:38 reports
-drwxr-xr-x 8 runner runner  4096 Dec  5 03:48 results
--rw-r--r-- 1 runner runner  1559 Dec  5 03:38 run.bat
-drwxr-xr-x 4 runner runner  4096 Dec  5 03:38 src
+total 72
+drwxr-xr-x  7 runner runner  4096 Dec  5 03:52 .
+drwxr-xr-x  3 runner runner  4096 Dec  5 03:50 ..
+drwxr-xr-x  7 runner runner  4096 Dec  5 03:52 .git
+drwxr-xr-x  6 runner runner  4096 Dec  5 03:50 .github
+-rw-r--r--  1 runner runner   433 Dec  5 03:50 .gitignore
+-rw-r--r--  1 runner runner 11202 Dec  5 03:50 README.md
+-rw-r--r--  1 runner runner 14561 Dec  5 03:50 config.yaml
+-rw-r--r--  1 runner runner  5864 Dec  5 04:11 driver.log
+drwxr-xr-x  2 runner runner  4096 Dec  5 03:50 reports
+drwxr-xr-x 24 runner runner  4096 Dec  5 04:11 results
+-rw-r--r--  1 runner runner  1559 Dec  5 03:50 run.bat
+drwxr-xr-x  4 runner runner  4096 Dec  5 03:50 src
 + ls -la results/
 + head -n 30
-total 60
-drwxr-xr-x 8 runner runner 4096 Dec  5 03:48 .
-drwxr-xr-x 7 runner runner 4096 Dec  5 03:39 ..
-drwxr-xr-x 2 runner runner 4096 Dec  5 03:38 _meta
-drwxr-xr-x 2 runner runner 4096 Dec  5 03:43 anixops
-drwxr-xr-x 2 runner runner 4096 Dec  5 03:42 baseline
--rw-r--r-- 1 runner runner  739 Dec  5 03:48 commit-back.log
--rw-r--r-- 1 runner runner  782 Dec  5 03:38 driver.log
--rw-r--r-- 1 runner runner 8858 Dec  5 03:39 inventory.json
-drwxr-xr-x 2 runner runner 4096 Dec  5 03:48 nodepilot
-drwxr-xr-x 2 runner runner 4096 Dec  5 03:48 proxysprint
-drwxr-xr-x 2 runner runner 4096 Dec  5 03:45 subscheckpro
--rw-r--r-- 1 runner runner  248 Dec  5 03:39 subscriptions.json
--rw-r--r-- 1 runner runner 1740 Dec  5 03:48 summary.json
+total 128
+drwxr-xr-x 24 runner runner 4096 Dec  5 04:11 .
+drwxr-xr-x  7 runner runner 4096 Dec  5 03:52 ..
+drwxr-xr-x  2 runner runner 4096 Dec  5 03:50 _meta
+drwxr-xr-x  2 runner runner 4096 Dec  5 03:50 anixops
+drwxr-xr-x  2 runner runner 4096 Dec  5 03:55 baseline
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 bestsub
+-rw-r--r--  1 runner runner  751 Dec  5 04:11 commit-back.log
+-rw-r--r--  1 runner runner 1723 Dec  5 03:50 driver.log
+-rw-r--r--  1 runner runner 8858 Dec  5 03:52 inventory.json
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 ip-quality-check-1837620622
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 liquid-prism
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 mmwx-speedtest
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 netflix-verify
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:10 nkeonkeo-mut
+drwxr-xr-x  2 runner runner 4096 Dec  5 03:50 nodepilot
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:10 oneclickvirt-ut
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:03 onestream-rrc
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:10 openai-checker
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:02 proxychecker
+drwxr-xr-x  2 runner runner 4096 Dec  5 03:50 proxysprint
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 shenguanqing
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 singbox-speedtest
+drwxr-xr-x  2 runner runner 4096 Dec  5 03:50 subscheckpro
+-rw-r--r--  1 runner runner  248 Dec  5 03:52 subscriptions.json
+-rw-r--r--  1 runner runner 7568 Dec  5 04:11 summary.json
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 vpncheck
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:07 xykt-ipquality
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:03 xykt-rrc
+drwxr-xr-x  2 runner runner 4096 Dec  5 04:11 yt1988-unlock-check
 + cp driver.log results/driver.log
 + sed -E -i 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/x.x.x.x/g' results/driver.log
 + git config user.name 'github-actions[bot]'

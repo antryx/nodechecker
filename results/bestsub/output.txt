@@ -1,0 +1,6 @@
+probe types (grep):
+pkg/probe/delay.go:12:const TypeDelay ProbeType = "delay"
+pkg/probe/country.go:12:const TypeCountry ProbeType = "country" // 国家代码探测类型。
+pkg/probe/speed.go:12:const TypeSpeed ProbeType = "speed"
+
+no media/AI checker registered; nothing to run for unlock.

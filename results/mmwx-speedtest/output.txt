@@ -1,0 +1,11 @@
+requires -master/-token pairing with a controller; download tester only.
+66:	Targets   []string      `json:"targets,omitempty"` // master→tester:待拨测的 host:port 列表
+68:	Results   []probeResult `json:"results,omitempty"` // tester→master
+93:	master := flag.String("master", envOr("MMWX_MASTER", ""), "主控地址,如 https://x.miaomiaowu.net")
+98:	if *master == "" || *token == "" {
+99:		log.Fatal("必须提供 -master 和 -token(或环境变量 MMWX_MASTER / MMWX_SPEEDTEST_TOKEN)")
+101:	wsURL, err := buildWSURL(*master, *token)
+103:		log.Fatalf("解析 master 地址失败: %v", err)
+106:	log.Printf("[speedtester] %s 启动,主控=%s", *name, *master)
+313:func buildWSURL(master, token string) (string, error) {
+314:	u, err := url.Parse(strings.TrimRight(master, "/"))

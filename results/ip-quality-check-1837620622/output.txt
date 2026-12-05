@@ -1,0 +1,17 @@
+Cloudflare Worker; checks caller's own egress only (no per-node input).
+build rc=0:
+
+> ip-quality-check@1.0.0 build
+> wrangler deploy --dry-run
+
+
+ ⛅️ wrangler 4.61.1 (update available 4.171.0)
+──────────────────────────────────────────────
+Total Upload: 107.26 KiB / gzip: 25.84 KiB
+Your Worker has access to the following bindings:
+Binding                             Resource                  
+env.ENVIRONMENT ("production")      Environment Variable      
+
+--dry-run: exiting now.
+
+Cloudflare collects anonymous telemetry about your usage of Wrangler. Learn more at https://github.com/cloudflare/workers-sdk/tree/main/packages/wrangler/telemetry.md

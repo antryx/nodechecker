@@ -1,0 +1,64 @@
+##### func=AI_UnlockTest #####
+=== v2rayfree #3 未知 SS-03 | free-nodes ===
+rc=127
+IPv4:
+check.sh: line 4009: AI_UnlockTest: command not found
+IPv6:
+check.sh: line 4011: AI_UnlockTest: command not found
+
+
+=== v2rayfree #4 未知 SS-04 | free-nodes ===
+rc=127
+IPv4:
+check.sh: line 4009: AI_UnlockTest: command not found
+IPv6:
+check.sh: line 4011: AI_UnlockTest: command not found
+
+
+=== shaoyouvip #1 🇩🇪DE_1|1.9MB/s ===
+rc=127
+IPv4:
+check.sh: line 4009: AI_UnlockTest: command not found
+IPv6:
+check.sh: line 4011: AI_UnlockTest: command not found
+
+
+=== shaoyouvip #2 🇮🇹IT_1|1.2MB/s ===
+rc=127
+IPv4:
+check.sh: line 4009: AI_UnlockTest: command not found
+IPv6:
+check.sh: line 4011: AI_UnlockTest: command not found
+
+
+##### func=Global_UnlockTest #####
+=== v2rayfree #3 未知 SS-03 | free-nodes ===
+rc=127
+IPv4:
+check.sh: line 4009: Global_UnlockTest: command not found
+IPv6:
+check.sh: line 4011: Global_UnlockTest: command not found
+
+
+=== v2rayfree #4 未知 SS-04 | free-nodes ===
+rc=127
+IPv4:
+check.sh: line 4009: Global_UnlockTest: command not found
+IPv6:
+check.sh: line 4011: Global_UnlockTest: command not found
+
+
+=== shaoyouvip #1 🇩🇪DE_1|1.9MB/s ===
+rc=127
+IPv4:
+check.sh: line 4009: Global_UnlockTest: command not found
+IPv6:
+check.sh: line 4011: Global_UnlockTest: command not found
+
+
+=== shaoyouvip #2 🇮🇹IT_1|1.2MB/s ===
+rc=127
+IPv4:
+check.sh: line 4009: Global_UnlockTest: command not found
+IPv6:
+check.sh: line 4011: Global_UnlockTest: command not found
