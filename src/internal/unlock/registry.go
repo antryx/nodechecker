@@ -225,8 +225,9 @@ type SharedEnv struct {
 	BaseTransport  *http.Transport
 	LandingIP      string
 	LandingCountry string
-	// DistinguishNetflixOriginals 已弃用：没有任何检测器读取它（页面探针不能证明「仅自制」），
+	// DistinguishNetflixOriginals 已弃用：没有任何检测器读取它，
 	// 字段仅为回归测试确认该开关无效而保留，运行时不再赋值。
+	// （Netflix 检测器现通过显式探针自制剧标题来分级「仅自制」，不依赖此开关。）
 	DistinguishNetflixOriginals bool
 	// IPApiURL ip-api.com 兼容端点（为空时回退到免费明文 HTTP 端点）
 	IPApiURL string
@@ -542,6 +543,10 @@ func fmtUnlocked(region string) Result {
 
 func fmtLocked() Result {
 	return Result{Status: StatusLocked}
+}
+
+func fmtLockedReason(reason, evidence string) Result {
+	return Result{Status: StatusLocked, Reason: reason, Evidence: evidence}
 }
 
 func fmtErr(err error) Result {

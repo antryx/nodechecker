@@ -14,6 +14,8 @@ on:
       - '.github/workflows/unlock-batch-research.yml'
       - '.github/research/unlock-batch/**'
       - 'src/cmd/subconvert/**'
+      - 'src/internal/unlock/**'
+      - 'config.yaml'
   workflow_dispatch:
     inputs:
       only:

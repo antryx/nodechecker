@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -41,7 +42,9 @@ func TestAccuracyGeminiBoundaries(t *testing.T) {
 	}{
 		{"empty", "", StatusError},
 		{"region only", `[1,null,null,1,2,"USA"]`, StatusError},
-		{"static restricted region", `[1,null,null,1,2,"CHN"]`, StatusError},
+		{"static restricted region", `[1,null,null,1,2,"CHN"]`, StatusLocked},
+		{"restricted region partial flag", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusLocked},
+		{"restricted region suspect flags", `[1,null,null,1,2,"CHN"][45700351,null,true,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"partial flag", `45631641,null,true`, StatusError},
 		{"complete feature flag", `[1,null,null,1,2,"USA"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
 		{"contradictory flags", `[45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
@@ -159,5 +162,24 @@ func TestAccuracyClaudeOfficialRegionRedirect(t *testing.T) {
 				t.Fatalf("got %+v want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestChatGPTWebComplianceBlockedCountryLocked(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "cdn-cgi/trace") {
+			io.WriteString(w, "loc=RU\n")
+		} else {
+			io.WriteString(w, `{"country":"RU"}`)
+		}
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr.DialContext = redirectToLocalServer(srv)
+	defer tr.CloseIdleConnections()
+	got := detectChatGPTWeb(context.Background(), &SharedEnv{BaseTransport: tr})
+	if got.Status != StatusLocked || got.Reason != "unsupported_region" {
+		t.Fatalf("compliance blocked country got %+v", got)
 	}
 }

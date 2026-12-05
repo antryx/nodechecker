@@ -69,3 +69,46 @@ func TestNetflixAmbiguousPage(t *testing.T) {
 		}
 	}
 }
+
+func TestNetflixTieredOriginalsOnly(t *testing.T) {
+	okBody := func(id string) string {
+		return `<meta property="og:title" content="t">` + id
+	}
+	for _, tc := range []struct {
+		name                               string
+		licensed, selfMade, area           string
+		wantStatus                         Status
+		wantNote                           string
+	}{
+		{"licensed unavailable self-made ok", "Oh no!", okBody("80197526"), "Oh no!", StatusUnlocked, "仅自制"},
+		{"licensed forbidden self-made ok", "nsez-403", okBody("80197526"), "nsez-403", StatusUnlocked, "仅自制"},
+		{"all forbidden", "nsez-403", "nsez-403", "nsez-403", StatusLocked, ""},
+		{"all unavailable no forbidden marker", "Oh no!", "Oh no!", "Oh no!", StatusError, ""},
+		{"licensed ok fast path", okBody("70143836"), "Oh no!", "Oh no!", StatusUnlocked, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "70143836") || strings.HasSuffix(r.URL.Path, "81280792"):
+					io.WriteString(w, tc.licensed)
+				case strings.HasSuffix(r.URL.Path, "80197526"):
+					io.WriteString(w, tc.selfMade)
+				default:
+					io.WriteString(w, tc.area)
+				}
+			}))
+			defer srv.Close()
+			tr := srv.Client().Transport.(*http.Transport).Clone()
+			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			addr := strings.TrimPrefix(srv.URL, "https://")
+			tr.DialContext = func(ctx context.Context, network, host string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, addr)
+			}
+			defer tr.CloseIdleConnections()
+			got := detectNetflix(context.Background(), &SharedEnv{BaseTransport: tr})
+			if got.Status != tc.wantStatus || got.Note != tc.wantNote {
+				t.Fatalf("got %+v want status %v note %q", got, tc.wantStatus, tc.wantNote)
+			}
+		})
+	}
+}
