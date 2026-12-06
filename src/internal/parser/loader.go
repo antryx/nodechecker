@@ -596,7 +596,7 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 				return
 			}
 			// 这是类似节点链接但未知的协议，保留原槽位，不猜测连接方式。
-			entries = append(entries, brokenURIEntry(lineStr, extractURIFragmentName(lineStr), scheme, source, "不支持的代理协议"))
+			entries = append(entries, brokenURIEntry(extractURIFragmentName(lineStr), scheme, source, "不支持的代理协议"))
 			return
 		}
 
@@ -705,13 +705,13 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		if node := ParseWireGuardURI(cleaned); node != nil && NormalizeNode(node) {
 			return []NodeEntry{mapToEntry(node, explicitName, source)}
 		}
-		return []NodeEntry{brokenURIEntry(cleaned, explicitName, "wireguard", source, "WireGuard 链接缺少密钥或参数错误")}
+		return []NodeEntry{brokenURIEntry(explicitName, "wireguard", source, "WireGuard 链接缺少密钥或参数错误")}
 
 	case "ssr":
 		if node := ParseSSRURI(cleaned); node != nil && NormalizeNode(node) {
 			return []NodeEntry{mapToEntry(node, explicitName, source)}
 		}
-		return []NodeEntry{brokenURIEntry(cleaned, explicitName, "ssr", source, "SSR 链接解码失败")}
+		return []NodeEntry{brokenURIEntry(explicitName, "ssr", source, "SSR 链接解码失败")}
 	}
 
 	fixed := FixupProxyLink(cleaned)
@@ -787,7 +787,7 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		}
 	}
 
-	return []NodeEntry{brokenURIEntry(cleaned, explicitName, scheme, source, "节点链接格式解析失败")}
+	return []NodeEntry{brokenURIEntry(explicitName, scheme, source, "节点链接格式解析失败")}
 }
 
 // parseSIP008Servers 解析 SIP008 标准 Shadowsocks JSON 格式
@@ -1013,7 +1013,7 @@ func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {
 	}
 }
 
-func brokenURIEntry(rawLink, explicitName, scheme, source, reason string) NodeEntry {
+func brokenURIEntry(explicitName, scheme, source, reason string) NodeEntry {
 	name := explicitName
 	if name == "" {
 		name = fmt.Sprintf("无名称的%s节点（解析失败）", scheme)

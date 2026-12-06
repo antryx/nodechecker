@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -115,6 +116,8 @@ func detectBilibiliTW(ctx context.Context, env *SharedEnv) Result {
 }
 
 // 巴哈姆特动画疯 (ani.gamer.com.tw)
+var reBahamutSN = regexp.MustCompile(`animeVideo\.php\?sn=(\d{3,})`)
+
 func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewBrowserClient(5)
 	jar, err := cookiejar.New(nil)
@@ -122,15 +125,46 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 		return fmtErr(err)
 	}
 	cli.Jar = jar
-	headers := map[string]string{
-		"Accept":             "application/json, text/javascript, */*; q=0.01",
+	secHeaders := map[string]string{
+		"User-Agent":         defaultDesktopUA,
 		"Accept-Language":    "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-		"Referer":            "https://ani.gamer.com.tw/",
-		"Origin":             "https://ani.gamer.com.tw",
-		"X-Requested-With":   "XMLHttpRequest",
 		"Sec-Ch-Ua":          `"Chromium";v="131", "Not_A Brand";v="24"`,
 		"Sec-Ch-Ua-Mobile":   "?0",
 		"Sec-Ch-Ua-Platform": `"Windows"`,
+	}
+
+	// 先访问首页：既预热 WAF/会话 Cookie（裸调 ajax 接口易被判异常流量直接 403），
+	// 又从首页动态提取当前在播剧集 sn，避免写死的 sn=37783 下架或转为 VIP 后全部退化为「-」。
+	// 首页失败不阻断后续 AJAX 探测（仍回退到默认 sn）。
+	sn := "37783"
+	homeHeaders := map[string]string{
+		"User-Agent":                defaultDesktopUA,
+		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+		"Accept-Language":           secHeaders["Accept-Language"],
+		"Sec-Ch-Ua":                 secHeaders["Sec-Ch-Ua"],
+		"Sec-Ch-Ua-Mobile":          secHeaders["Sec-Ch-Ua-Mobile"],
+		"Sec-Ch-Ua-Platform":        secHeaders["Sec-Ch-Ua-Platform"],
+		"Sec-Fetch-Dest":            "document",
+		"Sec-Fetch-Mode":            "navigate",
+		"Sec-Fetch-Site":            "none",
+		"Upgrade-Insecure-Requests": "1",
+	}
+	if code, homeBody, _, homeErr := doRequestRead(ctx, cli, http.MethodGet, "https://ani.gamer.com.tw/", homeHeaders, nil, 512*1024); homeErr == nil && code == http.StatusOK {
+		if m := reBahamutSN.FindSubmatch(homeBody); len(m) > 1 {
+			sn = string(m[1])
+		}
+	}
+
+	// 浏览器同源 XHR GET 不携带 Origin 头；多带 Origin 反而容易命中 WAF 异常请求规则。
+	headers := map[string]string{
+		"Accept":             "application/json, text/javascript, */*; q=0.01",
+		"Accept-Language":    secHeaders["Accept-Language"],
+		"User-Agent":         secHeaders["User-Agent"],
+		"Referer":            "https://ani.gamer.com.tw/",
+		"X-Requested-With":   "XMLHttpRequest",
+		"Sec-Ch-Ua":          secHeaders["Sec-Ch-Ua"],
+		"Sec-Ch-Ua-Mobile":   secHeaders["Sec-Ch-Ua-Mobile"],
+		"Sec-Ch-Ua-Platform": secHeaders["Sec-Ch-Ua-Platform"],
 		"Sec-Fetch-Dest":     "empty",
 		"Sec-Fetch-Mode":     "cors",
 		"Sec-Fetch-Site":     "same-origin",
@@ -146,7 +180,7 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 		return Result{Status: StatusError, Reason: "insufficient_evidence", Err: fmt.Errorf("响应缺少明确地区限制证据")}
 	}
 
-	tokURL := fmt.Sprintf("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=37783&device=%s", url.QueryEscape(dev.DeviceID))
+	tokURL := fmt.Sprintf("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=%s&device=%s", url.QueryEscape(sn), url.QueryEscape(dev.DeviceID))
 	_, tokBody, _, err2 := regionalRequest(ctx, cli, http.MethodGet, tokURL, headers, nil, 16*1024)
 	if err2 != nil {
 		return regionalError(err2)
@@ -163,8 +197,12 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 		// 内容可请求不代表 IP 地理位置一定在台湾。
 		return Result{Status: StatusUnlocked, Evidence: "巴哈姆特 token 返回正数 animeSn，未验证实际播放"}
 	}
+	combined := token.Error + " " + token.Message
 	const denied = "很抱歉！本節目因授權因素無法在您的所在地區播放。"
-	if strings.Contains(token.Error, denied) || strings.Contains(token.Message, denied) {
+	regionDenied := strings.Contains(combined, denied) ||
+		(strings.Contains(combined, "授權") && (strings.Contains(combined, "所在地區") || strings.Contains(combined, "地區") || strings.Contains(combined, "區域"))) ||
+		strings.Contains(combined, "僅限台灣") || strings.Contains(combined, "只限台灣") || strings.Contains(combined, "限台灣地區")
+	if regionDenied {
 		return Result{Status: StatusLocked, Evidence: "巴哈姆特 token 返回明确地区授权拒绝文案"}
 	}
 	return Result{Status: StatusError, Reason: "insufficient_evidence", Err: fmt.Errorf("响应缺少明确地区限制证据")}

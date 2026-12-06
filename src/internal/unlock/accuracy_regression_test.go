@@ -3,12 +3,14 @@ package unlock
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAccuracyClaudeBoundaries(t *testing.T) {
@@ -295,5 +297,70 @@ func TestChatGPTWebComplianceBlockedCountryLocked(t *testing.T) {
 	got := detectChatGPTWeb(context.Background(), &SharedEnv{BaseTransport: tr})
 	if got.Status != StatusLocked || got.Reason != "unsupported_region" {
 		t.Fatalf("compliance blocked country got %+v", got)
+	}
+}
+
+func TestYouTubePremiumEarlyStopOnSlowBody(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "www.youtube.com" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		head := `<script>var ytInitialData = {};</script><title>YouTube Premium</title><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"TW"});</script>`
+		_, _ = io.WriteString(w, head)
+		// 写满 300KB 后，真实页面还剩约 700KB；模拟慢节点后续以极慢速度挂起
+		pad := strings.Repeat(" ", 300*1024-len(head))
+		_, _ = io.WriteString(w, pad)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr.DialContext = redirectToLocalServer(srv)
+	defer tr.CloseIdleConnections()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	got := detectYouTube(ctx, &SharedEnv{BaseTransport: tr})
+	elapsed := time.Since(start)
+	if got.Status != StatusUnlocked || got.Region != "TW" {
+		t.Fatalf("got %+v, want unlocked TW", got)
+	}
+	if elapsed > 1200*time.Millisecond {
+		t.Fatalf("YouTube waited for full slow body instead of early stop: took %v", elapsed)
+	}
+}
+
+func TestUncertainCategoryNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		res  Result
+		want string
+	}{
+		{Result{Status: StatusUnlocked, Region: "US"}, ""},
+		{Result{Status: StatusLocked}, ""},
+		{Result{Status: StatusSkipped, Err: context.Canceled}, ""},
+		{Result{Status: StatusError, RawValue: "未知"}, "证据不足"},
+		{Result{Status: StatusError, RawValue: "-", Err: errIPIntelUnavailable}, "请求失败"},
+		{Result{Status: StatusError, Err: context.DeadlineExceeded}, "超时"},
+		{Result{Status: StatusError, Reason: "forbidden_ambiguous"}, "风控"},
+		{Result{Status: StatusError, Reason: "bot_detected"}, "风控"},
+		{Result{Status: StatusError, Reason: "rate_limited"}, "风控"},
+		{Result{Status: StatusError, Reason: "http_error"}, "请求失败"},
+		{Result{Status: StatusError, Err: errors.New("TLS handshake timeout")}, "超时"},
+		{Result{Status: StatusError, Err: errors.New("read: connection reset by peer")}, "请求失败"},
+	} {
+		if got := tc.res.UncertainCategory(); got != tc.want {
+			t.Errorf("UncertainCategory(%+v) = %q, want %q", tc.res, got, tc.want)
+		}
 	}
 }

@@ -277,3 +277,47 @@ func TestFirstStageRegionalDiagnosticReasons(t *testing.T) {
 		}
 	}
 }
+
+func TestBahamutHomepageWarmupDynamicSNAndNoOrigin(t *testing.T) {
+	var sawHomepage atomic.Bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			sawHomepage.Store(true)
+			http.SetCookie(w, &http.Cookie{Name: "waf_sess", Value: "ok", Path: "/"})
+			_, _ = io.WriteString(w, `<a href="animeVideo.php?sn=41234">在播新番</a>`)
+		case "/ajax/getdeviceid.php":
+			if r.Header.Get("Origin") != "" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			if c, err := r.Cookie("waf_sess"); err != nil || c.Value != "ok" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			_, _ = io.WriteString(w, `{"deviceid":"dev-1"}`)
+		case "/ajax/token.php":
+			if r.Header.Get("Origin") != "" || r.URL.Query().Get("sn") != "41234" {
+				t.Errorf("token request Origin=%q sn=%q, want no Origin and sn=41234", r.Header.Get("Origin"), r.URL.Query().Get("sn"))
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = io.WriteString(w, `{"animeSn":0,"message":"本節目僅限台灣地區用戶觀看"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr.DialContext = redirectToLocalServer(srv)
+	defer tr.CloseIdleConnections()
+
+	got := detectBahamut(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
+	if !sawHomepage.Load() {
+		t.Fatal("expected homepage warmup before AJAX calls")
+	}
+	if got.Status != StatusLocked {
+		t.Fatalf("got %+v, want StatusLocked for Taiwan-only message", got)
+	}
+}

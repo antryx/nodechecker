@@ -1,7 +1,9 @@
 package exporter
 
 import (
+	"context"
 	"encoding/csv"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -334,5 +336,67 @@ func TestCSVStatusDistinguishesZeroBandwidthFailure(t *testing.T) {
 	}
 	if rows[3][statusIdx] != "正常（超出单节点总预算：带宽测速未完成）" {
 		t.Errorf("truncated status = %q", rows[3][statusIdx])
+	}
+}
+
+func TestAliveStatusSummarizesUncertainUnlocks(t *testing.T) {
+	cfg := config.DefaultConfig()
+	outPath := filepath.Join(t.TempDir(), "uncertain.csv")
+	cfg.Output.CSVFile = outPath
+	cfg.Unlock.Enabled = true
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "ip_badges", "netflix", "youtube", "gemini", "tiktok", "bahamut"}
+
+	// 模拟 DE VLESS-14：大部分平台未确认，ip_usage=未知、ip_badges=-
+	unlocks := map[string]unlock.Result{
+		"netflix":   {Status: unlock.StatusUnlocked, Region: "DE"},
+		"youtube":   {Status: unlock.StatusError, Reason: "timeout", Err: context.DeadlineExceeded},
+		"gemini":    {Status: unlock.StatusError, Reason: "bot_detected"},
+		"tiktok":    {Status: unlock.StatusError, Err: errors.New("dial: connection reset by peer")},
+		"bahamut":   {Status: unlock.StatusError, Reason: "insufficient_evidence"},
+		"ip_native": {Status: unlock.StatusError, RawValue: "原生 IP"},
+		"ip_usage":  {Status: unlock.StatusError, RawValue: "未知"},
+		"ip_badges": {Status: unlock.StatusError, RawValue: "-"},
+	}
+	reports := []tester.NodeReport{
+		{Index: 1, Name: "mostly-unknown", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 0.08, Unlocks: unlocks},
+		{Index: 2, Name: "all-confirmed", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 5.0, Unlocks: map[string]unlock.Result{
+			"netflix":   {Status: unlock.StatusLocked},
+			"youtube":   {Status: unlock.StatusUnlocked, Region: "DE"},
+			"gemini":    {Status: unlock.StatusUnlocked},
+			"tiktok":    {Status: unlock.StatusLocked},
+			"bahamut":   {Status: unlock.StatusLocked},
+			"ip_native": {Status: unlock.StatusUnlocked, RawValue: "原生 IP"},
+			"ip_usage":  {Status: unlock.StatusUnlocked, RawValue: "住宅 IP"},
+			"ip_badges": {Status: unlock.StatusUnlocked, RawValue: "无"},
+		}},
+	}
+	p, err := WriteCSVToPath(cfg, reports, outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(b), "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := slices.Index(rows[0], "状态备注")
+	if idx < 0 {
+		t.Fatalf("missing 状态备注: %v", rows[0])
+	}
+	want1 := "正常（解锁未确认 4/5：超时1 风控1 请求失败1 证据不足1；IP情报未确认）"
+	if rows[1][idx] != want1 {
+		t.Errorf("mostly-unknown status = %q, want %q", rows[1][idx], want1)
+	}
+	if rows[2][idx] != "正常" {
+		t.Errorf("all-confirmed status = %q, want 正常", rows[2][idx])
+	}
+	// 单元格本身 √/×/- 语义不变
+	ytIdx := slices.Index(rows[0], "YouTube")
+	nfIdx := slices.Index(rows[0], "Netflix")
+	if rows[1][ytIdx] != "-" || rows[1][nfIdx] != "√ DE" && rows[1][nfIdx] != "√DE" && !strings.HasPrefix(rows[1][nfIdx], "√") {
+		t.Errorf("cell semantics changed: youtube=%q netflix=%q", rows[1][ytIdx], rows[1][nfIdx])
 	}
 }

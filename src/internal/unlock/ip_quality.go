@@ -2,6 +2,8 @@ package unlock
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -37,7 +39,7 @@ const (
 	AttrUnknown   = "未知"
 )
 
-// PrimaryIPType 主要 IP 类型（对齐 CleanIP /ip-types 与 /residential-ip-check）
+// PrimaryIPType 主要 IP 类型（对齐 CleanIP /ip-types 与 /residential-ip-check；证据不足保留未知，不默认推断机房）
 const (
 	TypeResidential = "住宅 IP"
 	TypeMobile      = "移动网络 IP"
@@ -47,6 +49,7 @@ const (
 	TypeGovernment  = "政府 IP"
 	TypeCDN         = "CDN"
 	TypePublicDNS   = "公共 DNS"
+	TypeUnknown     = "未知"
 )
 
 // IPProfile 汇总多源探测与三层证据推理后的完整出口 IP 档案
@@ -77,7 +80,7 @@ type IPProfile struct {
 
 	// CleanIP 标准化输出字段
 	Attribution string   // 原生 IP | 广播 IP | CDN | 公共 DNS | 未知
-	PrimaryType string   // 住宅 IP | 移动网络 IP | 机房 IP | 企业 IP | 教育 IP | 政府 IP | CDN | 公共 DNS
+	PrimaryType string   // 住宅 IP | 移动网络 IP | 机房 IP | 企业 IP | 教育 IP | 政府 IP | CDN | 公共 DNS | 未知
 	Badges      []string // IP 标签：住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / Tor / 代理 / Bogon / 高危滥用
 }
 
@@ -87,6 +90,22 @@ type cachedIPProfile struct {
 }
 
 var ipProfileCache sync.Map // key: "ip|country" -> *cachedIPProfile
+
+// cachedWHOIS 按路由前缀（IPv4 /24、IPv6 /48）合并 RIPEstat WHOIS 查询：
+// RIR 登记国/网段持有机构是被测网段的客观属性，不随取路出口变化；
+// 同一 /24 的多个免费节点共享一次查询，避免并发互打限流导致同段一半有国家、一半未知。
+type cachedWHOIS struct {
+	done                    chan struct{}
+	country, netname, descr string
+	ok                      bool
+}
+
+var ripeWHOISCache sync.Map // key: "202.50.253.0/24" -> *cachedWHOIS
+
+// ipapiCooldowns 记录「单个出口 IP」在 ip-api 上的限流冷却截止时间。
+// 所有情报请求都经被测节点代理发出，45 次/分钟免费额度按出口 IP 计（免费共享节点常被其他用户打满），
+// 因此冷却必须按出口 IP 隔离，绝不能全局停用而影响其他出口正常的节点。
+var ipapiCooldowns sync.Map // key: exit IP -> time.Time (cooldown until)
 
 func init() {
 	Register(PlatformDef{
@@ -176,7 +195,8 @@ var knownCarrierISPASNs = map[int]bool{
 	7922: true, 7018: true, 701: true, 20115: true, // Comcast, AT&T, Verizon, Charter/Spectrum
 	7843: true, 10796: true, 33363: true, 22773: true, // Charter, Charter, Charter, Cox
 	21928: true, 5650: true, 6128: true, 6167: true, // T-Mobile, Frontier, Cablevision/Altice, Verizon Business
-	22394: true, 209: true, 6939: true, 577: true, // Verizon Wireless, CenturyLink/Lumen, Hurricane Electric, Bell 加拿大
+	// 注：AS6939 (Hurricane Electric) 是骨干传输/隧道/机房网，不是家庭接入 ISP，勿入此表（已在 hostingKeywords）。
+	22394: true, 209: true, 577: true, // Verizon Wireless, CenturyLink/Lumen, Bell 加拿大
 	6327: true, 812: true, 852: true, 5769: true, // Shaw, Rogers, Telus, Videotron
 	// 欧洲（英德法意西荷比葡希波等）
 	2856: true, 5089: true, 5607: true, 12576: true, // 英国电信 BT, Virgin Media, Sky UK, EE
@@ -287,8 +307,15 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		e.ipProfileMu.Unlock()
 
 		fetchCtx := ctx
-		if e.RootCtx != nil && e.RootCtx.Err() == nil {
-			fetchCtx = e.RootCtx
+		if fetchCtx == nil {
+			fetchCtx = context.Background()
+		}
+		if e.RootCtx != nil {
+			// 同时受单次尝试超时（ctx）与整轮取消（RootCtx）约束，不能用 RootCtx 覆盖单次超时。
+			c, cancel := context.WithCancel(fetchCtx)
+			stop := context.AfterFunc(e.RootCtx, cancel)
+			defer func() { stop(); cancel() }()
+			fetchCtx = c
 		}
 
 		var prof *IPProfile
@@ -300,10 +327,15 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 				entry.profile = e.buildIPProfile(fetchCtx)
 			})
 			if entry.profile != nil {
-				hasAnySource := entry.profile.HasIPPure || entry.profile.HasIPAPI || entry.profile.HasIPInfo || entry.profile.HasWHOIS || entry.profile.FraudScore >= 0
-				hasAttrEvidence := entry.profile.HasWHOIS || entry.profile.HasIPPure || publicDNSIPs[entry.profile.IP] || cdnASNs[entry.profile.ASN] != ""
+				p := entry.profile
+				hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.FraudScore >= 0
+				// 必须有真实的归属判定依据（登记国 / 广播标记 / CDN / 公共 DNS）才长期留存。
+				// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
+				hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
+					p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS ||
+					publicDNSIPs[p.IP] || cdnASNs[p.ASN] != ""
 				if !hasAnySource || !hasAttrEvidence {
-					// 超时或缺少 WHOIS/ippure 归属依据的半残画像不长期留存，避免同 IP 其他节点永久误判为未知。
+					// 超时或缺少归属依据的半残画像不长期留存，同出口后续节点在限流窗口恢复后可重新拿到真值。
 					ipProfileCache.CompareAndDelete(cacheKey, entry)
 				}
 				prof = entry.profile
@@ -416,14 +448,16 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, apiURL, map[string]string{
-			"Accept": "application/json",
-		}, nil, 16*1024)
-		if err != nil || code != http.StatusOK {
+		if initialIP != "" && ipapiCoolingDown(initialIP) {
+			return
+		}
+		code, hdr, body, err := fetchIPAPI(ctx, cli, apiURL)
+		if err != nil {
 			return
 		}
 		var res struct {
 			Status      string `json:"status"`
+			Message     string `json:"message"`
 			CountryCode string `json:"countryCode"`
 			ISP         string `json:"isp"`
 			Org         string `json:"org"`
@@ -434,7 +468,24 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			Hosting     bool   `json:"hosting"`
 			Query       string `json:"query"`
 		}
-		if json.Unmarshal(body, &res) != nil || res.Status != "success" {
+		_ = json.Unmarshal(body, &res)
+		quotaKey := initialIP
+		if quotaKey == "" {
+			quotaKey = strings.TrimSpace(res.Query)
+		}
+		rl, rlErr := strconv.Atoi(strings.TrimSpace(hdr.Get("X-Rl")))
+		ttl, _ := strconv.Atoi(strings.TrimSpace(hdr.Get("X-Ttl")))
+		quotaFail := code == http.StatusTooManyRequests || (rlErr == nil && rl <= 0) ||
+			(res.Status == "fail" && (strings.Contains(strings.ToLower(res.Message), "quota") || strings.Contains(strings.ToLower(res.Message), "limit")))
+		if quotaFail {
+			if quotaKey != "" {
+				noteIPAPICooldown(quotaKey, ttl)
+			}
+			if code != http.StatusOK || res.Status != "success" {
+				return
+			}
+		}
+		if code != http.StatusOK || res.Status != "success" {
 			return
 		}
 		mu.Lock()
@@ -554,8 +605,8 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		wg.Add(1)
 		go func(targetIP string) {
 			defer wg.Done()
-			wCountry, wNet, wDescr := queryRIPEStatWHOIS(ctx, cli, targetIP)
-			if wCountry == "" && wNet == "" {
+			wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, cli, targetIP)
+			if wCountry == "" && wNet == "" && wDescr == "" {
 				return
 			}
 			mu.Lock()
@@ -586,10 +637,11 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		p.FraudScore = scamScore
 	}
 
-	// 若刚通过数据源 1/2 才拿到 IP 且尚未查 WHOIS，补查一次 RIR 登记国
-	if !p.HasWHOIS && p.IP != "" {
-		wCountry, wNet, wDescr := queryRIPEStatWHOIS(ctx, cli, p.IP)
-		if wCountry != "" || wNet != "" {
+	// 若刚通过数据源 1/2 才拿到 IP（此前 initialIP 为空）且尚未查 WHOIS，补查一次 RIR 登记国；
+	// 若并发阶段已对同一 IP 查过，不在同一个 14s 窗口内立即重打一次限流/超时端点。
+	if !p.HasWHOIS && p.IP != "" && !(initialIP != "" && acceptProfileSourceIP(initialIP, p.IP)) {
+		wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, cli, p.IP)
+		if wCountry != "" || wNet != "" || wDescr != "" {
 			p.HasWHOIS = true
 			p.WHOISCountry = wCountry
 			p.WHOISNetName = wNet
@@ -612,6 +664,98 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	}
 	EvaluateCleanIPModel(p)
 	return p
+}
+
+// ipapiCoolingDown 判断该出口 IP 是否仍处于 ip-api 限流冷却窗口内。
+func ipapiCoolingDown(exitIP string) bool {
+	exitIP = strings.TrimSpace(exitIP)
+	if exitIP == "" {
+		return false
+	}
+	v, ok := ipapiCooldowns.Load(exitIP)
+	if !ok {
+		return false
+	}
+	until := v.(time.Time)
+	if time.Now().Before(until) {
+		return true
+	}
+	ipapiCooldowns.CompareAndDelete(exitIP, until)
+	return false
+}
+
+// noteIPAPICooldown 按 ip-api 的 X-Ttl（窗口重置秒数）设置单出口冷却；缺省/异常值收敛到 5~60 秒。
+func noteIPAPICooldown(exitIP string, ttlSec int) {
+	exitIP = strings.TrimSpace(exitIP)
+	if exitIP == "" {
+		return
+	}
+	if ttlSec <= 0 {
+		ttlSec = 30
+	}
+	ttlSec = min(max(ttlSec, 5), 60)
+	ipapiCooldowns.Store(exitIP, time.Now().Add(time.Duration(ttlSec)*time.Second))
+}
+
+// fetchIPAPI 与 doRequestRead 类似，但额外返回响应头以读取 ip-api 官方限流配额 X-Rl / X-Ttl。
+// 不显式设置 Accept-Encoding，让 http.Transport 自动协商并解压 gzip。
+func fetchIPAPI(ctx context.Context, cli *http.Client, targetURL string) (int, http.Header, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	req.Header.Set("User-Agent", defaultDesktopUA)
+	req.Header.Set("Accept", "application/json")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	if readErr != nil {
+		return resp.StatusCode, resp.Header, body, readErr
+	}
+	return resp.StatusCode, resp.Header, body, nil
+}
+
+// whoisPrefixKey 返回用于合并 WHOIS 查询的路由前缀（IPv4 /24，IPv6 /48）。
+func whoisPrefixKey(ip string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return ""
+	}
+	addr = addr.Unmap()
+	bits := 48
+	if addr.Is4() {
+		bits = 24
+	}
+	return netip.PrefixFrom(addr, bits).Masked().String()
+}
+
+// cachedQueryRIPEStatWHOIS 对同一 /24（IPv6 /48）做单飞查询并仅缓存成功结果；
+// 等待中的其他节点可被各自 ctx 取消，失败结果立即逐出以便后续节点重试。
+func cachedQueryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
+	key := whoisPrefixKey(ip)
+	if key == "" {
+		return queryRIPEStatWHOIS(ctx, cli, ip)
+	}
+	actual, loaded := ripeWHOISCache.LoadOrStore(key, &cachedWHOIS{done: make(chan struct{})})
+	entry := actual.(*cachedWHOIS)
+	if !loaded {
+		defer close(entry.done)
+		entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(ctx, cli, ip)
+		entry.ok = entry.country != "" || entry.netname != "" || entry.descr != ""
+		if !entry.ok {
+			ripeWHOISCache.CompareAndDelete(key, entry)
+		}
+	} else {
+		select {
+		case <-entry.done:
+		case <-ctx.Done():
+			return "", "", ""
+		}
+	}
+	return entry.country, entry.netname, entry.descr
 }
 
 func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int {
@@ -658,9 +802,15 @@ func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (count
 	if json.Unmarshal(body, &res) != nil {
 		return "", "", ""
 	}
+	type whoisRecord struct {
+		country, netname, descr string
+		hasCountry              bool
+	}
+	var latestRange, latestWithCountry whoisRecord
+	var fallbackCountry string
 	for _, group := range res.Data.Records {
 		isInetRange := false
-		var gCountry, gNet, gDescr string
+		var rec whoisRecord
 		for _, kv := range group {
 			k := strings.ToLower(strings.TrimSpace(kv.Key))
 			v := strings.TrimSpace(kv.Value)
@@ -670,33 +820,49 @@ func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (count
 			case "country":
 				up := strings.ToUpper(v)
 				if len(up) == 2 && up != "EU" && up != "AP" && up != "ZZ" {
-					gCountry = up
+					if !rec.hasCountry {
+						rec.country = up
+						rec.hasCountry = true
+					}
+					if fallbackCountry == "" {
+						fallbackCountry = up
+					}
 				}
 			case "netname":
-				if gNet == "" {
-					gNet = v
+				if rec.netname == "" {
+					rec.netname = v
 				}
 			case "descr", "orgname", "org-name", "owner":
-				if gDescr == "" {
-					gDescr = v
+				if rec.descr == "" {
+					rec.descr = v
 				}
 			}
 		}
 		if isInetRange {
-			if gCountry != "" {
-				country = gCountry
+			// RIPEstat 按父块到子块排列：最后出现的 inetnum 最具体。
+			// 每条记录独立解析，避免把父块 country 与子块 netname/descr 跨块拼接。
+			latestRange = rec
+			if rec.hasCountry {
+				latestWithCountry = rec
 			}
-			if gNet != "" {
-				netname = gNet
-			}
-			if gDescr != "" {
-				descr = gDescr
-			}
-		} else if country == "" && gCountry != "" {
-			country = gCountry
 		}
 	}
-	return country, netname, descr
+	chosen := latestRange
+	if latestWithCountry.hasCountry {
+		// 子块带明确国家码时整体采用；子块为 EU/AP 等泛区域码时仅国家码回退到带国家的父块，
+		// 网段名与描述仍优先取最具体的子块（实际持有机构），子块缺失才回填父块。
+		chosen.country = latestWithCountry.country
+		if chosen.netname == "" {
+			chosen.netname = latestWithCountry.netname
+		}
+		if chosen.descr == "" {
+			chosen.descr = latestWithCountry.descr
+		}
+	}
+	if chosen.country == "" {
+		chosen.country = fallbackCountry
+	}
+	return chosen.country, chosen.netname, chosen.descr
 }
 
 // EvaluateCleanIPModel 按照 CleanIP 规则计算核心归属、主要类型与 IP 标签
@@ -796,7 +962,9 @@ func EvaluateCleanIPModel(p *IPProfile) {
 		p.PrimaryType = TypeBusiness
 
 	default:
-		p.PrimaryType = TypeHosting
+		// 缺少任何正面用途证据（如 ip-api 被共享出口 429 限流、仅剩无国家码 WHOIS 或 ipinfo 组织名）时保留未知，
+		// 绝不能把「没查到」默认报成「机房 IP」。
+		p.PrimaryType = TypeUnknown
 	}
 
 	// -------------------------------------------------------------------------
@@ -959,10 +1127,14 @@ func appendUnique(slice []string, item string) []string {
 
 // ======================= 注册给解锁检测调度的各列输出函数 =======================
 
+// errIPIntelUnavailable 表示情报源全部失败/限流（并非单次尝试真的耗尽了时间窗）。
+// 不用伪 context.DeadlineExceeded，避免被误计为「超时」并触发对已达限流出口的无谓重试。
+var errIPIntelUnavailable = errors.New("IP 情报源均不可用，未确认")
+
 func detectIPNative(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
 	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" {
-		return Result{RawValue: "-", Err: context.DeadlineExceeded}
+		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
 	return Result{RawValue: prof.Attribution}
 }
@@ -970,17 +1142,28 @@ func detectIPNative(ctx context.Context, env *SharedEnv) Result {
 func detectIPUsage(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
 	if prof == nil || prof.PrimaryType == "" || prof.PrimaryType == "-" {
-		return Result{RawValue: "-", Err: context.DeadlineExceeded}
+		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
 	return Result{RawValue: prof.PrimaryType}
+}
+
+// hasRiskEvidence 是否至少有一个携带代理/欺诈风险信号的来源成功返回（或已确证为 CDN / 公共 DNS 基础设施）。
+func hasRiskEvidence(p *IPProfile) bool {
+	return p.HasIPAPI || p.HasIPPure || p.FraudScore >= 0 ||
+		p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS
 }
 
 func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
 	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0) {
-		return Result{RawValue: "-", Err: context.DeadlineExceeded}
+		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
 	if len(prof.Badges) == 0 {
+		if !hasRiskEvidence(prof) {
+			// 风险源全部失败/限流时输出「-」（未确认），不得把「没查到」报成「无」；
+			// 不返回伪 DeadlineExceeded，避免 detectWithRetry 对已达上限的共享出口做无谓重试。
+			return Result{RawValue: "-"}
+		}
 		return Result{RawValue: "无"}
 	}
 	return Result{RawValue: strings.Join(prof.Badges, "/")}

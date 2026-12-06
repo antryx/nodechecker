@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestCleanIPModelClassification(t *testing.T) {
@@ -416,5 +417,273 @@ func TestCanUseUTLSSelection(t *testing.T) {
 	testEnv := &SharedEnv{BaseTransport: &http.Transport{DialContext: dial, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
 	if testEnv.canUseUTLS() {
 		t.Fatal("expected transport with custom TLSClientConfig to bypass uTLS")
+	}
+}
+
+func newRoutedTLSTransport(t *testing.T, handler http.Handler) *http.Transport {
+	t.Helper()
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+	addr := strings.TrimPrefix(srv.URL, "https://")
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = &tls.Config{}
+	}
+	tr.TLSClientConfig.InsecureSkipVerify = true
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	t.Cleanup(tr.CloseIdleConnections)
+	return tr
+}
+
+func TestM3MissingUsageEvidenceIsUnknownNotHosting(t *testing.T) {
+	p := &IPProfile{
+		IP: "202.50.253.41", LandingCountry: "JP", WHOISCountry: "JP",
+		HasWHOIS: true, WHOISNetName: "EXAMPLE-NET", FraudScore: -1,
+	}
+	EvaluateCleanIPModel(p)
+	if p.Attribution != AttrNative {
+		t.Errorf("Attribution = %q, want %q", p.Attribution, AttrNative)
+	}
+	if p.PrimaryType != TypeUnknown {
+		t.Errorf("PrimaryType = %q, want %q (must not default to 机房 IP)", p.PrimaryType, TypeUnknown)
+	}
+	if r := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p}); r.RawValue != "-" || r.Err != nil {
+		t.Errorf("badges without any risk source = %+v, want RawValue '-' and nil Err", r)
+	}
+	if r := detectIPUsage(context.Background(), &SharedEnv{ipProfileData: p}); r.RawValue != TypeUnknown || r.Err != nil {
+		t.Errorf("usage without positive evidence = %+v, want RawValue %q and nil Err", r, TypeUnknown)
+	}
+
+	// 有正面风险源（ippure fraudScore=0）时才允许输出「无」
+	p2 := &IPProfile{IP: "202.50.253.42", LandingCountry: "JP", WHOISCountry: "JP", HasWHOIS: true, HasIPPure: true, FraudScore: 0}
+	EvaluateCleanIPModel(p2)
+	if r := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p2}); r.RawValue != "无" {
+		t.Errorf("badges with fraudScore=0 = %+v, want 无", r)
+	}
+}
+
+func TestM3HurricaneElectricNotClassifiedAsResidential(t *testing.T) {
+	if knownCarrierISPASNs[6939] {
+		t.Fatal("AS6939 (Hurricane Electric) must not be in knownCarrierISPASNs")
+	}
+	p := &IPProfile{
+		IP: "203.0.113.99", LandingCountry: "US", WHOISCountry: "US",
+		ASN: 6939, ASOrg: "Hurricane Electric LLC", ISPName: "Hurricane Electric LLC", OrgName: "Hurricane Electric LLC",
+		HasIPAPI: true, HasWHOIS: true, FraudScore: -1,
+	}
+	EvaluateCleanIPModel(p)
+	if p.PrimaryType != TypeHosting {
+		t.Errorf("AS6939 PrimaryType = %q, want %q", p.PrimaryType, TypeHosting)
+	}
+}
+
+func TestM3IPAPIQuotaHeadersTriggerPerExitCooldown(t *testing.T) {
+	ipapiCooldowns.Range(func(k, _ any) bool { ipapiCooldowns.Delete(k); return true })
+	t.Cleanup(func() {
+		ipapiCooldowns.Delete("198.51.100.10")
+		ipapiCooldowns.Delete("198.51.100.20")
+		ipProfileCache.Delete("198.51.100.10|US")
+		ipProfileCache.Delete("198.51.100.20|US")
+	})
+
+	var apiHits atomic.Int32
+	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "ipapi.test" {
+			apiHits.Add(1)
+			w.Header().Set("X-Rl", "0")
+			w.Header().Set("X-Ttl", "45")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"status":"fail","message":"quota limit reached"}`)
+			return
+		}
+		if r.Host == "stat.ripe.net" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"inetnum","value":"198.51.100.0 - 198.51.100.255"},{"key":"country","value":"US"},{"key":"netname","value":"EXAMPLE"}]]}}`)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+
+	mkEnv := func(ip string) *SharedEnv {
+		return &SharedEnv{
+			BaseTransport: tr, LandingIP: ip, LandingCountry: "US",
+			IPApiURL: "https://ipapi.test/json", IPHTTPSURL: "off",
+		}
+	}
+
+	// 第 1 次：ip-api 返回 X-Rl: 0 + quota limit → 记录该出口冷却；WHOIS 有国家码但无用途证据 → 未知而非机房
+	p1 := mkEnv("198.51.100.10").getOrFetchIPProfile(context.Background())
+	if got := apiHits.Load(); got != 1 {
+		t.Fatalf("first call ip-api hits = %d, want 1", got)
+	}
+	if p1.PrimaryType != TypeUnknown || p1.Attribution != AttrNative {
+		t.Fatalf("rate-limited profile misclassified: %+v", p1)
+	}
+	if !ipapiCoolingDown("198.51.100.10") {
+		t.Fatal("exit 198.51.100.10 should be cooling down after X-Rl: 0")
+	}
+
+	// 同出口第 2 次：清掉全局画像缓存，强制重新走 buildIPProfile，验证冷却期在并发请求前就跳过 ip-api
+	ipProfileCache.Delete("198.51.100.10|US")
+	p1b := mkEnv("198.51.100.10").getOrFetchIPProfile(context.Background())
+	if got := apiHits.Load(); got != 1 {
+		t.Fatalf("cooled-down exit triggered extra ip-api request: hits = %d, want 1", got)
+	}
+	if p1b.PrimaryType != TypeUnknown {
+		t.Fatalf("cooled-down profile PrimaryType = %q, want %q", p1b.PrimaryType, TypeUnknown)
+	}
+
+	// 不同出口不受该冷却影响
+	_ = mkEnv("198.51.100.20").getOrFetchIPProfile(context.Background())
+	if got := apiHits.Load(); got != 2 {
+		t.Fatalf("different exit should not share cooldown: hits = %d, want 2", got)
+	}
+
+	// TTL 过期后自动解除
+	noteIPAPICooldown("198.51.100.10", 30)
+	ipapiCooldowns.Store("198.51.100.10", time.Now().Add(-time.Second))
+	if ipapiCoolingDown("198.51.100.10") {
+		t.Fatal("expired cooldown should be cleared")
+	}
+}
+
+func TestM3RIPEStatWHOISPerInetnumAndPrefixSingleflight(t *testing.T) {
+	ripeWHOISCache.Delete("202.50.253.0/24")
+	t.Cleanup(func() {
+		ripeWHOISCache.Delete("202.50.253.0/24")
+		ripeWHOISCache.Delete("203.0.113.0/24")
+	})
+	var ripeHits atomic.Int32
+	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "stat.ripe.net" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		ripeHits.Add(1)
+		time.Sleep(30 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.RawQuery, "203.0.113") {
+			// 父块 US，子块 EU（泛区域码）→ 国家回退父块 US，网段名保留子块
+			_, _ = io.WriteString(w, `{"data":{"records":[
+				[{"key":"inetnum","value":"203.0.0.0 - 203.0.255.255"},{"key":"country","value":"US"},{"key":"netname","value":"PARENT-US"}],
+				[{"key":"inetnum","value":"203.0.113.0 - 203.0.113.255"},{"key":"country","value":"EU"},{"key":"netname","value":"CHILD-EU"},{"key":"descr","value":"JP PoP"}]
+			]}}`)
+			return
+		}
+		// 父块 US，子块 JP → 整条采用子块 JP + CHILD-JP，不跨块混拼
+		_, _ = io.WriteString(w, `{"data":{"records":[
+			[{"key":"inetnum","value":"202.50.0.0 - 202.50.255.255"},{"key":"country","value":"US"},{"key":"netname","value":"PARENT-US"}],
+			[{"key":"inetnum","value":"202.50.253.0 - 202.50.253.255"},{"key":"country","value":"JP"},{"key":"netname","value":"CHILD-JP"},{"key":"descr","value":"Tokyo Subnet"}]
+		]}}`)
+	}))
+	cli := &http.Client{Transport: tr}
+
+	if c, n, d := queryRIPEStatWHOIS(context.Background(), cli, "203.0.113.5"); c != "US" || n != "CHILD-EU" || d != "JP PoP" {
+		t.Fatalf("EU child record fallback got (%q,%q,%q), want (US, CHILD-EU, JP PoP)", c, n, d)
+	}
+
+	var wg sync.WaitGroup
+	type res struct{ c, n, d string }
+	results := make([]res, 4)
+	ips := []string{"202.50.253.41", "202.50.253.42", "202.50.253.49", "202.50.253.50"}
+	for i, ip := range ips {
+		wg.Add(1)
+		go func(i int, ip string) {
+			defer wg.Done()
+			results[i].c, results[i].n, results[i].d = cachedQueryRIPEStatWHOIS(context.Background(), cli, ip)
+		}(i, ip)
+	}
+	wg.Wait()
+	// 1 hit from 203.0.113.5 + exactly 1 hit for all four 202.50.253.0/24 queries
+	if got := ripeHits.Load(); got != 2 {
+		t.Fatalf("RIPEstat hits = %d, want 2 (singleflight per /24)", got)
+	}
+	for i, r := range results {
+		if r.c != "JP" || r.n != "CHILD-JP" || r.d != "Tokyo Subnet" {
+			t.Errorf("result[%d] = %+v, want (JP, CHILD-JP, Tokyo Subnet)", i, r)
+		}
+	}
+
+	// 空结果不缓存：下一次会重新请求
+	ripeWHOISCache.Delete("192.0.2.0/24")
+	failTr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ripeHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":{"records":[]}}`)
+	}))
+	before := ripeHits.Load()
+	failCli := &http.Client{Transport: failTr}
+	if c, _, _ := cachedQueryRIPEStatWHOIS(context.Background(), failCli, "192.0.2.1"); c != "" {
+		t.Fatalf("expected empty country, got %q", c)
+	}
+	_, _, _ = cachedQueryRIPEStatWHOIS(context.Background(), failCli, "192.0.2.2")
+	if got := ripeHits.Load() - before; got != 2 {
+		t.Fatalf("empty WHOIS result must not be cached: hits delta = %d, want 2", got)
+	}
+	ripeWHOISCache.Delete("192.0.2.0/24")
+}
+
+func TestM3HalfBrokenProfileEvictedFromGlobalCache(t *testing.T) {
+	const key = "202.50.253.77|JP"
+	ipProfileCache.Delete(key)
+	ripeWHOISCache.Delete("202.50.253.0/24")
+	t.Cleanup(func() {
+		ipProfileCache.Delete(key)
+		ripeWHOISCache.Delete("202.50.253.0/24")
+	})
+	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "stat.ripe.net" {
+			w.Header().Set("Content-Type", "application/json")
+			// 只有泛区域 EU，无有效国家码、无 netname/descr 之外的用途证据
+			_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"inetnum","value":"202.50.253.0 - 202.50.253.255"},{"key":"country","value":"EU"},{"key":"netname","value":"RIPE-NCC-GENERIC"}]]}}`)
+			return
+		}
+		if r.Host == "ipapi.test" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, `{"status":"fail","message":"quota limit reached"}`)
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	env := &SharedEnv{
+		BaseTransport: tr, LandingIP: "202.50.253.77", LandingCountry: "JP",
+		IPApiURL: "https://ipapi.test/json", IPHTTPSURL: "off",
+	}
+	p := env.getOrFetchIPProfile(context.Background())
+	if p.Attribution != AttrUnknown || p.PrimaryType != TypeUnknown {
+		t.Fatalf("half-broken profile = (%q, %q), want (未知, 未知)", p.Attribution, p.PrimaryType)
+	}
+	if _, cached := ipProfileCache.Load(key); cached {
+		t.Fatal("half-broken 未知 profile must be evicted from ipProfileCache")
+	}
+}
+
+func TestM3AttemptTimeoutNotOverriddenByRootCtx(t *testing.T) {
+	rootCtx, rootCancel := context.WithCancel(context.Background())
+	defer rootCancel()
+	release := make(chan struct{})
+	defer close(release)
+	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	env := &SharedEnv{
+		BaseTransport: tr, RootCtx: rootCtx, LandingIP: "203.0.113.200",
+		IPApiURL: "https://ipapi.test/json", IPHTTPSURL: "off",
+	}
+	attemptCtx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	p := env.getOrFetchIPProfile(attemptCtx)
+	elapsed := time.Since(start)
+	if elapsed > 3*time.Second {
+		t.Fatalf("attempt timeout overridden by RootCtx: took %v", elapsed)
+	}
+	if p == nil || p.Attribution != "-" {
+		t.Fatalf("timed-out attempt should return empty profile, got %+v", p)
 	}
 }

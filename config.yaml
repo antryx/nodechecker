@@ -158,8 +158,8 @@ unlock:
   platforms:
     # --- 节点 IP 归属评估（参考 CleanIP.io 体系，同出口 IP 自动合并查询，不浪费请求） ---
     - "ip_native"         # 核心归属：原生 IP / 广播 IP / CDN / 公共 DNS / 未知
-    - "ip_usage"          # 接入用途：住宅 IP / 移动网络 IP / 机房 IP / 企业 IP / 教育 IP / 政府 IP / CDN / 公共 DNS
-    - "ip_badges"         # IP标签：无 / 住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / 代理 / Tor / 高危滥用
+    - "ip_usage"          # 接入用途：住宅 IP / 移动网络 IP / 机房 IP / 企业 IP / 教育 IP / 政府 IP / CDN / 公共 DNS / 未知（证据不足时不默认判机房）
+    - "ip_badges"         # IP标签：无 / 住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / 代理 / Tor / 高危滥用 / -（风险源未确认时不报「无」）
 
     # --- AI 平台 ---
     - "chatgpt_web"       # ChatGPT网页

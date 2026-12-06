@@ -300,7 +300,7 @@ func main() {
 		}
 	}
 
-	bar := progressbar.New(os.Stdout, len(entries), cfg.Advanced.ProgressBar.Enabled && !noProgress, !noColor)
+	bar := progressbar.New(os.Stdout, len(entries), cfg.Advanced.ProgressBar.Enabled && !noProgress, cfg.Advanced.ProgressBar.UseColor && !noColor)
 	bar.Start()
 	defer bar.Abort()
 

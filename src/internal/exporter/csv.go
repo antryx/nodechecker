@@ -154,17 +154,7 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		}
 		if cfg.Output.IncludeStatusColumn {
 			if rep.Alive {
-				status := "正常"
-				// 预算截断的节点仍是「正常」，但带宽/解锁可能是没测完，必须说清楚，免得被当成节点慢
-				if rep.Truncated {
-					stage := rep.TruncatedStage
-					if stage == "" {
-						stage = "后续阶段"
-					}
-					status = "正常（超出单节点总预算：" + stage + "未完成）"
-				} else if rep.SpeedFailed {
-					status = "正常（测速失败/带宽为0）"
-				}
+				status := formatAliveStatus(rep, riskPlatforms, mediaPlatforms, cfg.Output.UnlockedSymbol, cfg.Output.LockedSymbol)
 				row = append(row, safeCSVText(status))
 			} else {
 				row = append(row, safeCSVText(emptyDash(rep.ErrorMsg)))
@@ -187,6 +177,75 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		return "", fmt.Errorf("替换 CSV 文件失败: %w", err)
 	}
 	return outPath, nil
+}
+
+// formatAliveStatus 生成存活节点的「状态备注」：
+// 除了预算截断与测速失败，还把「正常但一片 -」按 超时 / 风控 / 请求失败 / 证据不足 汇总说明，
+// 并在 IP 情报列为 - 或 未知（如共享出口触发 ip-api 限流）时标明 IP情报未确认，避免把「没测出来」误读成「一切正常」。
+func formatAliveStatus(rep tester.NodeReport, riskPlatforms, mediaPlatforms []unlock.PlatformDef, unlockedSym, lockedSym string) string {
+	var parts []string
+	// 预算截断的节点仍是「正常」，但带宽/解锁可能是没测完，必须说清楚，免得被当成节点慢；
+	// 截断本身已解释后续缺失，不再叠加解锁未确认计数。
+	if rep.Truncated {
+		stage := rep.TruncatedStage
+		if stage == "" {
+			stage = "后续阶段"
+		}
+		parts = append(parts, "超出单节点总预算："+stage+"未完成")
+	} else {
+		if rep.SpeedFailed {
+			parts = append(parts, "测速失败/带宽为0")
+		}
+		if formatRegion(rep.Region) == "-" {
+			// 与上方单元格写出规则一致：落地地区未识别时所有平台列强制为 -，不拿旧 Unlocks 误报已确认。
+			if len(rep.Unlocks) > 0 {
+				parts = append(parts, "落地地区未识别，解锁列未确认")
+			}
+		} else {
+			total, uncertain := 0, 0
+			counts := map[string]int{}
+			for _, p := range mediaPlatforms {
+				res, ok := rep.Unlocks[p.ID]
+				if !ok {
+					continue
+				}
+				total++
+				if cat := res.UncertainCategory(); cat != "" {
+					uncertain++
+					counts[cat]++
+				}
+			}
+			if uncertain > 0 && total > 0 {
+				var sb strings.Builder
+				fmt.Fprintf(&sb, "解锁未确认 %d/%d：", uncertain, total)
+				first := true
+				for _, cat := range []string{"超时", "风控", "请求失败", "证据不足"} {
+					if n := counts[cat]; n > 0 {
+						if !first {
+							sb.WriteByte(' ')
+						}
+						first = false
+						fmt.Fprintf(&sb, "%s%d", cat, n)
+					}
+				}
+				parts = append(parts, sb.String())
+			}
+			for _, p := range riskPlatforms {
+				res, ok := rep.Unlocks[p.ID]
+				if !ok {
+					continue
+				}
+				if cell := res.FormatCell(unlockedSym, lockedSym); cell == "-" || cell == "未知" {
+					parts = append(parts, "IP情报未确认")
+					break
+				}
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "正常"
+	}
+	return "正常（" + strings.Join(parts, "；") + "）"
 }
 
 // 防止外部输入在 Excel/WPS 中被当成公式；单独的占位符不改变。
