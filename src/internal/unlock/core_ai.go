@@ -458,8 +458,92 @@ func geminiFlagTrueAny(arrayRe, jsonRe *regexp.Regexp, body []byte) bool {
 	return geminiFlagTrue(arrayRe, body) || geminiFlagTrue(jsonRe, body)
 }
 
+// Claude API 地区探针（不经过 claude.ai 的 Cloudflare 人机验证）
+//
+// 背景：claude.ai/login 对数据中心出口经常返回 CF 验证页（just a moment / cf_chl），
+// 原始 HTML 里没有任何地区证据，只能记「未知」。而 api.anthropic.com 走同一份
+// Anthropic 支持地区名单（Claude.ai / Claude Code / API 共用），且该端点不做人机
+// 验证：无凭据请求在支持地区返回 401 authentication_error，在不支持地区返回
+// 403（not available in your region）。因此用无凭据 API 请求即可独立判定地区。
+const (
+	claudeAPIURL = "https://api.anthropic.com/v1/messages"
+	// claudeAPIProbeBody 故意留空 messages：无凭据时先被鉴权拦截（401），
+	// 不会真正消耗模型调用；不支持地区则在边缘就被 403 拦下。
+	claudeAPIProbeBody = `{"model":"claude-3-5-haiku-latest","max_tokens":1,"messages":[]}`
+)
+
+// probeClaudeAPIRegion 用无凭据 API 请求判定 Claude 支持地区。
+// 返回值：StatusUnlocked（支持地区）/ StatusLocked（不支持地区）/ StatusError（证据不足）。
+func probeClaudeAPIRegion(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewClient(3)
+	headers := map[string]string{
+		"Content-Type":      "application/json",
+		"anthropic-version": "2023-06-01",
+		"User-Agent":        claudeCodeUserAgent,
+	}
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodPost, claudeAPIURL, headers, strings.NewReader(claudeAPIProbeBody), 64*1024)
+	if err != nil {
+		return Result{Status: StatusError, Reason: "request_error", Err: err}
+	}
+	if u, parseErr := url.Parse(finalURL); parseErr != nil || !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+		return Result{Status: StatusError, Reason: "foreign_redirect", Err: fmt.Errorf("Claude API 重定向到其他站点，无法确认可用性")}
+	}
+	lower := strings.ToLower(string(body))
+	landing := strings.ToUpper(strings.TrimSpace(env.LandingCountry))
+
+	// 不支持地区：Anthropic 边缘直接返 403，正文含地区字样。
+	if code == http.StatusForbidden &&
+		(strings.Contains(lower, "not available in your region") ||
+			strings.Contains(lower, "unsupported_country_region_territory") ||
+			strings.Contains(lower, "unsupported region") ||
+			strings.Contains(lower, "not supported in your")) {
+		return Result{Status: StatusLocked, Region: landing, Evidence: "Claude API 边缘返回地区不支持", Reason: "api_region_blocked", RegionSource: "anthropic_api"}
+	}
+	// 支持地区：鉴权在地区校验之后，因此无凭据也是 401（或带 authentication_error 的 400）。
+	if code == http.StatusUnauthorized ||
+		(code == http.StatusBadRequest && strings.Contains(lower, "authentication_error")) {
+		return Result{Status: StatusUnlocked, Region: landing, Evidence: "Claude API 允许该出口，返回鉴权错误而非地区限制", Reason: "api_region_allowed", RegionSource: "anthropic_api"}
+	}
+	// 403 但不是地区文案：可能是 WAF/风控，不能当地区结论。
+	if code == http.StatusForbidden {
+		return Result{Status: StatusError, Reason: "api_forbidden_ambiguous", Err: fmt.Errorf("Claude API 返回 403 但无地区证据")}
+	}
+	if code == http.StatusTooManyRequests {
+		return Result{Status: StatusError, Reason: "rate_limited", Err: fmt.Errorf("Claude API 返回 429，无法确认地区")}
+	}
+	return Result{Status: StatusError, Reason: "api_unexpected", Err: fmt.Errorf("Claude API HTTP %d，无法确认地区", code)}
+}
+
+// claudeCodeUserAgent 模拟 Claude Code 客户端；部分边缘策略对浏览器 UA 反而更严。
+const claudeCodeUserAgent = "claude-cli/2.0.0 (external, cli)"
+
 // detectClaude 检测 Anthropic Claude 区域解锁情况
 func detectClaude(ctx context.Context, env *SharedEnv) Result {
+	res := detectClaudeWeb(ctx, env)
+	if res.Status != StatusError {
+		return res
+	}
+	// 只有「拿不到页面证据」的情况才换 API 端点复核；网络错误等仍按原样返回。
+	switch res.Reason {
+	case "challenge", "http_error", "invalid_response":
+	default:
+		return res
+	}
+	// api.anthropic.com 与 Claude.ai 共用同一份支持地区名单，且不做人机验证。
+	api := probeClaudeAPIRegion(ctx, env)
+	if api.Status == StatusError {
+		// API 也无结论时保留网页侧的原始原因，避免丢失诊断信息。
+		return res
+	}
+	if api.Status == StatusUnlocked {
+		api.Evidence = "Claude API 允许该出口（返回鉴权错误而非地区限制）；网页端被风控拦截未验证"
+		api.Note = "风控未验证"
+	}
+	return api
+}
+
+// detectClaudeWeb 走 claude.ai 网页登录页判定（会受人机验证影响）。
+func detectClaudeWeb(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewBrowserClient(5)
 	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
 	headers := map[string]string{
@@ -482,6 +566,7 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
 		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}
 	}
+
 	u, parseErr := url.Parse(finalURL)
 	trustedHost := parseErr == nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "claude.ai")
 	// claude.ai 的官方地区提示可能重定向到 claude.com 的专用页面。

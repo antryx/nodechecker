@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -78,6 +79,98 @@ func TestAccuracyGeminiBoundaries(t *testing.T) {
 			defer close()
 			if got := detectGemini(context.Background(), env); got.Status != tc.want {
 				t.Fatalf("got %+v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAccuracyClaudeAPIFallback 验证「网页被 Cloudflare 风控挡住时改用 API 端点判定」。
+// localEnv 把所有请求（含 claude.ai 与 api.anthropic.com）都指向同一个测试服务器，
+// 因此这里按「网页返回挑战页 / API 返回何种响应」的顺序模拟。
+func TestAccuracyClaudeAPIFallback(t *testing.T) {
+	cases := []struct {
+		name   string
+		web    string // 网页侧响应
+		api    func(w http.ResponseWriter)
+		want   Status
+		note   string
+		reason string
+	}{
+		{
+			name: "challenge then api allows",
+			web:  "Just a moment cf_chl",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"x-api-key header is required"}}`)
+			},
+			want: StatusUnlocked, note: "风控未验证", reason: "api_region_allowed",
+		},
+		{
+			name: "challenge then api region blocked",
+			web:  "Just a moment cf_chl",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"permission_error","message":"Claude is not available in your region"}}`)
+			},
+			want: StatusLocked, reason: "api_region_blocked",
+		},
+		{
+			name: "challenge then api ambiguous 403 keeps web reason",
+			web:  "Just a moment cf_chl",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":"waf"}`)
+			},
+			want: StatusError, reason: "challenge",
+		},
+		{
+			name: "challenge then api 429 keeps web reason",
+			web:  "Just a moment cf_chl",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusTooManyRequests)
+			},
+			want: StatusError, reason: "challenge",
+		},
+		{
+			name: "web conclusive not overridden",
+			web:  "<title>Claude</title><form>Sign in</form>",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `not available in your region`)
+			},
+			want: StatusUnlocked,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				// 第一次（网页）先返回挑战；之后的 API 请求按用例模拟。
+				if calls == 1 {
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, tc.web)
+					return
+				}
+				tc.api(w)
+			}))
+			defer srv.Close()
+			tr := &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+				},
+			}
+			defer tr.CloseIdleConnections()
+			got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "IT"})
+			if got.Status != tc.want {
+				t.Fatalf("got %+v want status %v", got, tc.want)
+			}
+			if tc.note != "" && got.Note != tc.note {
+				t.Fatalf("got note %q want %q", got.Note, tc.note)
+			}
+			if tc.reason != "" && got.Reason != tc.reason {
+				t.Fatalf("got reason %q want %q", got.Reason, tc.reason)
 			}
 		})
 	}
