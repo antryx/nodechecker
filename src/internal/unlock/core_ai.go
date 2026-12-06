@@ -274,8 +274,12 @@ func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
 
 // detectGemini 检测 Google Gemini 可用性与三位地区码（含 /sorry/ 风控自动降级校准）。
 // 先探 /app 应用页（政策数据与功能标记更完整），不结论时回退根路径复核。
-// 判定纪律：地区特征码本身不是可用性证据，解锁仍要求功能标记为真；
-// 政策地区落在封锁名单且标记不为真时才判明确限制；标记矛盾/缺失/风控页保持未知。
+// 判定纪律：
+//   - 页面政策地区是主证据：不在封锁名单（CHN/RUS/BLR/CUB/IRN/PRK/SYR）即判可用；
+//     页面明确声明本地区不可用时判限制。
+//   - 功能标记（edHLke / XgpeRd）只用于「封锁名单内」识别可能已解封，不是判可用的前提
+//     （EU 等支持地区该标记本就为假，旧实现要求标记为真导致 √ 恒为 0）。
+//   - 验证页（/sorry/）、Cloudflare 挑战、地区缺失或证据冲突一律保持未知，不猜结论。
 func detectGemini(ctx context.Context, env *SharedEnv) Result {
 	// 双页并发探测：结论合并优先级不变，但总耗时约等于单页（与单请求超时契约一致）。
 	targets := []string{"https://gemini.google.com/app", "https://gemini.google.com/"}
