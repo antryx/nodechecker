@@ -392,6 +392,11 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 	edTrue, edFalse := geminiFlagState(reGeminiEdHLke, reGeminiEdHLkeJSON, body)
 	xgTrue, xgFalse := geminiFlagState(reGeminiXgpeRd, reGeminiXgpeRdJSON, body)
 
+	// 页面明确给出「本地区不可用」文案时直接判限制（无需地区名单配合）。
+	if geminiUnavailableText(lowerBody) {
+		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面明确声明该地区不可用", Reason: "policy_region_blocked", RegionSource: "gemini_page"}}
+	}
+
 	// 备用正则提取的地区证据较弱：若它与落地国家在「是否封锁地区」上冲突，
 	// 视为地区证据不一致而非直接定性（实测曾出现落地 IT 却提取到封锁区代码，
 	// 导致整批节点被误判 ×）。主正则提取结果与落地不一致时仍按页面证据判定。
@@ -401,19 +406,40 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 		return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 页面地区 %s 与落地国家 %s 在封锁属性上不一致", region, landingAlpha2))
 	}
 
-	if geminiBlockedAlpha3[region] {
-		if edTrue && xgTrue {
-			return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 地区 %s 在封锁名单但功能标记均为真，可能已解封，需进一步确认", region))
-		}
-		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面政策地区在封锁名单且功能标记不为真", Reason: "policy_region_blocked", RegionSource: "gemini_page"}}
+	if !geminiBlockedAlpha3[region] {
+		// 支持地区：页面政策地区已由 Google 按出口 IP 给出，本身即可用性证据；
+		// 功能标记不是可用性前提（EU 等地区该标记本就为 false，早期实现据此
+		// 要求标记为真，导致支持地区整片判不出 √，实测 √ 恒为 0）。
+		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusUnlocked, Region: region, Evidence: "页面政策地区在支持名单；匿名页面正常返回", RegionSource: "gemini_page"}}
 	}
-	if edFalse || xgFalse {
-		return geminiInconclusiveRegion("contradictory_flags", region, fmt.Errorf("Gemini 页面功能标记不明确"))
+
+	// 封锁名单内：功能标记只用于识别「可能已解封」，不作为判 × 的前提。
+	if edTrue && xgTrue {
+		return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 地区 %s 在封锁名单但两项功能标记均为真，可能已解封，需进一步确认", region))
 	}
 	if edTrue || xgTrue {
-		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusUnlocked, Region: region, Evidence: "Gemini 页面功能标记为真；未验证登录和对话", RegionSource: "gemini_page"}}
+		// 仅一项为真、另一项为假：政策地区与功能标记证据冲突，保持未知。
+		return geminiInconclusiveRegion("contradictory_flags", region, fmt.Errorf("Gemini 地区 %s 在封锁名单但功能标记证据不一致", region))
 	}
-	return geminiInconclusiveRegion("missing_flags", region, fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
+	return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面政策地区在封锁名单且功能标记未显示已开放", Reason: "policy_region_blocked", RegionSource: "gemini_page"}}
+}
+
+// geminiUnavailableText 页面按已知格式声明「Gemini 在本地区不可用」。
+// 仅匹配 Gemini 专属文案，避免把通用 "not available in your country" 误当依据。
+func geminiUnavailableText(lowerBody string) bool {
+	for _, marker := range []string{
+		"gemini isn't available in your country",
+		"gemini is not available in your country",
+		"gemini isn't available in your region",
+		"gemini is not available in your region",
+		"gemini isn't available in this country",
+		"gemini is not available in this country",
+	} {
+		if strings.Contains(lowerBody, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func geminiFlagTrue(re *regexp.Regexp, body []byte) bool {

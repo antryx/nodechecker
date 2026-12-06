@@ -222,19 +222,20 @@ func (s *Sink) writeIssueTemplate() error {
 
 // NodeTrace 单个节点的完整执行链路记录
 type NodeTrace struct {
-	Index  int    `json:"index"`
-	Name   string `json:"name"`
-	Type   string `json:"type"`
-	Server string `json:"server"`
-	Source string `json:"source"`
+	Index    int               `json:"index"`
+	Name     string            `json:"name"`
+	Type     string            `json:"type"`
+	Server   string            `json:"server"`
+	Source   string            `json:"source"`
+	Attempts int               `json:"attempts"`
+	Stages   []Stage           `json:"stages"`
+	Kernel   []string          `json:"kernel_logs,omitempty"`
+	Unlock   []UnlockTraceLine `json:"unlock,omitempty"`
+
 	// LandingCountry 是落地 IP 识别出的 ISO-2 国家码，用于把 Gemini 页面自报
 	// 地区（page_region）与落地地区对照，判断「页面地区异常」是出口 IP
-	// 定位问题还是检测器解析问题。
-	LandingCountry string            `json:"landing_country,omitempty"`
-	Attempts       int               `json:"attempts"`
-	Stages         []Stage           `json:"stages"`
-	Kernel         []string          `json:"kernel_logs,omitempty"`
-	Unlock         []UnlockTraceLine `json:"unlock,omitempty"`
+	// 定位问题还是检测器解析问题。单独成组以保持上方字段的既有对齐。
+	LandingCountry string `json:"landing_country,omitempty"`
 }
 
 // Stage 单个阶段的耗时与结果
