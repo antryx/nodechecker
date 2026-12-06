@@ -356,9 +356,9 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			IPApiURL:       r.cfg.Unlock.IPApiURL,
 			IPHTTPSURL:     r.cfg.Unlock.IPHTTPSURL,
 		}
-		if trace != nil {
+		if tr != nil {
 			// 单 goroutine 写入，尚未进入并发 trace 回调
-			trace.LandingCountry = country
+			tr.LandingCountry = country
 		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(
