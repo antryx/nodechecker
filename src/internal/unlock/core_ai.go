@@ -389,8 +389,8 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 		return geminiInconclusiveRegion("invalid_region", region, fmt.Errorf("Gemini 页面地区代码无效"))
 	}
 
-	edTrue, edFalse := geminiFlagState(reGeminiEdHLke, reGeminiEdHLkeJSON, body)
-	xgTrue, xgFalse := geminiFlagState(reGeminiXgpeRd, reGeminiXgpeRdJSON, body)
+	edTrue := geminiFlagTrueAny(reGeminiEdHLke, reGeminiEdHLkeJSON, body)
+	xgTrue := geminiFlagTrueAny(reGeminiXgpeRd, reGeminiXgpeRdJSON, body)
 
 	// 页面明确给出「本地区不可用」文案时直接判限制（无需地区名单配合）。
 	if geminiUnavailableText(lowerBody) {
@@ -447,24 +447,11 @@ func geminiFlagTrue(re *regexp.Regexp, body []byte) bool {
 	return len(m) > 1 && string(m[1]) == "true"
 }
 
-func geminiFlagFalse(re *regexp.Regexp, body []byte) bool {
-	m := re.FindSubmatch(body)
-	return len(m) > 1 && string(m[1]) == "false"
-}
-
-// geminiFlagState 同时兼容两种页面格式：旧数组式 [45700351,null,true,...] 与
-// 2026-12 起线上实际使用的 JSON 映射表 \"45700351\":true。任一格式给出 true
-// 即为真；仅在至少命中一个格式且值为 false 时才算假（缺失不等于假）。
-func geminiFlagState(arrayRe, jsonRe *regexp.Regexp, body []byte) (isTrue, isFalse bool) {
-	for _, re := range []*regexp.Regexp{arrayRe, jsonRe} {
-		if geminiFlagTrue(re, body) {
-			isTrue = true
-		}
-		if geminiFlagFalse(re, body) {
-			isFalse = true
-		}
-	}
-	return isTrue, isFalse
+// geminiFlagTrueAny 同时兼容两种页面格式：旧数组式 [45700351,null,true,...]
+// 与 2026-12 起线上实际使用的 JSON 映射表 \"45700351\":true。任一格式给出
+// true 即为真；标记缺失或为假都按「未显示已开放」处理（只有 true 才改变判定）。
+func geminiFlagTrueAny(arrayRe, jsonRe *regexp.Regexp, body []byte) bool {
+	return geminiFlagTrue(arrayRe, body) || geminiFlagTrue(jsonRe, body)
 }
 
 // detectClaude 检测 Anthropic Claude 区域解锁情况
