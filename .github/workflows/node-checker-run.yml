@@ -2,7 +2,7 @@ name: Node Checker Run
 
 # 手动触发的云端测速：在 GitHub Runner（完整公网）上编译 Linux 版并运行 node-checker。
 # 订阅链接：手动触发时填写的 subscription_url 优先；留空则回退到仓库 Secrets 中的 SUBSCRIPTION_URL。
-# 注意：触发参数会出现在运行记录中，请勿在公开仓库使用；本仓库为私有仓库。
+# 注意：触发参数会记录在运行输入中，私密订阅请留空并配置 Secrets.SUBSCRIPTION_URL，且仅在私有仓库中使用。
 on:
   workflow_dispatch:
     inputs:

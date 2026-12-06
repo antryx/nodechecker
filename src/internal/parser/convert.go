@@ -1506,21 +1506,6 @@ func applyBracketKVParams(node map[string]any, params []string) {
 	}
 }
 
-// ToNormalizeNodes 将 Mihomo 的转换结果进行标准化输出，并过滤掉无效节点
-func ToNormalizeNodes(list []map[string]any) []map[string]any {
-	if list == nil {
-		return nil
-	}
-	res := make([]map[string]any, 0, len(list))
-	for _, v := range list {
-		// 只有合法节点才会被加入最终结果
-		if NormalizeNode(v) {
-			res = append(res, v)
-		}
-	}
-	return res
-}
-
 // isValidSchemePrefix 校验 s 是否为合法的 URI scheme 前缀（[a-zA-Z][a-zA-Z0-9+.-]*）
 func isValidSchemePrefix(s string) bool {
 	if s == "" {

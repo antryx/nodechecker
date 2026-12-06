@@ -26,7 +26,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.10.5 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.10.6 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files         []string
@@ -300,7 +300,7 @@ func main() {
 		}
 	}
 
-	bar := progressbar.New(os.Stdout, len(entries), cfg.Advanced.ProgressBar.Enabled && !noProgress, !noColor)
+	bar := progressbar.New(os.Stdout, len(entries), cfg.Advanced.ProgressBar.Enabled && !noProgress, cfg.Advanced.ProgressBar.UseColor && !noColor)
 	bar.Start()
 	defer bar.Abort()
 

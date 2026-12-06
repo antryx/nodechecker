@@ -56,10 +56,9 @@ func SetupMihomo(dnsServers []string, enableIPv6 bool) {
 
 // Client 封装单个 Mihomo 代理节点的 HTTP 传输层与连接生命周期管理
 type Client struct {
-	Proxy        constant.Proxy
-	Transport    *http.Transport
-	BytesRead    atomic.Uint64
-	BytesWritten atomic.Uint64
+	Proxy     constant.Proxy
+	Transport *http.Transport
+	BytesRead atomic.Uint64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -148,10 +147,9 @@ func (c *Client) dialContext(reqCtx context.Context, addr string) (net.Conn, err
 	}
 
 	cc := &countingConn{
-		Conn:         rawConn,
-		readCounter:  &c.BytesRead,
-		writeCounter: &c.BytesWritten,
-		bucket:       c.bucket,
+		Conn:        rawConn,
+		readCounter: &c.BytesRead,
+		bucket:      c.bucket,
 	}
 	cc.onClose = func() { c.conns.Delete(cc) }
 	c.conns.Store(cc, struct{}{})
@@ -204,11 +202,10 @@ func (c *Client) Close() {
 
 type countingConn struct {
 	net.Conn
-	readCounter  *atomic.Uint64
-	writeCounter *atomic.Uint64
-	bucket       *ratelimit.Bucket
-	onClose      func()
-	closeOnce    sync.Once
+	readCounter *atomic.Uint64
+	bucket      *ratelimit.Bucket
+	onClose     func()
+	closeOnce   sync.Once
 }
 
 func (cc *countingConn) Read(b []byte) (int, error) {
@@ -218,14 +215,6 @@ func (cc *countingConn) Read(b []byte) (int, error) {
 		if cc.bucket != nil {
 			cc.bucket.Wait(int64(n))
 		}
-	}
-	return n, err
-}
-
-func (cc *countingConn) Write(b []byte) (int, error) {
-	n, err := cc.Conn.Write(b)
-	if n > 0 {
-		cc.writeCounter.Add(uint64(n))
 	}
 	return n, err
 }

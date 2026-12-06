@@ -2,7 +2,9 @@ package unlock
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -296,29 +298,119 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 }
 
 // detectYouTube 使用 YouTube 页面信号检测可用性及 Premium 会员区域。
+// readYouTubePremium 流式读取 YouTube Premium 页面并在拿到确证后提前停读。
+// 旧实现无条件读满最多 1.6MB，0.1MB/s 慢节点在 10s 平台超时内必然拉不完而显示「-」；
+// 现在挑战页 / 无会员声明一旦命中即停，Premium 标记 + 地区码在读满 256KB 后即停，硬上限 1.2MB。
+func readYouTubePremium(ctx context.Context, cli *http.Client, headers map[string]string) (int, []byte, string, error) {
+	const (
+		maxScanBytes        = 1200 * 1024
+		minPremiumScanBytes = 256 * 1024
+		chunkSize           = 32 * 1024
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.youtube.com/premium", nil)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	req.Header.Set("User-Agent", defaultDesktopUA)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Encoding", "gzip")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, nil, "", err
+	}
+	defer resp.Body.Close()
+	finalURL := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16*1024))
+		return resp.StatusCode, nil, finalURL, nil
+	}
+	var reader io.Reader = resp.Body
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
+		gz, gzErr := gzip.NewReader(resp.Body)
+		if gzErr != nil {
+			return resp.StatusCode, nil, finalURL, gzErr
+		}
+		defer gz.Close()
+		reader = gz
+	}
+
+	hasYouTubeMarker := func(s string) bool {
+		return strings.Contains(s, "ytInitialData") || strings.Contains(s, "ytcfg.set") || strings.Contains(s, `"INNERTUBE_CONTEXT"`)
+	}
+	hasUnavailable := func(s string) bool {
+		return strings.Contains(s, "YouTube Premium is not available in your country") || strings.Contains(s, "not available in your country")
+	}
+	hasChallenge := func(lower string) bool {
+		return strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment")
+	}
+
+	var buf []byte
+	chunk := make([]byte, chunkSize)
+	for len(buf) < maxScanBytes {
+		limit := min(chunkSize, maxScanBytes-len(buf))
+		n, readErr := reader.Read(chunk[:limit])
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			s := string(buf)
+			lower := strings.ToLower(s)
+			if hasChallenge(lower) {
+				return resp.StatusCode, buf, finalURL, nil
+			}
+			if hasYouTubeMarker(s) {
+				if hasUnavailable(s) {
+					return resp.StatusCode, buf, finalURL, nil
+				}
+				isPremium := strings.Contains(s, "YouTube Premium") || strings.Contains(s, "YouTube and YouTube Music ad-free")
+				if m := reYouTubeGL.FindSubmatch(buf); len(m) > 1 && (string(m[1]) == "CN" || (isPremium && len(buf) >= minPremiumScanBytes)) {
+					return resp.StatusCode, buf, finalURL, nil
+				}
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return resp.StatusCode, buf, finalURL, nil
+			}
+			// 已拿到明确挑战页或无会员声明时，对端提前断流不抹掉已确证证据。
+			if len(buf) > 0 {
+				s := string(buf)
+				if hasChallenge(strings.ToLower(s)) || (hasYouTubeMarker(s) && hasUnavailable(s)) {
+					return resp.StatusCode, buf, finalURL, nil
+				}
+			}
+			return resp.StatusCode, buf, finalURL, readErr
+		}
+	}
+	return resp.StatusCode, buf, finalURL, nil
+}
+
 func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(5)
 	headers := map[string]string{
 		"Accept-Language": "en-US,en;q=0.9",
 		"Cookie":          "YSC=BiCUU3-5Gdk; CONSENT=YES+cb.20220301-11-p0.en+FX+700; GPS=1",
 	}
-	// YouTube Premium 完整 HTML 约 1.0~1.2MB，关键词位于 840KB~920KB 处，上限需设为 1.6MB
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://www.youtube.com/premium", headers, nil, 1600*1024)
+	code, body, finalURL, err := readYouTubePremium(ctx, cli, headers)
 	if err != nil {
 		return fmtErr(err)
 	}
 	if code != http.StatusOK {
-		return fmtErr(fmt.Errorf("YouTube HTTP %d，无法判断地区限制", code))
+		return fmtErrReason("http_error", fmt.Errorf("YouTube HTTP %d，无法判断地区限制", code))
 	}
 
 	bodyStr := string(body)
 	lowerBody := strings.ToLower(bodyStr)
 	if strings.Contains(lowerBody, "cf_chl") || strings.Contains(lowerBody, "just a moment") {
-		return fmtErr(fmt.Errorf("YouTube 返回验证页，无法确认可用性"))
+		return fmtErrReason("challenge", fmt.Errorf("YouTube 返回验证页，无法确认可用性"))
 	}
 	u, parseErr := url.Parse(finalURL)
 	if parseErr != nil || !strings.EqualFold(u.Hostname(), "www.youtube.com") {
-		return fmtErr(fmt.Errorf("YouTube 重定向到其他站点，无法确认可用性"))
+		return fmtErrReason("foreign_redirect", fmt.Errorf("YouTube 重定向到其他站点，无法确认可用性"))
 	}
 
 	// 通用营销文字或地区码不能证明这是有效的 YouTube Premium 页面。
@@ -333,13 +425,13 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 		region = string(m[1])
 	}
 	if region == "CN" {
-		return fmtErr(fmt.Errorf("YouTube 地区码不能单独证明限制"))
+		return fmtErrReason("insufficient_evidence", fmt.Errorf("YouTube 地区码不能单独证明限制"))
 	}
 
 	if isNotAvailable && isYouTubePage {
 		if gCountry := env.GetGoogleCountry(ctx); gCountry != "" {
 			if gCountry == "CN" {
-				return fmtErr(fmt.Errorf("YouTube 地区码不能单独证明限制"))
+				return fmtErrReason("insufficient_evidence", fmt.Errorf("YouTube 地区码不能单独证明限制"))
 			}
 			if region == "" {
 				region = gCountry
@@ -348,11 +440,11 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 		if region != "" {
 			return Result{Status: StatusUnlocked, Region: region, Note: "无会员"}
 		}
-		return fmtErr(fmt.Errorf("YouTube 页面缺少可用性证据"))
+		return fmtErrReason("insufficient_evidence", fmt.Errorf("YouTube 页面缺少可用性证据"))
 	}
 
 	if !isPremium {
-		return fmtErr(fmt.Errorf("YouTube 页面缺少可用性证据"))
+		return fmtErrReason("insufficient_evidence", fmt.Errorf("YouTube 页面缺少可用性证据"))
 	}
 	if region == "" {
 		region = env.GetGoogleCountry(ctx)
@@ -372,17 +464,17 @@ func detectTikTok(ctx context.Context, env *SharedEnv) Result {
 	if code != http.StatusOK || strings.Contains(lowerURL, "/login") ||
 		strings.Contains(lower, "access denied") || strings.Contains(lower, "verify to continue") ||
 		strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-		return fmtErr(fmt.Errorf("TikTok 响应受限或需要验证，无法确认可用性"))
+		return fmtErrReason("challenge", fmt.Errorf("TikTok 响应受限或需要验证，无法确认可用性"))
 	}
 	if m := reTikTokRegion.FindSubmatch(body); len(m) > 1 {
 		reg := string(m[1])
 		if reg == "CN" || reg == "HK" || reg == "IN" {
-			return fmtErr(fmt.Errorf("TikTok 地区 %s 需进一步确认，地区码不构成限制证据", reg))
+			return fmtErrReason("insufficient_evidence", fmt.Errorf("TikTok 地区 %s 需进一步确认，地区码不构成限制证据", reg))
 		}
 		return fmtUnlocked(reg)
 	}
 	// trace 只提供边缘地区，不足以证明 TikTok 内容可用。
-	return fmtErr(fmt.Errorf("TikTok 页面没有有效地区证据"))
+	return fmtErrReason("insufficient_evidence", fmt.Errorf("TikTok 页面没有有效地区证据"))
 }
 
 var reSpotifyLocPath = regexp.MustCompile(`spotify\.com/([a-z]{2})(?:-[a-z]+)?/(?:premium|signup)`)

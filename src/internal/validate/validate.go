@@ -30,6 +30,7 @@ const (
 	LevelInfo               // 优化建议
 )
 
+// String 供测试及调试以 %s / %v 打印可读级别（go vet printf 检查依赖此方法）。
 func (l Level) String() string {
 	switch l {
 	case LevelError:

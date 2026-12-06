@@ -94,6 +94,79 @@ func (r Result) Outcome() string {
 	}
 }
 
+// UncertainCategory 把「未确认」（既非明确解锁也非明确锁区）的结果归为稳定的短标签：
+// 超时 / 风控 / 请求失败 / 证据不足。已确认（√ / × / 有效值）或已取消返回空串。
+func (r Result) UncertainCategory() string {
+	if r.Status == StatusUnlocked || r.Status == StatusLocked || r.Status == StatusSkipped {
+		return ""
+	}
+	if r.RawValue != "" && r.RawValue != "-" && r.RawValue != "未知" {
+		return ""
+	}
+	if errors.Is(r.Err, context.Canceled) {
+		return ""
+	}
+	switch normalizeUncertainReason(r) {
+	case "timeout":
+		return "超时"
+	case "challenge":
+		return "风控"
+	case "request_error":
+		return "请求失败"
+	default:
+		return "证据不足"
+	}
+}
+
+// normalizeUncertainReason 把各检测器的 snake_case Reason 与底层错误统一归并为
+// timeout / challenge / request_error / insufficient_evidence 四类。
+func normalizeUncertainReason(r Result) string {
+	switch r.Reason {
+	case "timeout":
+		return "timeout"
+	case "challenge", "bot_detected", "forbidden_ambiguous", "api_forbidden_ambiguous", "rate_limited", "challenge_or_forbidden":
+		return "challenge"
+	case "request_error", "http_error", "foreign_redirect":
+		return "request_error"
+	}
+	if r.Err != nil {
+		if errors.Is(r.Err, errIPIntelUnavailable) {
+			return "request_error"
+		}
+		if errors.Is(r.Err, context.DeadlineExceeded) {
+			return "timeout"
+		}
+		var netErr net.Error
+		if errors.As(r.Err, &netErr) {
+			if netErr.Timeout() {
+				return "timeout"
+			}
+			return "request_error"
+		}
+		if errors.Is(r.Err, io.ErrUnexpectedEOF) || errors.Is(r.Err, io.EOF) ||
+			errors.Is(r.Err, syscall.ECONNRESET) || errors.Is(r.Err, syscall.ECONNREFUSED) {
+			return "request_error"
+		}
+		msg := strings.ToLower(r.Err.Error())
+		for _, tok := range []string{"429", "too many requests", "rate limit", "403", "forbidden", "access denied", "just a moment", "cf_chl", "captcha", "robot", "verify to continue", "验证", "受限", "风控", "/login"} {
+			if strings.Contains(msg, tok) {
+				return "challenge"
+			}
+		}
+		for _, tok := range []string{"timeout", "deadline exceeded", "超时"} {
+			if strings.Contains(msg, tok) {
+				return "timeout"
+			}
+		}
+		for _, tok := range []string{"http ", "重定向", "redirect", "连接", "tls", "eof", "reset", "refused"} {
+			if strings.Contains(msg, tok) {
+				return "request_error"
+			}
+		}
+	}
+	return "insufficient_evidence"
+}
+
 // PlatformDef 平台检测器定义
 type PlatformDef struct {
 	ID         string
@@ -429,7 +502,18 @@ func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv,
 
 		attemptCtx, cancel := context.WithTimeout(parentCtx, timeout)
 		res := def.Detect(attemptCtx, env)
+		attemptExpired := attemptCtx.Err() == context.DeadlineExceeded && parentCtx.Err() == nil
 		cancel()
+
+		if res.Status != StatusUnlocked && res.Status != StatusLocked && res.Status != StatusSkipped &&
+			(res.RawValue == "" || res.RawValue == "-" || res.RawValue == "未知") {
+			// 单平台时间窗耗尽而节点总预算仍存活时，即便底层把错误包成了非 Timeout 的 OpError，也应归为超时。
+			if attemptExpired && (res.Reason == "" || res.Reason == "request_error" || res.Reason == "http_error") {
+				res.Reason = "timeout"
+			} else if res.Reason == "" {
+				res.Reason = normalizeUncertainReason(res)
+			}
+		}
 
 		last = res
 		if res.Err == nil || !isTransientNetError(res.Err) {
@@ -557,4 +641,8 @@ func fmtLockedReason(reason, evidence string) Result {
 
 func fmtErr(err error) Result {
 	return Result{Status: StatusError, Err: err}
+}
+
+func fmtErrReason(reason string, err error) Result {
+	return Result{Status: StatusError, Reason: reason, Err: err}
 }
