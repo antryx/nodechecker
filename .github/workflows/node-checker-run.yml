@@ -216,6 +216,11 @@ jobs:
 
           pathlib.Path("issue-body.md").write_text("\n".join(parts), encoding="utf-8")
           PY
+          # 结果 Issue 只是最新一期的快照：先关闭上一期，避免每次都堆一条。
+          # 诊断 trace / CSV 另有 artifact 留存，关闭不影响追溯。
+          for old in $(gh issue list --state open --search "Node Checker 结果 in:title" --json number --jq '.[].number'); do
+            gh issue close "$old" --comment "已有更新一期结果，此条自动归档。" || true
+          done
           gh issue create \
             --title "Node Checker 结果 $(date -u '+%Y-%m-%d %H:%M UTC')" \
             --body-file issue-body.md
