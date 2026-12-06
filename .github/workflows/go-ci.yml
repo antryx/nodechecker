@@ -78,4 +78,9 @@ jobs:
               printf '\n```\n'
             done
           } > "$RUNNER_TEMP/ci-feedback.md"
+          # 上一次的失败 Issue 已有结论（成功跑过或已修复），先关掉再开新的，
+          # 避免每次失败都累积一条永远 OPEN 的记录。
+          for old in $(gh issue list --state open --search "Go CI failure in:title" --json number --jq '.[].number'); do
+            gh issue close "$old" --comment "后续 CI 运行已重新执行（当前失败见新 Issue），此条归档。" || true
+          done
           gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
