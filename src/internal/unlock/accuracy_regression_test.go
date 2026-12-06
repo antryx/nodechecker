@@ -143,16 +143,15 @@ func TestAccuracyClaudeAPIFallback(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var calls int
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				// 第一次（网页）先返回挑战；之后的 API 请求按用例模拟。
-				if calls == 1 {
-					w.WriteHeader(http.StatusOK)
-					_, _ = io.WriteString(w, tc.web)
+				// 按路径分流：API 探针打 /v1/messages，网页通道打 /login 与
+				// /cdn-cgi/trace；web 用例的正文只在网页请求上返回。
+				if r.URL.Path == "/v1/messages" {
+					tc.api(w)
 					return
 				}
-				tc.api(w)
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, tc.web)
 			}))
 			defer srv.Close()
 			tr := &http.Transport{
