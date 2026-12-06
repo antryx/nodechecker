@@ -155,12 +155,34 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 		}
 	}
 
+	// 先导航到具体剧集播放页：WAF 会校验 AJAX 接口必须来自 animeVideo.php 会话路径，
+	// 直接用首页作为 Referer 裸调 getdeviceid.php / token.php 会被判异常流量返回 403。
+	videoURL := "https://ani.gamer.com.tw/animeVideo.php?sn=" + url.QueryEscape(sn)
+	videoHeaders := map[string]string{
+		"User-Agent":                defaultDesktopUA,
+		"Accept":                    homeHeaders["Accept"],
+		"Accept-Language":           secHeaders["Accept-Language"],
+		"Referer":                   "https://ani.gamer.com.tw/",
+		"Sec-Ch-Ua":                 secHeaders["Sec-Ch-Ua"],
+		"Sec-Ch-Ua-Mobile":          secHeaders["Sec-Ch-Ua-Mobile"],
+		"Sec-Ch-Ua-Platform":        secHeaders["Sec-Ch-Ua-Platform"],
+		"Sec-Fetch-Dest":            "document",
+		"Sec-Fetch-Mode":            "navigate",
+		"Sec-Fetch-Site":            "same-origin",
+		"Sec-Fetch-User":            "?1",
+		"Upgrade-Insecure-Requests": "1",
+	}
+	xhrReferer := "https://ani.gamer.com.tw/"
+	if code, _, _, videoErr := doRequestRead(ctx, cli, http.MethodGet, videoURL, videoHeaders, nil, 512*1024); videoErr == nil && code == http.StatusOK {
+		xhrReferer = videoURL
+	}
+
 	// 浏览器同源 XHR GET 不携带 Origin 头；多带 Origin 反而容易命中 WAF 异常请求规则。
 	headers := map[string]string{
 		"Accept":             "application/json, text/javascript, */*; q=0.01",
 		"Accept-Language":    secHeaders["Accept-Language"],
 		"User-Agent":         secHeaders["User-Agent"],
-		"Referer":            "https://ani.gamer.com.tw/",
+		"Referer":            xhrReferer,
 		"X-Requested-With":   "XMLHttpRequest",
 		"Sec-Ch-Ua":          secHeaders["Sec-Ch-Ua"],
 		"Sec-Ch-Ua-Mobile":   secHeaders["Sec-Ch-Ua-Mobile"],
@@ -171,19 +193,27 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 	}
 	_, devBody, _, err := regionalRequest(ctx, cli, http.MethodGet, "https://ani.gamer.com.tw/ajax/getdeviceid.php", headers, nil, 16*1024)
 	if err != nil {
-		return regionalError(err)
+		res := regionalError(err)
+		if res.Err != nil {
+			res.Err = fmt.Errorf("巴哈姆特 getdeviceid (referer=%s): %w", xhrReferer, res.Err)
+		}
+		return res
 	}
 	var dev struct {
 		DeviceID string `json:"deviceid"`
 	}
 	if json.Unmarshal(devBody, &dev) != nil || dev.DeviceID == "" {
-		return Result{Status: StatusError, Reason: "insufficient_evidence", Err: fmt.Errorf("响应缺少明确地区限制证据")}
+		return Result{Status: StatusError, Reason: "insufficient_evidence", Err: fmt.Errorf("巴哈姆特 getdeviceid 响应缺少设备 ID")}
 	}
 
 	tokURL := fmt.Sprintf("https://ani.gamer.com.tw/ajax/token.php?adID=89422&sn=%s&device=%s", url.QueryEscape(sn), url.QueryEscape(dev.DeviceID))
 	_, tokBody, _, err2 := regionalRequest(ctx, cli, http.MethodGet, tokURL, headers, nil, 16*1024)
 	if err2 != nil {
-		return regionalError(err2)
+		res := regionalError(err2)
+		if res.Err != nil {
+			res.Err = fmt.Errorf("巴哈姆特 token (sn=%s): %w", sn, res.Err)
+		}
+		return res
 	}
 	var token struct {
 		AnimeSN int    `json:"animeSn"`

@@ -605,7 +605,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		wg.Add(1)
 		go func(targetIP string) {
 			defer wg.Done()
-			wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, cli, targetIP)
+			wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, e.RootCtx, cli, targetIP)
 			if wCountry == "" && wNet == "" && wDescr == "" {
 				return
 			}
@@ -640,7 +640,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	// 若刚通过数据源 1/2 才拿到 IP（此前 initialIP 为空）且尚未查 WHOIS，补查一次 RIR 登记国；
 	// 若并发阶段已对同一 IP 查过，不在同一个 14s 窗口内立即重打一次限流/超时端点。
 	if !p.HasWHOIS && p.IP != "" && !(initialIP != "" && acceptProfileSourceIP(initialIP, p.IP)) {
-		wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, cli, p.IP)
+		wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, e.RootCtx, cli, p.IP)
 		if wCountry != "" || wNet != "" || wDescr != "" {
 			p.HasWHOIS = true
 			p.WHOISCountry = wCountry
@@ -732,30 +732,44 @@ func whoisPrefixKey(ip string) string {
 	return netip.PrefixFrom(addr, bits).Masked().String()
 }
 
-// cachedQueryRIPEStatWHOIS 对同一 /24（IPv6 /48）做单飞查询并仅缓存成功结果；
-// 等待中的其他节点可被各自 ctx 取消，失败结果立即逐出以便后续节点重试。
-func cachedQueryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
+// cachedQueryRIPEStatWHOIS 对同一 /24（IPv6 /48）做单飞查询并仅缓存成功结果。
+// waitCtx 只决定当前调用者等多久；实际查询绑定 sharedCtx（整轮 RootCtx）+ 8s 上限，
+// 避免首个调用者的单平台 10s 超时把同网段其他兄弟节点正在等待的共享查询一起取消。
+// 失败结果立即逐出以便后续节点重试。
+func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
+	if waitCtx == nil {
+		waitCtx = context.Background()
+	}
 	key := whoisPrefixKey(ip)
 	if key == "" {
-		return queryRIPEStatWHOIS(ctx, cli, ip)
+		return queryRIPEStatWHOIS(waitCtx, cli, ip)
 	}
 	actual, loaded := ripeWHOISCache.LoadOrStore(key, &cachedWHOIS{done: make(chan struct{})})
 	entry := actual.(*cachedWHOIS)
 	if !loaded {
-		defer close(entry.done)
-		entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(ctx, cli, ip)
-		entry.ok = entry.country != "" || entry.netname != "" || entry.descr != ""
-		if !entry.ok {
-			ripeWHOISCache.CompareAndDelete(key, entry)
+		if sharedCtx == nil {
+			sharedCtx = context.Background()
 		}
-	} else {
-		select {
-		case <-entry.done:
-		case <-ctx.Done():
+		go func() {
+			qctx, cancel := context.WithTimeout(sharedCtx, 8*time.Second)
+			defer cancel()
+			entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, cli, ip)
+			entry.ok = entry.country != "" || entry.netname != "" || entry.descr != ""
+			if !entry.ok {
+				ripeWHOISCache.CompareAndDelete(key, entry)
+			}
+			close(entry.done)
+		}()
+	}
+	select {
+	case <-entry.done:
+		if waitCtx.Err() != nil {
 			return "", "", ""
 		}
+		return entry.country, entry.netname, entry.descr
+	case <-waitCtx.Done():
+		return "", "", ""
 	}
-	return entry.country, entry.netname, entry.descr
 }
 
 func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int {

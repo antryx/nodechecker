@@ -286,12 +286,17 @@ func TestBahamutHomepageWarmupDynamicSNAndNoOrigin(t *testing.T) {
 			sawHomepage.Store(true)
 			http.SetCookie(w, &http.Cookie{Name: "waf_sess", Value: "ok", Path: "/"})
 			_, _ = io.WriteString(w, `<a href="animeVideo.php?sn=41234">在播新番</a>`)
+		case "/animeVideo.php":
+			http.SetCookie(w, &http.Cookie{Name: "video_sess", Value: "v-ok", Path: "/"})
+			_, _ = io.WriteString(w, `<html>player</html>`)
 		case "/ajax/getdeviceid.php":
-			if r.Header.Get("Origin") != "" {
+			if r.Header.Get("Origin") != "" || r.Referer() != "https://ani.gamer.com.tw/animeVideo.php?sn=41234" {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			if c, err := r.Cookie("waf_sess"); err != nil || c.Value != "ok" {
+			c1, e1 := r.Cookie("waf_sess")
+			c2, e2 := r.Cookie("video_sess")
+			if e1 != nil || c1.Value != "ok" || e2 != nil || c2.Value != "v-ok" {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}

@@ -592,7 +592,7 @@ func TestM3RIPEStatWHOISPerInetnumAndPrefixSingleflight(t *testing.T) {
 		wg.Add(1)
 		go func(i int, ip string) {
 			defer wg.Done()
-			results[i].c, results[i].n, results[i].d = cachedQueryRIPEStatWHOIS(context.Background(), cli, ip)
+			results[i].c, results[i].n, results[i].d = cachedQueryRIPEStatWHOIS(context.Background(), nil, cli, ip)
 		}(i, ip)
 	}
 	wg.Wait()
@@ -615,10 +615,10 @@ func TestM3RIPEStatWHOISPerInetnumAndPrefixSingleflight(t *testing.T) {
 	}))
 	before := ripeHits.Load()
 	failCli := &http.Client{Transport: failTr}
-	if c, _, _ := cachedQueryRIPEStatWHOIS(context.Background(), failCli, "192.0.2.1"); c != "" {
+	if c, _, _ := cachedQueryRIPEStatWHOIS(context.Background(), nil, failCli, "192.0.2.1"); c != "" {
 		t.Fatalf("expected empty country, got %q", c)
 	}
-	_, _, _ = cachedQueryRIPEStatWHOIS(context.Background(), failCli, "192.0.2.2")
+	_, _, _ = cachedQueryRIPEStatWHOIS(context.Background(), nil, failCli, "192.0.2.2")
 	if got := ripeHits.Load() - before; got != 2 {
 		t.Fatalf("empty WHOIS result must not be cached: hits delta = %d, want 2", got)
 	}
@@ -685,5 +685,42 @@ func TestM3AttemptTimeoutNotOverriddenByRootCtx(t *testing.T) {
 	}
 	if p == nil || p.Attribution != "-" {
 		t.Fatalf("timed-out attempt should return empty profile, got %+v", p)
+	}
+}
+
+func TestM3WHOISSingleflightSurvivesFirstCallerCancel(t *testing.T) {
+	const prefix = "198.18.0.0/24"
+	ripeWHOISCache.Delete(prefix)
+	t.Cleanup(func() { ripeWHOISCache.Delete(prefix) })
+	var hits atomic.Int32
+	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(200 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"inetnum","value":"198.18.0.0 - 198.18.0.255"},{"key":"country","value":"JP"},{"key":"netname","value":"SHARED-JP"}]]}}`)
+	}))
+	cli := &http.Client{Transport: tr}
+	rootCtx := context.Background()
+
+	firstCtx, cancelFirst := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancelFirst()
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		c, _, _ := cachedQueryRIPEStatWHOIS(firstCtx, rootCtx, cli, "198.18.0.41")
+		if c != "" {
+			t.Errorf("timed-out first caller should not receive result, got %q", c)
+		}
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	// 第二个兄弟节点拥有充足时间：不应被首个调用者的 60ms 超时连坐取消
+	c, n, _ := cachedQueryRIPEStatWHOIS(context.Background(), rootCtx, cli, "198.18.0.49")
+	<-firstDone
+	if c != "JP" || n != "SHARED-JP" {
+		t.Fatalf("sibling got (%q, %q), want (JP, SHARED-JP)", c, n)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("WHOIS hits = %d, want 1", got)
 	}
 }
