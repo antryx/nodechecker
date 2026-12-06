@@ -42,11 +42,14 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   run-checker:
     if: ${{ !inputs.build_package }}
+    # 仅本 job 需要向仓库创建 issue 发布结果（最小权限）
+    permissions:
+      contents: read
+      issues: write
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -167,8 +170,8 @@ jobs:
               parts += ["```", ""]
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
-          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut"}
-          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence"}
+          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error"}
           allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
@@ -183,6 +186,23 @@ jobs:
           if summary:
               parts += ["### 重点服务诊断汇总", "", "```text"]
               parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(summary.items())]
+              parts += ["```", ""]
+
+          # Gemini 页面地区分布：统计检测器写入 trace 的页面地区（ISO-3）与
+          # 落地国家（ISO-2）的组合，用于区分「出口 IP 被 Google 定位到封锁区」
+          # 与「检测器解析/标记失配」两类原因。
+          greg = collections.Counter()
+          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
+              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              landing = data.get("landing_country") or "-"
+              for item in data.get("unlock", []):
+                  if item.get("platform") != "gemini":
+                      continue
+                  region = item.get("page_region") or item.get("region") or "-"
+                  greg[(item.get("outcome", "unknown"), item.get("reason") or "-", landing, region)] += 1
+          if greg:
+              parts += ["### Gemini 页面地区分布（outcome reason 落地 页面地区）", "", "```text"]
+              parts += [f"{outcome} {reason} {landing} {region}: {count}" for (outcome, reason, landing, region), count in sorted(greg.items())]
               parts += ["```", ""]
 
           timing = pathlib.Path("comparison-timing.txt")
@@ -202,7 +222,7 @@ jobs:
 
       - name: Upload result artifact
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: node-checker-result
           path: |
@@ -216,7 +236,7 @@ jobs:
       # them in a separate, short-lived artifact only when explicitly enabled.
       - name: Upload diagnostic logs
         if: ${{ always() && inputs.diagnostics }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: node-checker-diagnostics
           path: crash-logs/
@@ -273,7 +293,7 @@ jobs:
           cat node-checker-windows.zip.sha256
 
       - name: Upload package as workflow artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: node-checker-windows-package
           path: |

@@ -40,6 +40,7 @@ type Result struct {
 	Evidence     string // 简短、非敏感的判断依据，不包含响应体或凭据
 	Reason       string // 诊断原因分类，不改变 CSV 的解锁状态
 	RegionSource string // 地区证据来源
+	PageRegion   string // 诊断用：页面自报地区码（仅写入 trace，不参与 CSV 输出）
 	RawValue     string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
 	Err          error
 }
@@ -230,10 +231,6 @@ type SharedEnv struct {
 	RootCtx        context.Context
 	LandingIP      string
 	LandingCountry string
-	// DistinguishNetflixOriginals 已弃用：没有任何检测器读取它，
-	// 字段仅为回归测试确认该开关无效而保留，运行时不再赋值。
-	// （Netflix 检测器现通过显式探针自制剧标题来分级「仅自制」，不依赖此开关。）
-	DistinguishNetflixOriginals bool
 	// IPApiURL ip-api.com 兼容端点（为空时回退到免费明文 HTTP 端点）
 	IPApiURL string
 	// IPHTTPSURL 免费 HTTPS 伴生查询端点（"off" 关闭；为空回退到 ipinfo.io 默认）
@@ -254,8 +251,8 @@ type SharedEnv struct {
 	chatGPTLoc     string
 }
 
-// NewClient 基于当前节点连接池创建指定超时的 HTTP 客户端
-func (e *SharedEnv) NewClient(timeout time.Duration, maxRedirects int) *http.Client {
+// NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。
+func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
 	if maxRedirects <= 0 {
 		maxRedirects = 5
 	}
@@ -263,8 +260,9 @@ func (e *SharedEnv) NewClient(timeout time.Duration, maxRedirects int) *http.Cli
 		Transport: e.BaseTransport,
 		// 注意：这里刻意不设置 http.Client.Timeout。
 		//
-		// 原因：调用方检测器普遍传入硬编码的 10s/12s，而外层
-		// detectWithRetry 已经用 unlock.timeout_sec 建立了 attemptCtx。
+		// 原因：外层 detectWithRetry 已经用 unlock.timeout_sec 建立了
+		// attemptCtx；检测器若再硬编码 10s/12s 的 Client.Timeout，两个
+		// 时限取最小值，用户调大 timeout_sec 时会被硬编码值抢先超时。
 		// http.Client.Timeout 是「整个请求的总时限」，会与 ctx 取最小值——
 		// 于是用户把 timeout_sec 调大（如 20s）时，会被这里的 10s 抢先超时，
 		// 配置静默失效。改为只依赖 ctx 超时后：
@@ -286,7 +284,7 @@ var reGooglePoliciesAlpha3 = regexp.MustCompile(`\d,\d,200,"([A-Z]{3})"`)
 // GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 YouTube / Gemini 共享）
 func (e *SharedEnv) GetGoogleCountry(ctx context.Context) string {
 	e.googleOnce.Do(func() {
-		cli := e.NewClient(8*time.Second, 5)
+		cli := e.NewClient(5)
 		_, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://policies.google.com/terms?hl=en-US", nil, nil, 512*1024)
 		if err != nil {
 			return
@@ -319,7 +317,7 @@ func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
 		pending := make(chan struct{})
 		e.chatGPTPending = pending
 		e.chatGPTMu.Unlock()
-		cli := e.NewClient(8*time.Second, 3)
+		cli := e.NewClient(3)
 		loc := fetchCFTraceLoc(ctx, cli, "https://chatgpt.com/cdn-cgi/trace")
 		if ctx.Err() != nil || !validOpenAIRegion(loc) {
 			loc = ""

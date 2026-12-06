@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/biter777/countries"
 	"github.com/goccy/go-json"
@@ -32,11 +31,22 @@ var geminiBlockedAlpha3 = map[string]bool{
 	"CUB": true, "IRN": true, "PRK": true, "SYR": true,
 }
 
+// 与 geminiBlockedAlpha3 一一对应的 ISO-2 集合，用于与落地国家（ISO-2）
+// 比较「是否封锁」属性，避免依赖区域代码库的 alpha2 查询接口。
+var geminiBlockedAlpha2 = map[string]bool{
+	"CN": true, "RU": true, "BY": true,
+	"CU": true, "IR": true, "KP": true, "SY": true,
+}
+
 var (
 	reGeminiRegion    = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
-	reGeminiEdHLke    = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
-	reGeminiXgpeRd    = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
 	reGeminiRegionAlt = regexp.MustCompile(`,2,1,200,"([A-Z]{3})"`)
+	// 旧数组格式：[45700351,null,true,null,null,null,"edHLke"]
+	reGeminiEdHLke = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
+	reGeminiXgpeRd = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
+	// 新 JSON 映射表格式（2026-12 起线上实际格式）：\"45700351\":true
+	reGeminiEdHLkeJSON = regexp.MustCompile(`\\?"45700351\\?"\s*:\s*(true|false)`)
+	reGeminiXgpeRdJSON = regexp.MustCompile(`\\?"45631641\\?"\s*:\s*(true|false)`)
 )
 
 func init() {
@@ -74,7 +84,7 @@ func init() {
 
 // detectChatGPTWeb 检测 ChatGPT 网页端合规与区域可用性
 func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	code, body, _, err := doRequestRead(
 		ctx,
 		cli,
@@ -181,7 +191,7 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 
 // detectChatGPTAndroid 模拟官方 ChatGPT Android 客户端检测原生 App 可用性
 func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	headers := map[string]string{
 		"User-Agent":       "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro Build/UQ1A.240205.004) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 ChatGPT/1.2024.317",
 		"Accept":           "application/json",
@@ -222,7 +232,7 @@ func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
 
 // detectChatGPTIOS 模拟官方 ChatGPT iOS 客户端检测原生 App 可用性（复用并增强 subs-check-pro 逻辑）
 func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	headers := map[string]string{
 		"User-Agent":       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ChatGPT/3.0",
 		"Accept":           "application/json",
@@ -264,8 +274,12 @@ func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
 
 // detectGemini 检测 Google Gemini 可用性与三位地区码（含 /sorry/ 风控自动降级校准）。
 // 先探 /app 应用页（政策数据与功能标记更完整），不结论时回退根路径复核。
-// 判定纪律：地区特征码本身不是可用性证据，解锁仍要求功能标记为真；
-// 政策地区落在封锁名单且标记不为真时才判明确限制；标记矛盾/缺失/风控页保持未知。
+// 判定纪律：
+//   - 页面政策地区是主证据：不在封锁名单（CHN/RUS/BLR/CUB/IRN/PRK/SYR）即判可用；
+//     页面明确声明本地区不可用时判限制。
+//   - 功能标记（edHLke / XgpeRd）只用于「封锁名单内」识别可能已解封，不是判可用的前提
+//     （EU 等支持地区该标记本就为假，旧实现要求标记为真导致 √ 恒为 0）。
+//   - 验证页（/sorry/）、Cloudflare 挑战、地区缺失或证据冲突一律保持未知，不猜结论。
 func detectGemini(ctx context.Context, env *SharedEnv) Result {
 	// 双页并发探测：结论合并优先级不变，但总耗时约等于单页（与单请求超时契约一致）。
 	targets := []string{"https://gemini.google.com/app", "https://gemini.google.com/"}
@@ -319,7 +333,13 @@ type geminiPageOutcome struct {
 }
 
 func geminiInconclusive(reason string, err error) geminiPageOutcome {
-	return geminiPageOutcome{result: Result{Status: StatusError, Reason: reason, Err: err}}
+	return geminiInconclusiveRegion(reason, "", err)
+}
+
+// geminiInconclusiveRegion 在不确定结论里保留页面自报地区，供诊断统计
+// 「页面地区 vs 落地地区」分布；该字段不参与 CSV 输出。
+func geminiInconclusiveRegion(reason, pageRegion string, err error) geminiPageOutcome {
+	return geminiPageOutcome{result: Result{Status: StatusError, Reason: reason, PageRegion: pageRegion, Err: err}}
 }
 
 func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiPageOutcome {
@@ -358,37 +378,72 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 	}
 
 	region := ""
+	regionFromAlt := false
 	if m := reGeminiRegion.FindSubmatch(body); len(m) > 1 {
 		region = string(m[1])
 	} else if m := reGeminiRegionAlt.FindSubmatch(body); len(m) > 1 {
 		region = string(m[1])
+		regionFromAlt = true
 	}
 	if region == "" {
 		return geminiInconclusive("no_region", fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
 	}
 	country := countries.ByName(region)
 	if country == countries.Unknown || country.Alpha3() != region {
-		return geminiInconclusive("invalid_region", fmt.Errorf("Gemini 页面地区代码无效"))
+		return geminiInconclusiveRegion("invalid_region", region, fmt.Errorf("Gemini 页面地区代码无效"))
 	}
 
-	edTrue := geminiFlagTrue(reGeminiEdHLke, body) || strings.Contains(lowerBody, "45700351,null,true")
-	edFalse := geminiFlagFalse(reGeminiEdHLke, body)
-	xgTrue := geminiFlagTrue(reGeminiXgpeRd, body) || strings.Contains(lowerBody, "45631641,null,true")
-	xgFalse := geminiFlagFalse(reGeminiXgpeRd, body)
+	edTrue := geminiFlagTrueAny(reGeminiEdHLke, reGeminiEdHLkeJSON, body)
+	xgTrue := geminiFlagTrueAny(reGeminiXgpeRd, reGeminiXgpeRdJSON, body)
 
-	if geminiBlockedAlpha3[region] {
-		if edTrue && xgTrue {
-			return geminiInconclusive("suspect_region", fmt.Errorf("Gemini 地区 %s 在封锁名单但功能标记均为真，可能已解封，需进一步确认", region))
-		}
-		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面政策地区在封锁名单且功能标记不为真", Reason: "policy_region_blocked"}}
+	// 页面明确给出「本地区不可用」文案时直接判限制（无需地区名单配合）。
+	if geminiUnavailableText(lowerBody) {
+		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面明确声明该地区不可用", Reason: "policy_region_blocked", RegionSource: "gemini_page"}}
 	}
-	if edFalse || xgFalse {
-		return geminiInconclusive("contradictory_flags", fmt.Errorf("Gemini 页面功能标记不明确"))
+
+	// 备用正则提取的地区证据较弱：若它与落地国家在「是否封锁地区」上冲突，
+	// 视为地区证据不一致而非直接定性（实测曾出现落地 IT 却提取到封锁区代码，
+	// 导致整批节点被误判 ×）。主正则提取结果与落地不一致时仍按页面证据判定。
+	landingAlpha2 := strings.ToUpper(strings.TrimSpace(env.LandingCountry))
+	if regionFromAlt && landingAlpha2 != "" && landingAlpha2 != "-" && landingAlpha2 != country.Alpha2() &&
+		geminiBlockedAlpha3[region] != geminiBlockedAlpha2[landingAlpha2] {
+		return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 页面地区 %s 与落地国家 %s 在封锁属性上不一致", region, landingAlpha2))
+	}
+
+	if !geminiBlockedAlpha3[region] {
+		// 支持地区：页面政策地区已由 Google 按出口 IP 给出，本身即可用性证据；
+		// 功能标记不是可用性前提（EU 等地区该标记本就为 false，早期实现据此
+		// 要求标记为真，导致支持地区整片判不出 √，实测 √ 恒为 0）。
+		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusUnlocked, Region: region, Evidence: "页面政策地区在支持名单；匿名页面正常返回", RegionSource: "gemini_page"}}
+	}
+
+	// 封锁名单内：功能标记只用于识别「可能已解封」，不作为判 × 的前提。
+	if edTrue && xgTrue {
+		return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 地区 %s 在封锁名单但两项功能标记均为真，可能已解封，需进一步确认", region))
 	}
 	if edTrue || xgTrue {
-		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusUnlocked, Region: region, Evidence: "Gemini 页面功能标记为真；未验证登录和对话"}}
+		// 仅一项为真、另一项为假：政策地区与功能标记证据冲突，保持未知。
+		return geminiInconclusiveRegion("contradictory_flags", region, fmt.Errorf("Gemini 地区 %s 在封锁名单但功能标记证据不一致", region))
 	}
-	return geminiInconclusive("missing_flags", fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
+	return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面政策地区在封锁名单且功能标记未显示已开放", Reason: "policy_region_blocked", RegionSource: "gemini_page"}}
+}
+
+// geminiUnavailableText 页面按已知格式声明「Gemini 在本地区不可用」。
+// 仅匹配 Gemini 专属文案，避免把通用 "not available in your country" 误当依据。
+func geminiUnavailableText(lowerBody string) bool {
+	for _, marker := range []string{
+		"gemini isn't available in your country",
+		"gemini is not available in your country",
+		"gemini isn't available in your region",
+		"gemini is not available in your region",
+		"gemini isn't available in this country",
+		"gemini is not available in this country",
+	} {
+		if strings.Contains(lowerBody, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func geminiFlagTrue(re *regexp.Regexp, body []byte) bool {
@@ -396,14 +451,100 @@ func geminiFlagTrue(re *regexp.Regexp, body []byte) bool {
 	return len(m) > 1 && string(m[1]) == "true"
 }
 
-func geminiFlagFalse(re *regexp.Regexp, body []byte) bool {
-	m := re.FindSubmatch(body)
-	return len(m) > 1 && string(m[1]) == "false"
+// geminiFlagTrueAny 同时兼容两种页面格式：旧数组式 [45700351,null,true,...]
+// 与 2026-12 起线上实际使用的 JSON 映射表 \"45700351\":true。任一格式给出
+// true 即为真；标记缺失或为假都按「未显示已开放」处理（只有 true 才改变判定）。
+func geminiFlagTrueAny(arrayRe, jsonRe *regexp.Regexp, body []byte) bool {
+	return geminiFlagTrue(arrayRe, body) || geminiFlagTrue(jsonRe, body)
 }
+
+// Claude API 地区探针（不经过 claude.ai 的 Cloudflare 人机验证）
+//
+// 背景：claude.ai/login 对数据中心出口经常返回 CF 验证页（just a moment / cf_chl），
+// 原始 HTML 里没有任何地区证据，只能记「未知」。而 api.anthropic.com 走同一份
+// Anthropic 支持地区名单（Claude.ai / Claude Code / API 共用），且该端点不做人机
+// 验证：无凭据请求在支持地区返回 401 authentication_error，在不支持地区返回
+// 403（not available in your region）。因此用无凭据 API 请求即可独立判定地区。
+const (
+	claudeAPIURL = "https://api.anthropic.com/v1/messages"
+	// claudeAPIProbeBody 故意留空 messages：无凭据时先被鉴权拦截（401），
+	// 不会真正消耗模型调用；不支持地区则在边缘就被 403 拦下。
+	claudeAPIProbeBody = `{"model":"claude-3-5-haiku-latest","max_tokens":1,"messages":[]}`
+)
+
+// probeClaudeAPIRegion 用无凭据 API 请求判定 Claude 支持地区。
+// 返回值：StatusUnlocked（支持地区）/ StatusLocked（不支持地区）/ StatusError（证据不足）。
+func probeClaudeAPIRegion(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewClient(3)
+	headers := map[string]string{
+		"Content-Type":      "application/json",
+		"anthropic-version": "2023-06-01",
+		"User-Agent":        claudeCodeUserAgent,
+	}
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodPost, claudeAPIURL, headers, strings.NewReader(claudeAPIProbeBody), 64*1024)
+	if err != nil {
+		return Result{Status: StatusError, Reason: "request_error", Err: err}
+	}
+	if u, parseErr := url.Parse(finalURL); parseErr != nil || !strings.EqualFold(u.Hostname(), "api.anthropic.com") {
+		return Result{Status: StatusError, Reason: "foreign_redirect", Err: fmt.Errorf("Claude API 重定向到其他站点，无法确认可用性")}
+	}
+	lower := strings.ToLower(string(body))
+	landing := strings.ToUpper(strings.TrimSpace(env.LandingCountry))
+
+	// 不支持地区：Anthropic 边缘直接返 403，正文含地区字样。
+	if code == http.StatusForbidden &&
+		(strings.Contains(lower, "not available in your region") ||
+			strings.Contains(lower, "unsupported_country_region_territory") ||
+			strings.Contains(lower, "unsupported region") ||
+			strings.Contains(lower, "not supported in your")) {
+		return Result{Status: StatusLocked, Region: landing, Evidence: "Claude API 边缘返回地区不支持", Reason: "api_region_blocked", RegionSource: "anthropic_api"}
+	}
+	// 支持地区：鉴权在地区校验之后，因此无凭据也是 401（或带 authentication_error 的 400）。
+	if code == http.StatusUnauthorized ||
+		(code == http.StatusBadRequest && strings.Contains(lower, "authentication_error")) {
+		return Result{Status: StatusUnlocked, Region: landing, Evidence: "Claude API 允许该出口，返回鉴权错误而非地区限制", Reason: "api_region_allowed", RegionSource: "anthropic_api"}
+	}
+	// 403 但不是地区文案：可能是 WAF/风控，不能当地区结论。
+	if code == http.StatusForbidden {
+		return Result{Status: StatusError, Reason: "api_forbidden_ambiguous", Err: fmt.Errorf("Claude API 返回 403 但无地区证据")}
+	}
+	if code == http.StatusTooManyRequests {
+		return Result{Status: StatusError, Reason: "rate_limited", Err: fmt.Errorf("Claude API 返回 429，无法确认地区")}
+	}
+	return Result{Status: StatusError, Reason: "api_unexpected", Err: fmt.Errorf("Claude API HTTP %d，无法确认地区", code)}
+}
+
+// claudeCodeUserAgent 模拟 Claude Code 客户端；部分边缘策略对浏览器 UA 反而更严。
+const claudeCodeUserAgent = "claude-cli/2.0.0 (external, cli)"
 
 // detectClaude 检测 Anthropic Claude 区域解锁情况
 func detectClaude(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewBrowserClient(10*time.Second, 5)
+	res := detectClaudeWeb(ctx, env)
+	if res.Status != StatusError {
+		return res
+	}
+	// 只有「拿不到页面证据」的情况才换 API 端点复核；网络错误等仍按原样返回。
+	switch res.Reason {
+	case "challenge", "http_error", "invalid_response":
+	default:
+		return res
+	}
+	// api.anthropic.com 与 Claude.ai 共用同一份支持地区名单，且不做人机验证。
+	api := probeClaudeAPIRegion(ctx, env)
+	if api.Status == StatusError {
+		// API 也无结论时保留网页侧的原始原因，避免丢失诊断信息。
+		return res
+	}
+	if api.Status == StatusUnlocked {
+		api.Evidence = "Claude API 允许该出口（返回鉴权错误而非地区限制）；网页端被风控拦截未验证"
+		api.Note = "风控未验证"
+	}
+	return api
+}
+
+// detectClaudeWeb 走 claude.ai 网页登录页判定（会受人机验证影响）。
+func detectClaudeWeb(ctx context.Context, env *SharedEnv) Result {
+	cli := env.NewBrowserClient(5)
 	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
 	headers := map[string]string{
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -425,6 +566,7 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
 		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}
 	}
+
 	u, parseErr := url.Parse(finalURL)
 	trustedHost := parseErr == nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "claude.ai")
 	// claude.ai 的官方地区提示可能重定向到 claude.com 的专用页面。

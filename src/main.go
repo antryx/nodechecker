@@ -26,7 +26,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.10.4 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.10.5 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files         []string
@@ -360,6 +360,8 @@ func main() {
 	// 大量失败节点时集中落盘一份明细，方便反馈与自查
 	if sink.Enabled() && cfg.Advanced.CrashLog.CaptureNodeError {
 		var failedLines []string
+		// 按来源攒批后每来源只打开一次日志文件，避免逐节点开关文件。
+		failedBySource := make(map[*debuglog.Sink][]string)
 		for _, r := range reports {
 			if r.Alive {
 				continue
@@ -368,9 +370,12 @@ func main() {
 				r.Index, r.Name, r.Type, r.Server, redact.Source(r.Source), max(r.Attempts, 1), r.FailureKind, r.ErrorMsg)
 			failedLines = append(failedLines, line)
 			if child := sink.SourceForIndex(r.Index); child != sink {
-				if err := child.AppendFailed([]string{line}); err != nil {
-					fmt.Fprintf(os.Stderr, "[警告] 写入来源失败节点日志失败: %v\n", err)
-				}
+				failedBySource[child] = append(failedBySource[child], line)
+			}
+		}
+		for child, lines := range failedBySource {
+			if err := child.AppendFailed(lines); err != nil {
+				fmt.Fprintf(os.Stderr, "[警告] 写入来源失败节点日志失败: %v\n", err)
 			}
 		}
 		if err := sink.AppendFailed(failedLines); err != nil {

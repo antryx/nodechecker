@@ -480,7 +480,7 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	}
 
 	// 6. 最终兜底：从 HTML / Markdown 富文本中正则提取代理链接
-	if fb := FallbackExtractV2Ray(data, source); len(fb) > 0 {
+	if fb := FallbackExtractV2Ray(data); len(fb) > 0 {
 		return mapsToEntries(fb, source), nil
 	}
 
@@ -1069,7 +1069,7 @@ func ExtractClashProviderURLs(root map[string]any) []string {
 var reFallbackProxyLinks = regexp.MustCompile(`(?i)(?:vmess|vless|ss|ssr|trojan|hysteria2|hy2|hysteria|tuic|anytls|wireguard|wg|mieru|snell|socks5|socks5h|socks)://[^\s"'<>` + "`" + `\x00-\x1f]+`)
 
 // FallbackExtractV2Ray 从 HTML/Markdown 混排文本中正则提取代理分享链接（不去重、保序）
-func FallbackExtractV2Ray(data []byte, _ string) []map[string]any {
+func FallbackExtractV2Ray(data []byte) []map[string]any {
 	matches := reFallbackProxyLinks.FindAllString(string(data), -1)
 	if len(matches) == 0 {
 		return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,21 +42,134 @@ func TestAccuracyGeminiBoundaries(t *testing.T) {
 		want       Status
 	}{
 		{"empty", "", StatusError},
-		{"region only", `[1,null,null,1,2,"USA"]`, StatusError},
+		{"region only", `[1,null,null,1,2,"USA"]`, StatusUnlocked},
 		{"static restricted region", `[1,null,null,1,2,"CHN"]`, StatusLocked},
-		{"restricted region partial flag", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusLocked},
+		{"restricted region partial flag", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"restricted region suspect flags", `[1,null,null,1,2,"CHN"][45700351,null,true,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"partial flag", `45631641,null,true`, StatusError},
 		{"complete feature flag", `[1,null,null,1,2,"USA"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
-		{"contradictory flags", `[45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		{"contradictory flags on restricted region", `[45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"invalid country", `[1,null,null,1,2,"ZZZ"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"challenge", `Just a moment cf_chl [45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		// localEnv 的落地国家固定为 US：备用正则提取到封锁区代码但与落地国家
+		// 在封锁属性上冲突时应判不明确（suspect_region），不得误判 ×。
+		{"alt blocked region conflicts landing", `x,2,1,200,"RUS"`, StatusError},
+		{"alt blocked region with flag conflicts landing", `x,2,1,200,"CHN"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		// 备用正则地区与落地国家一致（USA=US）且页面地区在支持名单时判可用。
+		{"alt allowed region agrees landing", `x,2,1,200,"USA"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
+		// 2026-12 线上实测格式：功能标记不再是数组 [id,null,true,...]，
+		// 而是 JSON 映射表 \"id\":true（页面内为转义引号）。旧格式回归仍须成立。
+		{"json map flags plain", `[1,null,null,1,2,"USA"]{"45700351":true,"45631641":true}`, StatusUnlocked},
+		{"json map flags escaped", `[1,null,null,1,2,"USA"]{\"45700351\":true,\"45631641\":true}`, StatusUnlocked},
+		{"json map single flag true", `[1,null,null,1,2,"USA"]{\"45631641\":true}`, StatusUnlocked},
+		{"json map flag false", `[1,null,null,1,2,"USA"]{\"45700351\":false,\"45631641\":true}`, StatusUnlocked},
+		{"json map flags all false", `[1,null,null,1,2,"USA"]{\"45700351\":false,\"45631641\":false}`, StatusUnlocked},
+		{"json map no flags", `[1,null,null,1,2,"USA"]{"45700350":true,"45699667":true}`, StatusUnlocked},
+		{"json map restricted region blocked", `[1,null,null,1,2,"CHN"]{\"45700351\":false,\"45631641\":false}`, StatusLocked},
+		{"json map restricted region flags true", `[1,null,null,1,2,"CHN"]{\"45700351\":true,\"45631641\":true}`, StatusError},
+		// 关键回归（2026-12 线上实测）：功能标记在 EU 等支持地区本来就是 false，
+		// 不能作为判可用的前提，否则支持地区整片落 missing_flags/contradictory_flags。
+		{"eu landing with flags false", `[1,null,null,1,2,"ITA"]{\"45700351\":false,\"45631641\":false}`, StatusUnlocked},
+		{"eu landing flags missing", `[1,null,null,1,2,"DEU"]`, StatusUnlocked},
+		// 页面明确声明本地区不可用时直接判限制，即使地区代码不在名单。
+		{"explicit unavailability text", `[1,null,null,1,2,"USA"]Gemini isn't available in your country`, StatusLocked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, close := localEnv(t, http.StatusOK, tc.body)
 			defer close()
 			if got := detectGemini(context.Background(), env); got.Status != tc.want {
 				t.Fatalf("got %+v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestAccuracyClaudeAPIFallback 验证「网页被 Cloudflare 风控挡住时改用 API 端点判定」。
+// localEnv 把所有请求（含 claude.ai 与 api.anthropic.com）都指向同一个测试服务器，
+// 因此这里按「网页返回挑战页 / API 返回何种响应」的顺序模拟。
+func TestAccuracyClaudeAPIFallback(t *testing.T) {
+	cases := []struct {
+		name   string
+		web    string // 网页侧响应
+		api    func(w http.ResponseWriter)
+		want   Status
+		note   string
+		reason string
+	}{
+		{
+			name: "challenge then api allows",
+			web:  "Just a moment cf_chl",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"x-api-key header is required"}}`)
+			},
+			want: StatusUnlocked, note: "风控未验证", reason: "api_region_allowed",
+		},
+		{
+			name: "challenge then api region blocked",
+			web:  "Just a moment cf_chl",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"permission_error","message":"Claude is not available in your region"}}`)
+			},
+			want: StatusLocked, reason: "api_region_blocked",
+		},
+		{
+			name: "challenge then api ambiguous 403 keeps web reason",
+			web:  "Just a moment cf_chl",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":"waf"}`)
+			},
+			want: StatusError, reason: "challenge",
+		},
+		{
+			name: "challenge then api 429 keeps web reason",
+			web:  "Just a moment cf_chl",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusTooManyRequests)
+			},
+			want: StatusError, reason: "challenge",
+		},
+		{
+			name: "web conclusive not overridden",
+			web:  "<title>Claude</title><form>Sign in</form>",
+			api: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `not available in your region`)
+			},
+			want: StatusUnlocked,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// 按路径分流：API 探针打 /v1/messages，网页通道打 /login 与
+				// /cdn-cgi/trace；web 用例的正文只在网页请求上返回。
+				if r.URL.Path == "/v1/messages" {
+					tc.api(w)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				_, _ = io.WriteString(w, tc.web)
+			}))
+			defer srv.Close()
+			tr := &http.Transport{
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+				},
+			}
+			defer tr.CloseIdleConnections()
+			got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "IT"})
+			if got.Status != tc.want {
+				t.Fatalf("got %+v want status %v", got, tc.want)
+			}
+			if tc.note != "" && got.Note != tc.note {
+				t.Fatalf("got note %q want %q", got.Note, tc.note)
+			}
+			if tc.reason != "" && got.Reason != tc.reason {
+				t.Fatalf("got reason %q want %q", got.Reason, tc.reason)
 			}
 		})
 	}

@@ -95,7 +95,7 @@ func TestNetflixLateErrorAndTruncation(t *testing.T) {
 				return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
 			}}
 			defer tr.CloseIdleConnections()
-			env := &SharedEnv{BaseTransport: tr, DistinguishNetflixOriginals: true}
+			env := &SharedEnv{BaseTransport: tr}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			r := detectNetflix(ctx, env)

@@ -27,7 +27,7 @@ func TestNewClientRespectsContextTimeout(t *testing.T) {
 
 	// 模拟检测器传入一个较小的硬编码超时（真实代码里是 10s/12s）。
 	// 关键：这个值不应成为请求的实际上限，语义应以 ctx 为准。
-	cli := env.NewClient(100*time.Millisecond, 3)
+	cli := env.NewClient(3)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -50,7 +50,7 @@ func TestNewClientContextCancellationStillWorks(t *testing.T) {
 	defer srv.Close()
 
 	env := &SharedEnv{BaseTransport: http.DefaultTransport.(*http.Transport)}
-	cli := env.NewClient(10*time.Second, 3)
+	cli := env.NewClient(3)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()

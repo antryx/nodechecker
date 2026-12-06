@@ -2,17 +2,14 @@ package parser
 
 import (
 	"bytes"
-	"context"
 	"fmt"
-	"log/slog"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/goccy/go-json"
 	"github.com/goccy/go-yaml"
-	"github.com/metacubex/mihomo/common/convert"
 	"github.com/samber/lo"
 )
 
@@ -752,8 +749,15 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 func ConvertProtocolMap(con map[string]any) []map[string]any {
 	var allLinks []string
 
-	// 遍历 Map，查找已知协议
-	for key, val := range con {
+	// 遍历 Map，查找已知协议。JSON 对象键顺序在解码为 map 时已丢失，
+	// 按键排序保证输出顺序确定性（不随 Go map 随机迭代序变化）。
+	keys := make([]string, 0, len(con))
+	for key := range con {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		val := con[key]
 		prefix, isKnown := protocolSchemes[strings.ToLower(key)]
 		if !isKnown {
 			continue
@@ -801,7 +805,7 @@ func ConvertProtocolMap(con map[string]any) []map[string]any {
 	}
 
 	// 这里 subURL 传空即可，因为协议已经在 key 中确定并拼接好了
-	nodes, _ := ParseProxyLinksAndConvert(allLinks, "")
+	nodes := ParseProxyLinksAndConvert(allLinks, "")
 	return nodes
 }
 
@@ -825,127 +829,40 @@ func stripInlineTrailingMeta(link string) (cleaned, meta string) {
 // 能够同时处理 WireGuard, SSR (手动解析) 和 V2Ray/Clash 支持的标准协议 (调用 Mihomo)
 // subURL 用于在猜测协议时提供上下文 (例如文件名包含 socks5)
 //
-// 返回值：(按输入顺序保留的节点列表, 保留兼容的计数值)
-func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any, int) {
-	// 对有明确协议的链接逐条处理，避免标准与扩展解析器重复派发，也保留次序。
-	allExplicit := true
-	for _, raw := range links {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
-			continue
-		}
-		scheme, _, ok := strings.Cut(line, "://")
-		scheme = strings.ToLower(scheme)
-		if !ok || scheme == "ssd" {
-			allExplicit = false
-			break
-		}
-		if _, known := protocolSchemes[scheme]; !known && scheme != "mierus" {
-			allExplicit = false
-			break
-		}
-	}
-	if allExplicit {
-		var nodes []map[string]any
-		for _, raw := range links {
-			line := strings.TrimSpace(raw)
-			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
-				continue
-			}
-			scheme, _, _ := strings.Cut(line, "://")
-			for _, entry := range parseSingleURIOrderPreserving(line, strings.ToLower(scheme), subURL) {
-				if entry.ParseError != "" {
-					nodes = append(nodes, map[string]any{"name": entry.Name, "type": entry.Type, "_node_checker_parse_error": entry.ParseError})
-				} else if entry.RawConfig != nil {
-					nodes = append(nodes, entry.RawConfig)
-				}
-			}
-		}
-		return nodes, 0
-	}
-	var finalNodes []map[string]any
-	var batchLinks []string
-	var directNodes []map[string]any // 用于存放免解析直接组装的节点
-	var batchDeduped int
-
-	// 获取文件名推测的协议（作为上下文参考）
+// 逐条按输入顺序处理并输出：含合法协议头的链接走 parseSingleURIOrderPreserving
+// （失败时产出解析错误占位节点，保证 1:1 行位）；纯 host:port 在文件名暗示协议时
+// 按该协议生成单节点，无协议时按 http(s)/socks5 三种常见协议展开（有意例外：
+// 裸 IP 列表本身不带协议信息，交给后续连通性测试筛选；总数 >=10 万时只保留
+// HTTPS 以防节点数膨胀）。不再做整批转换后拼接，避免混合输入时输出重排。
+func ParseProxyLinksAndConvert(links []string, subURL string) []map[string]any {
 	fileGuessedScheme := guessSchemeByURL(subURL)
 
-	slog.Debug("统一处理链接列表", "猜测协议", fileGuessedScheme, "条数", len(links))
+	var nodes []map[string]any
+	appendEntries := func(entries []NodeEntry) {
+		for _, entry := range entries {
+			if entry.ParseError != "" {
+				nodes = append(nodes, map[string]any{"name": entry.Name, "type": entry.Type, "_node_checker_parse_error": entry.ParseError})
+			} else if entry.RawConfig != nil {
+				nodes = append(nodes, entry.RawConfig)
+			}
+		}
+	}
 
-	// 逐链接的 Debug 日志即使级别未开启，也会为每个参数做一次接口装箱分配；
-	// 几十万条链接时这是一笔可观的垃圾，提前判断一次。
-	debugOn := slog.Default().Enabled(context.Background(), slog.LevelDebug)
-	hasExtra := false
-	hasPatch := false
-
-	for _, link := range links {
-		link = strings.TrimSpace(link)
+	for _, raw := range links {
+		link := strings.TrimSpace(raw)
 		if link == "" || strings.HasPrefix(link, "#") || strings.HasPrefix(link, "//") {
 			continue
 		}
 
-		// 1. 含合法协议头的标准/非标分享链接
+		// 1. 含合法协议头的标准/非标分享链接。
 		// 必须先校验 scheme 前缀合法性，防止 "IP:Port | tag | https://..." 或 HTML/Markdown 文本
 		// 在 stripInlineTrailingMeta 截断后导致 link[:schemeIdx] 切片越界 panic。
 		if schemeIdx := strings.Index(link, "://"); schemeIdx > 0 && isValidSchemePrefix(link[:schemeIdx]) {
-			scheme := strings.ToLower(link[:schemeIdx])
-
-			cleaned, meta := stripInlineTrailingMeta(link)
-			// 剥离 " | AL | 2631ms | 3d" 后，若原本无 #fragment 则将国家/标签挂到 #，直接交给 Mihomo
-			if meta != "" && !strings.Contains(cleaned, "#") {
-				if tag, _, _ := strings.Cut(meta, "|"); strings.TrimSpace(tag) != "" {
-					cleaned += "#" + strings.TrimSpace(tag)
-				}
-			}
-			link = cleaned
 			if len(link) <= schemeIdx+3 {
 				continue
 			}
-
-			switch scheme {
-			case "wireguard", "wg":
-				if node := ParseWireGuardURI(link); node != nil {
-					finalNodes = append(finalNodes, node)
-				}
-				continue
-			case "ssr":
-				if node := ParseSSRURI(link); node != nil {
-					finalNodes = append(finalNodes, node)
-				}
-				continue
-			case "socks4":
-				continue
-			case "mieru", "snell":
-				hasExtra = true
-			case "mierus":
-				if !hasExtra {
-					pCnt := strings.Count(link, "port=")
-					if pCnt == 0 || pCnt != strings.Count(link, "protocol=") {
-						hasExtra = true
-					}
-				}
-			case "http", "https", "socks", "socks5", "socks5h":
-				// 含明文 user:pass@ 时 Mihomo 会当 Base64 解坏，交给 ConvertsV2RayExtra
-				rest := link[schemeIdx+3:]
-				if pathIdx := strings.IndexAny(rest, "/?#"); pathIdx >= 0 {
-					rest = rest[:pathIdx]
-				}
-				if atIdx := strings.IndexByte(rest, '@'); atIdx > 0 {
-					if strings.IndexByte(rest[:atIdx], ':') >= 0 {
-						hasExtra = true
-					}
-				}
-			}
-
-			if !hasPatch && needsMihomoLinkPatchStr(link) {
-				hasPatch = true
-			}
-			if debugOn {
-				slog.Debug("处理标准链接", "scheme", scheme)
-			}
-			// 已有协议头，进行简单修复
-			batchLinks = append(batchLinks, FixupProxyLink(link))
+			scheme := strings.ToLower(link[:schemeIdx])
+			appendEntries(parseSingleURIOrderPreserving(link, scheme, subURL))
 			continue
 		}
 
@@ -954,129 +871,43 @@ func ParseProxyLinksAndConvert(links []string, subURL string) ([]map[string]any,
 			link = link[:idx]
 		}
 		host, port := SplitHostPortLoose(link)
-
-		// 简单的合法性校验，防止将普通文本误判为节点
-		if host != "" && port != "" && isDigit(port) {
-			if pNum, err := strconv.Atoi(port); err == nil {
-				prefix, isKnown := protocolSchemes[fileGuessedScheme]
-
-				// 只有当文件名暗示了明确的、非通用的代理协议 (如 vmess, ss, hysteria) 时，才使用单一前缀。
-				// 如果是 "" (未知)，则进入 Else 分支进行激进猜测。
-				if isKnown {
-					if debugOn {
-						slog.Debug("通过文件名猜测到协议", "type", fileGuessedScheme)
-					}
-					if fileGuessedScheme == "mieru" || fileGuessedScheme == "snell" {
-						hasExtra = true
-					}
-					if fileGuessedScheme != "socks4" {
-						batchLinks = append(batchLinks, FixupProxyLink(prefix+host+":"+port))
-					}
-				} else if fileGuessedScheme != "all" {
-					if debugOn {
-						slog.Debug("未发现协议，同时生成http(s)/socks5协议", "数量", len(links))
-					}
-					baseName := fmt.Sprintf("Auto-%s:%s", host, port)
-
-					// TODO: 使用配置文件控制
-					// (无协议 或 http/https)
-					// 同时生成 3 种最常见的标准代理协议，交给后续连通性测试去筛选
-					// HTTPS
-					directNodes = append(directNodes, map[string]any{
-						"type": "http", "server": host, "port": pNum, "tls": true, "name": baseName + "-HTTPS",
-					})
-
-					if len(links) < 100000 {
-						// HTTP
-						directNodes = append(directNodes, map[string]any{
-							"type": "http", "server": host, "port": pNum, "tls": false, "name": baseName + "-HTTP",
-						})
-						// SOCKS5
-						directNodes = append(directNodes, map[string]any{
-							"type": "socks5", "server": host, "port": pNum, "name": baseName + "-SOCKS5",
-						})
-					}
+		if host == "" || port == "" || !isDigit(port) {
+			continue
+		}
+		pNum, err := strconv.Atoi(port)
+		if err != nil {
+			continue
+		}
+		prefix, isKnown := protocolSchemes[fileGuessedScheme]
+		switch {
+		case isKnown:
+			// 文件名暗示了明确的、非通用的代理协议 (如 vmess, ss, hysteria) 时，
+			// 用该协议生成单节点；socks4 没有可用的链接形态支持，跳过。
+			if fileGuessedScheme != "socks4" {
+				appendEntries(parseSingleURIOrderPreserving(prefix+host+":"+port, fileGuessedScheme, subURL))
+			}
+		case fileGuessedScheme == "all":
+			// 文件名未给出任何协议偏好，保持原有跳过行为。
+			continue
+		default:
+			baseName := fmt.Sprintf("Auto-%s:%s", host, port)
+			direct := []map[string]any{
+				{"type": "http", "server": host, "port": pNum, "tls": true, "name": baseName + "-HTTPS"},
+			}
+			if len(links) < 100000 {
+				direct = append(direct,
+					map[string]any{"type": "http", "server": host, "port": pNum, "tls": false, "name": baseName + "-HTTP"},
+					map[string]any{"type": "socks5", "server": host, "port": pNum, "name": baseName + "-SOCKS5"},
+				)
+			}
+			for _, node := range direct {
+				if NormalizeNode(node) {
+					nodes = append(nodes, node)
 				}
 			}
 		}
 	}
-
-	// 严格 1:1：不做任何批内去重，输入多少条就产出多少个节点（保序）
-	if len(finalNodes) > 0 {
-		validInit := finalNodes[:0]
-		for _, n := range finalNodes {
-			if NormalizeNode(n) {
-				validInit = append(validInit, n)
-			}
-		}
-		finalNodes = validInit
-	}
-
-	var mu sync.Mutex
-	appendUnique := func(nodes []map[string]any) {
-		if len(nodes) == 0 {
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		finalNodes = append(finalNodes, nodes...)
-	}
-
-	// 处理之前跳过解析直接组装的 Node
-	if len(directNodes) > 0 {
-		validDirect := make([]map[string]any, 0, len(directNodes))
-		for _, n := range directNodes {
-			if NormalizeNode(n) {
-				validDirect = append(validDirect, n)
-			}
-		}
-		appendUnique(validDirect)
-	}
-
-	// 转换剩余链接（单块内直接同步处理，避免无谓的 goroutine 调度）
-	if len(batchLinks) > 0 {
-		const chunkSize = 10000
-		processChunk := func(c []string) {
-			data := []byte(strings.Join(c, "\n"))
-
-			var chunkNodes []map[string]any
-			// 标准转换
-			if nodes, err := convert.ConvertsV2Ray(data); err == nil && len(nodes) > 0 {
-				slog.Debug("标准转换成功", "数量", len(nodes))
-				if hasPatch {
-					patchMihomoNodesFromLinks(nodes, c)
-				}
-				chunkNodes = append(chunkNodes, ToNormalizeNodes(nodes)...)
-			}
-			// 扩展转换
-			if hasExtra {
-				if nodes, err := ConvertsV2RayExtra(data); err == nil && len(nodes) > 0 {
-					slog.Debug("扩展转换成功", "数量", len(nodes))
-					chunkNodes = append(chunkNodes, ToNormalizeNodes(nodes)...)
-				}
-			}
-
-			appendUnique(chunkNodes)
-		}
-
-		if len(batchLinks) <= chunkSize {
-			processChunk(batchLinks)
-		} else {
-			var wg sync.WaitGroup
-			for i := 0; i < len(batchLinks); i += chunkSize {
-				end := min(i+chunkSize, len(batchLinks))
-				wg.Add(1)
-				go func(c []string) {
-					defer wg.Done()
-					processChunk(c)
-				}(batchLinks[i:end])
-			}
-			wg.Wait()
-		}
-	}
-
-	slog.Debug("解析数量", "finalNodes", len(finalNodes), "批次去重", batchDeduped)
-	return finalNodes, batchDeduped
+	return nodes
 }
 
 // ParseWireGuardURI 解析 wireguard:// / wg:// 链接

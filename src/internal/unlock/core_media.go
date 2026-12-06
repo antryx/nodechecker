@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/goccy/go-json"
 )
@@ -63,7 +62,7 @@ func init() {
 //   - 全部探针均返回明确地区阻断标记（nsez-403）→ 明确限制；
 //   - 其余（证据互相矛盾或不足）→ 未知，不冒充限制或解锁。
 func detectNetflix(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	type titleProbe struct {
 		id       string
 		status   int
@@ -226,7 +225,7 @@ func parseNetflixRegionURL(u string) string {
 func detectDisney(ctx context.Context, env *SharedEnv) Result {
 	const auth = "Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84"
 	const base = "https://disney.api.edge.bamgrid.com"
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	headers := map[string]string{"Authorization": auth, "Content-Type": "application/json"}
 	code, body, _, err := doRequestRead(ctx, cli, http.MethodPost, base+"/devices", headers, strings.NewReader(`{"deviceFamily":"browser","applicationRuntime":"chrome","deviceProfile":"windows","attributes":{}}`), 256*1024)
 	if err != nil {
@@ -298,7 +297,7 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 
 // detectYouTube 使用 YouTube 页面信号检测可用性及 Premium 会员区域。
 func detectYouTube(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(12*time.Second, 5)
+	cli := env.NewClient(5)
 	headers := map[string]string{
 		"Accept-Language": "en-US,en;q=0.9",
 		"Cookie":          "YSC=BiCUU3-5Gdk; CONSENT=YES+cb.20220301-11-p0.en+FX+700; GPS=1",
@@ -363,7 +362,7 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 
 // detectTikTok 检测 TikTok 解锁区域
 func detectTikTok(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://www.tiktok.com/explore", nil, nil, 512*1024)
 	if err != nil {
 		return fmtErr(err)
@@ -435,7 +434,7 @@ func detectSpotify(ctx context.Context, env *SharedEnv) Result {
 		}
 	}
 
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://www.spotify.com/premium/", nil, nil, 128*1024)
 	if err != nil {
 		return fmtErr(err)

@@ -51,9 +51,8 @@ type Issue struct {
 
 // Result 校验汇总
 type Result struct {
-	ConfigPath string
-	Issues     []Issue
-	Summary    []string
+	Issues  []Issue
+	Summary []string
 }
 
 func (r *Result) add(level Level, field, problem, suggestion string) {
@@ -89,7 +88,7 @@ func Config(path string) *Result {
 // ConfigWith 校验指定配置文件，并在语义校验前应用运行时使用的命令行覆盖项。
 // applyOverrides 只应修改配置，不应发起网络请求或执行其他运行时副作用。
 func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
-	res := &Result{ConfigPath: path}
+	res := &Result{}
 
 	info, err := os.Stat(path)
 	if err != nil {

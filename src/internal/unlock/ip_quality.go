@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/antryx/nodechecker/internal/config"
 	"github.com/goccy/go-json"
 )
 
@@ -346,7 +347,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 
 	ctx, cancel := context.WithTimeout(parentCtx, 14*time.Second)
 	defer cancel()
-	cli := e.NewClient(8*time.Second, 3)
+	cli := e.NewClient(3)
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -408,10 +409,9 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 
 	// 数据源 2：ip-api.com（含 reverse 反向域名 PTR、isp、org、mobile、proxy、hosting）
 	// 端点可通过 UnlockConfig.IPApiURL 覆盖（如付费 Pro HTTPS 端点），默认免费明文 HTTP。
-	defaultIPApiURL := "http://ip-api.com/json/?fields=status,countryCode,isp,org,as,asname,reverse,mobile,proxy,hosting,query"
 	apiURL := strings.TrimSpace(e.IPApiURL)
 	if apiURL == "" {
-		apiURL = defaultIPApiURL
+		apiURL = config.DefaultIPAPIURL
 	}
 	wg.Add(1)
 	go func() {
