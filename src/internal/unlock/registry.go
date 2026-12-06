@@ -40,6 +40,7 @@ type Result struct {
 	Evidence     string // 简短、非敏感的判断依据，不包含响应体或凭据
 	Reason       string // 诊断原因分类，不改变 CSV 的解锁状态
 	RegionSource string // 地区证据来源
+	PageRegion   string // 诊断用：页面自报地区码（仅写入 trace，不参与 CSV 输出）
 	RawValue     string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
 	Err          error
 }

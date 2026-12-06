@@ -115,39 +115,6 @@ jobs:
           echo "--- output 目录 ---"
           ls -R output || true
 
-      - name: TEMP Gemini page format probe
-        if: always()
-        continue-on-error: true
-        run: |
-          python3 - <<'PY' >> checker.log
-          import re, subprocess
-          for url in ["https://gemini.google.com/app", "https://gemini.google.com/"]:
-              try:
-                  out = subprocess.run(["curl","-sL","--max-time","25","-w","\n__HTTP__%{http_code} %{url_effective}\n","-A","Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36", url], capture_output=True, text=True, timeout=40)
-                  body = out.stdout or ""
-              except Exception as e:
-                  print(f"GEMINI-PROBE {url} error {e}"); continue
-              pats = {
-                "primaryRegion": r"\[1,null,null,\d+,\d+,\\?\"([A-Z]{3})\\?\"",
-                "altRegion": r",2,1,200,\"([A-Z]{3})\"",
-                "edHLke": r"\[45700351,null,(true|false)[^\]]*\"edHLke\"\]",
-                "XgpeRd": r"\[45631641,null,(true|false)[^\]]*\"XgpeRd\"\]",
-                "key45700351": r"45700351",
-                "key45631641": r"45631641",
-                "notAvailable": r"not available in your country",
-                "hiGemini": r"Hi, I'm Gemini",
-                "newChat": r"New chat",
-              }
-              print(f"GEMINI-PROBE {url} len={len(body)}")
-              for name, pat in pats.items():
-                  ms = re.findall(pat, body)
-                  print(f"GEMINI-PROBE {name} count={len(ms)} sample={ms[:3]}")
-              for key in ["45700351", "45631641"]:
-                  i = body.find(key)
-                  if i >= 0:
-                      print(f"GEMINI-PROBE ctx {key}: {body[max(0,i-40):i+140]!r}")
-          PY
-
       - name: Publish results to issue
         if: always()
         continue-on-error: true
@@ -221,20 +188,21 @@ jobs:
               parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(summary.items())]
               parts += ["```", ""]
 
-          # Gemini 页面地区分布：仅统计检测器写入 trace 的地区代码（ISO-3），
-          # 用于核对「落地国家 vs 页面提取地区」是否系统性不一致。
+          # Gemini 页面地区分布：统计检测器写入 trace 的页面地区（ISO-3）与
+          # 落地国家（ISO-2）的组合，用于区分「出口 IP 被 Google 定位到封锁区」
+          # 与「检测器解析/标记失配」两类原因。
           greg = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
               data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              landing = data.get("landing_country") or "-"
               for item in data.get("unlock", []):
                   if item.get("platform") != "gemini":
                       continue
-                  region = item.get("region") or ""
-                  if region:
-                      greg[(item.get("outcome", "unknown"), region)] += 1
+                  region = item.get("page_region") or item.get("region") or "-"
+                  greg[(item.get("outcome", "unknown"), item.get("reason") or "-", landing, region)] += 1
           if greg:
-              parts += ["### Gemini 页面地区分布", "", "```text"]
-              parts += [f"{outcome} {region}: {count}" for (outcome, region), count in sorted(greg.items())]
+              parts += ["### Gemini 页面地区分布（outcome reason 落地 页面地区）", "", "```text"]
+              parts += [f"{outcome} {reason} {landing} {region}: {count}" for (outcome, reason, landing, region), count in sorted(greg.items())]
               parts += ["```", ""]
 
           timing = pathlib.Path("comparison-timing.txt")

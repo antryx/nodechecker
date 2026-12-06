@@ -356,6 +356,10 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			IPApiURL:       r.cfg.Unlock.IPApiURL,
 			IPHTTPSURL:     r.cfg.Unlock.IPHTTPSURL,
 		}
+		if trace != nil {
+			// 单 goroutine 写入，尚未进入并发 trace 回调
+			trace.LandingCountry = country
+		}
 		var traceMu sync.Mutex
 		rep.Unlocks = unlock.RunAllTraced(
 			unlockCtx,
@@ -395,6 +399,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 					Evidence:     res.Evidence,
 					RegionSource: res.RegionSource,
 					Region:       res.Region,
+					PageRegion:   res.PageRegion,
 					Note:         res.Note,
 					Error:        errMsg,
 					ElapsedMs:    float64(elapsed.Microseconds()) / 1000,
@@ -470,6 +475,7 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 			Server: entry.Server,
 			Source: entry.Source,
 		}
+		// 落地国家在阶段 2 才确定，延迟到 unlock 结果写入前回填
 	}
 
 	var rep NodeReport

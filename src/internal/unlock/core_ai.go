@@ -40,9 +40,13 @@ var geminiBlockedAlpha2 = map[string]bool{
 
 var (
 	reGeminiRegion    = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
-	reGeminiEdHLke    = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
-	reGeminiXgpeRd    = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
 	reGeminiRegionAlt = regexp.MustCompile(`,2,1,200,"([A-Z]{3})"`)
+	// 旧数组格式：[45700351,null,true,null,null,null,"edHLke"]
+	reGeminiEdHLke = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
+	reGeminiXgpeRd = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
+	// 新 JSON 映射表格式（2026-12 起线上实际格式）：\"45700351\":true
+	reGeminiEdHLkeJSON = regexp.MustCompile(`\\?"45700351\\?"\s*:\s*(true|false)`)
+	reGeminiXgpeRdJSON = regexp.MustCompile(`\\?"45631641\\?"\s*:\s*(true|false)`)
 )
 
 func init() {
@@ -325,7 +329,13 @@ type geminiPageOutcome struct {
 }
 
 func geminiInconclusive(reason string, err error) geminiPageOutcome {
-	return geminiPageOutcome{result: Result{Status: StatusError, Reason: reason, Err: err}}
+	return geminiInconclusiveRegion(reason, "", err)
+}
+
+// geminiInconclusiveRegion 在不确定结论里保留页面自报地区，供诊断统计
+// 「页面地区 vs 落地地区」分布；该字段不参与 CSV 输出。
+func geminiInconclusiveRegion(reason, pageRegion string, err error) geminiPageOutcome {
+	return geminiPageOutcome{result: Result{Status: StatusError, Reason: reason, PageRegion: pageRegion, Err: err}}
 }
 
 func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiPageOutcome {
@@ -376,13 +386,11 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 	}
 	country := countries.ByName(region)
 	if country == countries.Unknown || country.Alpha3() != region {
-		return geminiInconclusive("invalid_region", fmt.Errorf("Gemini 页面地区代码无效"))
+		return geminiInconclusiveRegion("invalid_region", region, fmt.Errorf("Gemini 页面地区代码无效"))
 	}
 
-	edTrue := geminiFlagTrue(reGeminiEdHLke, body) || strings.Contains(lowerBody, "45700351,null,true")
-	edFalse := geminiFlagFalse(reGeminiEdHLke, body)
-	xgTrue := geminiFlagTrue(reGeminiXgpeRd, body) || strings.Contains(lowerBody, "45631641,null,true")
-	xgFalse := geminiFlagFalse(reGeminiXgpeRd, body)
+	edTrue, edFalse := geminiFlagState(reGeminiEdHLke, reGeminiEdHLkeJSON, body)
+	xgTrue, xgFalse := geminiFlagState(reGeminiXgpeRd, reGeminiXgpeRdJSON, body)
 
 	// 备用正则提取的地区证据较弱：若它与落地国家在「是否封锁地区」上冲突，
 	// 视为地区证据不一致而非直接定性（实测曾出现落地 IT 却提取到封锁区代码，
@@ -390,22 +398,22 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 	landingAlpha2 := strings.ToUpper(strings.TrimSpace(env.LandingCountry))
 	if regionFromAlt && landingAlpha2 != "" && landingAlpha2 != "-" && landingAlpha2 != country.Alpha2() &&
 		geminiBlockedAlpha3[region] != geminiBlockedAlpha2[landingAlpha2] {
-		return geminiInconclusive("suspect_region", fmt.Errorf("Gemini 页面地区 %s 与落地国家 %s 在封锁属性上不一致", region, landingAlpha2))
+		return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 页面地区 %s 与落地国家 %s 在封锁属性上不一致", region, landingAlpha2))
 	}
 
 	if geminiBlockedAlpha3[region] {
 		if edTrue && xgTrue {
-			return geminiInconclusive("suspect_region", fmt.Errorf("Gemini 地区 %s 在封锁名单但功能标记均为真，可能已解封，需进一步确认", region))
+			return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 地区 %s 在封锁名单但功能标记均为真，可能已解封，需进一步确认", region))
 		}
-		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面政策地区在封锁名单且功能标记不为真", Reason: "policy_region_blocked"}}
+		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面政策地区在封锁名单且功能标记不为真", Reason: "policy_region_blocked", RegionSource: "gemini_page"}}
 	}
 	if edFalse || xgFalse {
-		return geminiInconclusive("contradictory_flags", fmt.Errorf("Gemini 页面功能标记不明确"))
+		return geminiInconclusiveRegion("contradictory_flags", region, fmt.Errorf("Gemini 页面功能标记不明确"))
 	}
 	if edTrue || xgTrue {
-		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusUnlocked, Region: region, Evidence: "Gemini 页面功能标记为真；未验证登录和对话"}}
+		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusUnlocked, Region: region, Evidence: "Gemini 页面功能标记为真；未验证登录和对话", RegionSource: "gemini_page"}}
 	}
-	return geminiInconclusive("missing_flags", fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
+	return geminiInconclusiveRegion("missing_flags", region, fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
 }
 
 func geminiFlagTrue(re *regexp.Regexp, body []byte) bool {
@@ -416,6 +424,21 @@ func geminiFlagTrue(re *regexp.Regexp, body []byte) bool {
 func geminiFlagFalse(re *regexp.Regexp, body []byte) bool {
 	m := re.FindSubmatch(body)
 	return len(m) > 1 && string(m[1]) == "false"
+}
+
+// geminiFlagState 同时兼容两种页面格式：旧数组式 [45700351,null,true,...] 与
+// 2026-12 起线上实际使用的 JSON 映射表 \"45700351\":true。任一格式给出 true
+// 即为真；仅在至少命中一个格式且值为 false 时才算假（缺失不等于假）。
+func geminiFlagState(arrayRe, jsonRe *regexp.Regexp, body []byte) (isTrue, isFalse bool) {
+	for _, re := range []*regexp.Regexp{arrayRe, jsonRe} {
+		if geminiFlagTrue(re, body) {
+			isTrue = true
+		}
+		if geminiFlagFalse(re, body) {
+			isFalse = true
+		}
+	}
+	return isTrue, isFalse
 }
 
 // detectClaude 检测 Anthropic Claude 区域解锁情况

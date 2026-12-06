@@ -222,15 +222,19 @@ func (s *Sink) writeIssueTemplate() error {
 
 // NodeTrace 单个节点的完整执行链路记录
 type NodeTrace struct {
-	Index    int               `json:"index"`
-	Name     string            `json:"name"`
-	Type     string            `json:"type"`
-	Server   string            `json:"server"`
-	Source   string            `json:"source"`
-	Attempts int               `json:"attempts"`
-	Stages   []Stage           `json:"stages"`
-	Kernel   []string          `json:"kernel_logs,omitempty"`
-	Unlock   []UnlockTraceLine `json:"unlock,omitempty"`
+	Index  int    `json:"index"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Server string `json:"server"`
+	Source string `json:"source"`
+	// LandingCountry 是落地 IP 识别出的 ISO-2 国家码，用于把 Gemini 页面自报
+	// 地区（page_region）与落地地区对照，判断「页面地区异常」是出口 IP
+	// 定位问题还是检测器解析问题。
+	LandingCountry string            `json:"landing_country,omitempty"`
+	Attempts       int               `json:"attempts"`
+	Stages         []Stage           `json:"stages"`
+	Kernel         []string          `json:"kernel_logs,omitempty"`
+	Unlock         []UnlockTraceLine `json:"unlock,omitempty"`
 }
 
 // Stage 单个阶段的耗时与结果
@@ -251,6 +255,7 @@ type UnlockTraceLine struct {
 	Evidence     string  `json:"evidence,omitempty"`
 	RegionSource string  `json:"region_source,omitempty"`
 	Region       string  `json:"region,omitempty"`
+	PageRegion   string  `json:"page_region,omitempty"`
 	Note         string  `json:"note,omitempty"`
 	Error        string  `json:"error,omitempty"`
 	ElapsedMs    float64 `json:"elapsed_ms"`
@@ -288,6 +293,7 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 		clean.Unlock[i].Note = redact.Text(clean.Unlock[i].Note)
 		clean.Unlock[i].Evidence = redact.Text(clean.Unlock[i].Evidence)
 		clean.Unlock[i].RegionSource = redact.Text(clean.Unlock[i].RegionSource)
+		clean.Unlock[i].PageRegion = redact.Text(clean.Unlock[i].PageRegion)
 	}
 	clean.Kernel = append([]string(nil), tr.Kernel...)
 	if len(clean.Kernel) > s.opts.MaxLogLines {
