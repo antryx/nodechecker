@@ -71,7 +71,7 @@ func randomBiliSession() string {
 }
 
 func probeBilibiliBangumi(ctx context.Context, env *SharedEnv, epID, cid, defaultRegion string) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	apiURL := fmt.Sprintf(
 		"https://api.bilibili.com/pgc/player/web/playurl?avid=0&cid=%s&qn=0&type=&otype=json&ep_id=%s&fourk=1&fnver=0&fnval=16&session=%s",
 		cid, epID, randomBiliSession(),
@@ -116,7 +116,7 @@ func detectBilibiliTW(ctx context.Context, env *SharedEnv) Result {
 
 // 巴哈姆特动画疯 (ani.gamer.com.tw)
 func detectBahamut(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewBrowserClient(10*time.Second, 5)
+	cli := env.NewBrowserClient(5)
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return fmtErr(err)

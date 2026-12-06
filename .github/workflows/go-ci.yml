@@ -42,19 +42,19 @@ jobs:
 
       - name: Check formatting
         run: |
-          files="$(gofmt -l $(find . -type f -name '*.go'))"
-          printf "%s\n" "$files" > "$RUNNER_TEMP/ci-format.txt"
-          if [ -n "$files" ]; then
-            printf 'Go files need gofmt:\n%s\n\n' "$files" | tee -a "$RUNNER_TEMP/ci-format.txt"
-            gofmt -d $files | tee -a "$RUNNER_TEMP/ci-format.txt"
+          mapfile -t files < <(find . -type f -name '*.go' -print0 | xargs -0 gofmt -l)
+          printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/ci-format.txt"
+          if [ "${#files[@]}" -gt 0 ]; then
+            printf 'Go files need gofmt:\n%s\n\n' "${files[@]}" | tee -a "$RUNNER_TEMP/ci-format.txt"
+            gofmt -d "${files[@]}" | tee -a "$RUNNER_TEMP/ci-format.txt"
             exit 1
           fi
 
       - name: Run tests
         run: go test ./... 2>&1 | tee "$RUNNER_TEMP/ci-tests.txt"
 
-      - name: Race-check core packages
-        run: go test -race ./internal/preflight ./internal/parser ./internal/unlock ./internal/tester ./internal/progressbar -count=1 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
+      - name: Race-check all packages
+        run: go test -race ./... -count=1 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
 
       - name: Run vet
         run: go vet ./... 2>&1 | tee "$RUNNER_TEMP/ci-vet.txt"

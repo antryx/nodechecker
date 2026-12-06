@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/biter777/countries"
 	"github.com/goccy/go-json"
@@ -30,6 +29,13 @@ var claudeBlockedCountries = map[string]bool{
 var geminiBlockedAlpha3 = map[string]bool{
 	"CHN": true, "RUS": true, "BLR": true,
 	"CUB": true, "IRN": true, "PRK": true, "SYR": true,
+}
+
+// 与 geminiBlockedAlpha3 一一对应的 ISO-2 集合，用于与落地国家（ISO-2）
+// 比较「是否封锁」属性，避免依赖区域代码库的 alpha2 查询接口。
+var geminiBlockedAlpha2 = map[string]bool{
+	"CN": true, "RU": true, "BY": true,
+	"CU": true, "IR": true, "KP": true, "SY": true,
 }
 
 var (
@@ -74,7 +80,7 @@ func init() {
 
 // detectChatGPTWeb 检测 ChatGPT 网页端合规与区域可用性
 func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	code, body, _, err := doRequestRead(
 		ctx,
 		cli,
@@ -181,7 +187,7 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 
 // detectChatGPTAndroid 模拟官方 ChatGPT Android 客户端检测原生 App 可用性
 func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	headers := map[string]string{
 		"User-Agent":       "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro Build/UQ1A.240205.004) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 ChatGPT/1.2024.317",
 		"Accept":           "application/json",
@@ -222,7 +228,7 @@ func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
 
 // detectChatGPTIOS 模拟官方 ChatGPT iOS 客户端检测原生 App 可用性（复用并增强 subs-check-pro 逻辑）
 func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(10*time.Second, 5)
+	cli := env.NewClient(5)
 	headers := map[string]string{
 		"User-Agent":       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ChatGPT/3.0",
 		"Accept":           "application/json",
@@ -358,10 +364,12 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 	}
 
 	region := ""
+	regionFromAlt := false
 	if m := reGeminiRegion.FindSubmatch(body); len(m) > 1 {
 		region = string(m[1])
 	} else if m := reGeminiRegionAlt.FindSubmatch(body); len(m) > 1 {
 		region = string(m[1])
+		regionFromAlt = true
 	}
 	if region == "" {
 		return geminiInconclusive("no_region", fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
@@ -375,6 +383,15 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 	edFalse := geminiFlagFalse(reGeminiEdHLke, body)
 	xgTrue := geminiFlagTrue(reGeminiXgpeRd, body) || strings.Contains(lowerBody, "45631641,null,true")
 	xgFalse := geminiFlagFalse(reGeminiXgpeRd, body)
+
+	// 备用正则提取的地区证据较弱：若它与落地国家在「是否封锁地区」上冲突，
+	// 视为地区证据不一致而非直接定性（实测曾出现落地 IT 却提取到封锁区代码，
+	// 导致整批节点被误判 ×）。主正则提取结果与落地不一致时仍按页面证据判定。
+	landingAlpha2 := strings.ToUpper(strings.TrimSpace(env.LandingCountry))
+	if regionFromAlt && landingAlpha2 != "" && landingAlpha2 != "-" && landingAlpha2 != country.Alpha2() &&
+		geminiBlockedAlpha3[region] != geminiBlockedAlpha2[landingAlpha2] {
+		return geminiInconclusive("suspect_region", fmt.Errorf("Gemini 页面地区 %s 与落地国家 %s 在封锁属性上不一致", region, landingAlpha2))
+	}
 
 	if geminiBlockedAlpha3[region] {
 		if edTrue && xgTrue {
@@ -403,7 +420,7 @@ func geminiFlagFalse(re *regexp.Regexp, body []byte) bool {
 
 // detectClaude 检测 Anthropic Claude 区域解锁情况
 func detectClaude(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewBrowserClient(10*time.Second, 5)
+	cli := env.NewBrowserClient(5)
 	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
 	headers := map[string]string{
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",

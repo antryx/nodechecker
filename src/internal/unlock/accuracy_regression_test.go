@@ -50,6 +50,12 @@ func TestAccuracyGeminiBoundaries(t *testing.T) {
 		{"contradictory flags", `[45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"invalid country", `[1,null,null,1,2,"ZZZ"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"challenge", `Just a moment cf_chl [45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		// localEnv 的落地国家固定为 US：备用正则提取到封锁区代码但与落地国家
+		// 在封锁属性上冲突时应判不明确（suspect_region），不得误判 ×。
+		{"alt blocked region conflicts landing", `x,2,1,200,"RUS"`, StatusError},
+		{"alt blocked region with flag conflicts landing", `x,2,1,200,"CHN"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		// 备用正则地区与落地国家一致（USA=US）且功能标记为真时可正常判可用。
+		{"alt allowed region agrees landing", `x,2,1,200,"USA"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env, close := localEnv(t, http.StatusOK, tc.body)

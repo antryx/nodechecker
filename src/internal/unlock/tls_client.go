@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"time"
 
 	utls "github.com/metacubex/utls"
 	"golang.org/x/net/http2"
@@ -194,7 +193,8 @@ func (e *SharedEnv) BrowserTransport() http.RoundTripper {
 }
 
 // NewBrowserClient 基于 BrowserTransport 创建模拟桌面浏览器 TLS 指纹的 HTTP 客户端。
-func (e *SharedEnv) NewBrowserClient(timeout time.Duration, maxRedirects int) *http.Client {
+// 与 NewClient 相同：刻意不设 http.Client.Timeout，超时统一由外层 ctx 控制。
+func (e *SharedEnv) NewBrowserClient(maxRedirects int) *http.Client {
 	if maxRedirects <= 0 {
 		maxRedirects = 5
 	}

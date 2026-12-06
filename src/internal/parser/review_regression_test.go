@@ -29,7 +29,7 @@ func TestReviewInvalidProxySlotAndSecret(t *testing.T) {
 }
 func TestReviewBatchNoDuplicationAndOrder(t *testing.T) {
 	links := []string{"http://user:pass@127.0.0.1:1234#first", "socks5://user:pass@127.0.0.1:1234#second", "vless://secret-invalid"}
-	maps, _ := ParseProxyLinksAndConvert(links, "")
+	maps := ParseProxyLinksAndConvert(links, "")
 	entries := mapsToEntries(maps, "")
 	if len(entries) != 3 {
 		t.Fatalf("got %d", len(entries))
@@ -38,6 +38,57 @@ func TestReviewBatchNoDuplicationAndOrder(t *testing.T) {
 		t.Fatalf("wrong order or no error: %+v", entries)
 	}
 }
+
+// TestParseProxyLinksMixedOrderPreserving 回归：裸 host:port 与显式链接混合时，
+// 输出必须按输入槽位顺序（裸 IP 就地展开为 HTTPS/HTTP/SOCKS5 三节点），
+// 不得按类别重排（旧整批转换实现会把直接组装节点与批量转换节点分段拼接）。
+func TestParseProxyLinksMixedOrderPreserving(t *testing.T) {
+	links := []string{
+		"1.2.3.4:8080",
+		"http://user:pass@127.0.0.1:1234#first",
+		"5.6.7.8:1080",
+	}
+	maps := ParseProxyLinksAndConvert(links, "")
+	var names []string
+	for _, m := range maps {
+		name, _ := m["name"].(string)
+		names = append(names, name)
+	}
+	want := []string{
+		"Auto-1.2.3.4:8080-HTTPS", "Auto-1.2.3.4:8080-HTTP", "Auto-1.2.3.4:8080-SOCKS5",
+		"first",
+		"Auto-5.6.7.8:1080-HTTPS", "Auto-5.6.7.8:1080-HTTP", "Auto-5.6.7.8:1080-SOCKS5",
+	}
+	if len(names) != len(want) {
+		t.Fatalf("got %d nodes %v, want %d", len(names), names, len(want))
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("node %d = %q, want %q (all: %v)", i, names[i], want[i], names)
+		}
+	}
+}
+
+// TestConvertProtocolMapDeterministicOrder 回归：非标准协议字典的输出顺序
+// 不得随 Go map 随机迭代序变化；按键名排序后 trojan 固定在 vless 之前。
+func TestConvertProtocolMapDeterministicOrder(t *testing.T) {
+	con := map[string]any{
+		"vless":  []any{"vless://00000000-0000-0000-0000-000000000001@127.0.0.1:443#v1"},
+		"trojan": []any{"trojan://pass@127.0.0.1:443#t1"},
+	}
+	for range 20 {
+		nodes := ConvertProtocolMap(con)
+		if len(nodes) != 2 {
+			t.Fatalf("got %d nodes, want 2", len(nodes))
+		}
+		first, _ := nodes[0]["name"].(string)
+		second, _ := nodes[1]["name"].(string)
+		if first != "t1" || second != "v1" {
+			t.Fatalf("order = [%q %q], want [t1 v1]", first, second)
+		}
+	}
+}
+
 func TestProviderPolicyVsExplicitSubscription(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("hello")) }))
 	defer srv.Close()
