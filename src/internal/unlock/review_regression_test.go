@@ -72,22 +72,23 @@ func TestNetflixLateErrorAndTruncation(t *testing.T) {
 		want          Status
 		note          string
 	}{
-		{"late non-original error and available second", strings.Repeat("x", 377107) + "Oh no!", `<meta property="og:title" content="title">70143836 81280792`, 200, StatusUnlocked, ""},
+		{"late non-original error and available second", strings.Repeat("x", 377107) + "Oh no!", netflixTestTitleHTML("__ID__"), 200, StatusUnlocked, ""},
 		{"late errors on both", strings.Repeat("x", 377107) + "Oh no!", strings.Repeat("x", 400000) + "Oh no!", 200, StatusError, ""},
 		{"truncated unknown", strings.Repeat("x", 2*1024*1024+1), "unknown", 200, StatusError, ""},
 		{"empty body unknown", "", "unknown", 200, StatusError, ""},
-		{"http 429 unknown", "rate limited", `<meta property="og:title" content="title">70143836 81280792`, 429, StatusError, ""},
-		{"normal available", `<meta property="og:title" content="title">70143836 81280792`, `<meta property="og:title" content="title">70143836 81280792`, 200, StatusUnlocked, ""},
+		{"http 429 unknown", "rate limited", netflixTestTitleHTML("__ID__"), 429, StatusError, ""},
+		{"normal available", netflixTestTitleHTML("__ID__"), netflixTestTitleHTML("__ID__"), 200, StatusUnlocked, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
-				if strings.HasSuffix(r.URL.Path, "70143836") {
-					_, _ = io.WriteString(w, tc.first)
-				} else {
-					_, _ = io.WriteString(w, tc.second)
+				id := strings.TrimPrefix(r.URL.Path, "/title/")
+				tpl := tc.second
+				if id == "70143836" {
+					tpl = tc.first
 				}
+				_, _ = io.WriteString(w, strings.ReplaceAll(tpl, "__ID__", id))
 			}))
 			defer srv.Close()
 			tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {

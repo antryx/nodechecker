@@ -6,19 +6,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/andybalholm/brotli"
+	"github.com/biter777/countries"
 	"github.com/goccy/go-json"
 )
 
 var (
-	reNetflixLocalePath = regexp.MustCompile(`netflix\.com/([a-zA-Z]{2})(?:-[a-zA-Z]+)?/title/`)
 	reNetflixReqCountry = regexp.MustCompile(`"requestCountry"\s*:\s*\{[^}]*"id"\s*:\s*"([A-Za-z]{2})"`)
-	reNetflixCountryID  = regexp.MustCompile(`"countryCode"\s*:\s*"([A-Za-z]{2})"`)
 	reYouTubeGL         = regexp.MustCompile(`"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"`)
 	reTikTokRegion      = regexp.MustCompile(`"region"\s*:\s*"([A-Z]{2})"`)
 	reSpotifyCountry    = regexp.MustCompile(`"country"\s*:\s*"([A-Z]{2})"`)
@@ -57,166 +60,762 @@ func init() {
 	})
 }
 
+type netflixTitleKind uint8
+
+const (
+	netflixLicensedTitle netflixTitleKind = iota
+	netflixOwnedTitle
+)
+
+type netflixTitleSpec struct {
+	id    string
+	label string
+	kind  netflixTitleKind
+}
+
+// 授权片池覆盖不同版权方与地区，降低单一旧剧区域下架把正常出口误判为「仅自制」。
+// 候选去留依据云端实测的逐标题枚举分布校准；全部为公开匿名标题页，不携带任何登录 Cookie。
+var netflixLicensedPool = []netflixTitleSpec{
+	{id: "70143836", label: "Breaking Bad", kind: netflixLicensedTitle},
+	{id: "81280792", label: "LEGO Ninjago", kind: netflixLicensedTitle},
+	{id: "70143825", label: "Supernatural", kind: netflixLicensedTitle},
+	{id: "80027042", label: "授权候选 80027042", kind: netflixLicensedTitle},
+}
+
+var netflixOwnedPool = []netflixTitleSpec{
+	{id: "80197526", label: "Sex Education", kind: netflixOwnedTitle},
+	{id: "80018499", label: "Netflix 自有/测试片 80018499", kind: netflixOwnedTitle},
+	{id: "81040344", label: "Squid Game", kind: netflixOwnedTitle},
+}
+
+// netflixTitleProbe 单标题探针结果。status 仅取 200（可用证据成立）/ 404（明确目录不可用）
+// / 403（Netflix 地区或代理阻断标记）/ 0（未知或传输失败）；code 为固定安全诊断枚举。
+type netflixTitleProbe struct {
+	spec         netflixTitleSpec
+	status       int
+	code         string
+	region       string
+	regionSource string
+	strong       bool
+	bytesBucket  string
+	markerBucket string
+	err          error
+}
+
+func (p netflixTitleProbe) definiteNegative() bool {
+	return p.err == nil && (p.status == http.StatusForbidden || p.status == http.StatusNotFound)
+}
+
+func (p netflixTitleProbe) token() string {
+	bb, mb := p.bytesBucket, p.markerBucket
+	if bb == "" {
+		bb = "none"
+	}
+	if mb == "" {
+		mb = "none"
+	}
+	return p.spec.id + "=" + p.code + "." + bb + "." + mb
+}
+
+func netflixProbeTokens(probes []netflixTitleProbe) string {
+	parts := make([]string, 0, len(probes))
+	for _, p := range probes {
+		parts = append(parts, p.token())
+	}
+	return "[" + strings.Join(parts, " ") + "]"
+}
+
 // detectNetflix 以公开影片页面为证据判断可用性，不代表实际登录与播放一定成功。
-// 判定分级（探针均为公开标题页，证据强度递减）：
-//   - 任一授权影片（70143836/81280792）页面证据成立 → 解锁；
-//   - 授权影片均明确不可用（404 错误页/nsez-403），但自制剧标题（80197526/80018499）证据成立 → √(仅自制)；
-//   - 全部探针均返回明确地区阻断标记（nsez-403）→ 明确限制；
-//   - 其余（证据互相矛盾或不足）→ 未知，不冒充限制或解锁。
+//   - 任一授权片通过（非通用 og:title + 绑定该 ID 的 og:url/canonical，且无软不可用标记）→ √；
+//   - 授权片池均明确不可用（404 / Oh no! / nsez-403），自有片池任一片通过 → √(仅自制)；
+//   - 两轮全部探针均为 Netflix 阻断（nsez-403）→ ×；
+//   - 证据矛盾、响应不完整或传输失败 → -，不冒充限制或解锁。
 func detectNetflix(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(5)
-	type titleProbe struct {
-		id       string
-		status   int
-		region   string
-		licensed bool
-		err      error
+	probes := make([]netflixTitleProbe, 0, len(netflixLicensedPool)+len(netflixOwnedPool))
+	licensed := probeNetflixWave(ctx, env, netflixLicensedPool)
+	probes = append(probes, licensed...)
+	if p, ok := bestNetflixAvailable(licensed); ok {
+		p = withNetflixWaveRegion(p, licensed)
+		return Result{
+			Status:       StatusUnlocked,
+			Region:       p.region,
+			RegionSource: p.regionSource,
+			Evidence:     netflixPositiveEvidence(p) + " " + netflixProbeTokens(probes),
+			Reason:       "netflix_licensed_ok",
+		}
 	}
-	probes := make([]titleProbe, 0, 4)
-	run := func(id string) titleProbe {
-		code, region, licensed, err := probeNetflixTitle(ctx, cli, "https://www.netflix.com/title/"+id)
-		p := titleProbe{id: id, status: code, region: region, licensed: licensed, err: err}
-		probes = append(probes, p)
-		return p
+
+	allLicensedNegative := len(licensed) > 0
+	for _, p := range licensed {
+		if !p.definiteNegative() {
+			allLicensedNegative = false
+			break
+		}
 	}
-	summary := func() string {
-		parts := make([]string, 0, len(probes))
+	if allLicensedNegative {
+		owned := probeNetflixWave(ctx, env, netflixOwnedPool)
+		probes = append(probes, owned...)
+		if p, ok := bestNetflixAvailable(owned); ok {
+			p = withNetflixWaveRegion(p, probes)
+			return Result{
+				Status:       StatusUnlocked,
+				Region:       p.region,
+				RegionSource: p.regionSource,
+				Note:         "仅自制",
+				Evidence:     "授权片池均不可用，自有片 " + p.spec.id + "（" + p.spec.label + "）页面证据成立 " + netflixProbeTokens(probes),
+				Reason:       "netflix_originals_only",
+			}
+		}
+		if netflixAllForbidden(probes) {
+			return Result{
+				Status:   StatusLocked,
+				Region:   netflixWaveRegion(netflixTitleProbe{}, probes),
+				Evidence: "全部探针标题均返回 Netflix 地区/代理阻断标记 " + netflixProbeTokens(probes),
+				Reason:   "netflix_geo_blocked",
+			}
+		}
+	}
+	reason, cause := netflixUncertainReason(probes)
+	summary := "Netflix 影片页面证据不足 " + netflixProbeTokens(probes)
+	return Result{
+		Status:   StatusError,
+		Region:   netflixWaveRegion(netflixTitleProbe{}, probes),
+		Reason:   reason,
+		Err:      &netflixProbeSummaryError{summary: summary, cause: cause},
+		Evidence: summary,
+	}
+}
+
+// netflixProbeSummaryError 的 Error() 仅暴露固定 ID 与枚举；Unwrap() 保留代表性底层网络错误，
+// 让 detectWithRetry 的 errors.Is/As 仍能识别 io.ErrUnexpectedEOF / net.Error 等可重试故障。
+type netflixProbeSummaryError struct {
+	summary string
+	cause   error
+}
+
+func (e *netflixProbeSummaryError) Error() string { return e.summary }
+func (e *netflixProbeSummaryError) Unwrap() error { return e.cause }
+
+func netflixUncertainReason(probes []netflixTitleProbe) (string, error) {
+	hasCode := func(codes ...string) (netflixTitleProbe, bool) {
 		for _, p := range probes {
-			parts = append(parts, p.id+": "+netflixProbeReason(p.status, p.err))
+			for _, c := range codes {
+				if p.code == c {
+					return p, true
+				}
+			}
 		}
-		return strings.Join(parts, "; ")
+		return netflixTitleProbe{}, false
 	}
-	definiteNegative := func(p titleProbe) bool {
-		return p.err == nil && (p.status == http.StatusForbidden || p.status == http.StatusNotFound)
+	if _, ok := hasCode("challenge"); ok {
+		return "challenge", nil
 	}
-
-	first := run("70143836")
-	if first.err == nil && first.status == http.StatusOK {
-		return Result{Status: StatusUnlocked, Region: first.region, Evidence: netflixLicensedEvidence(first.licensed)}
+	if _, ok := hasCode("rate_limited"); ok {
+		return "rate_limited", nil
 	}
-	second := run("81280792")
-	if second.err == nil && second.status == http.StatusOK {
-		return Result{Status: StatusUnlocked, Region: second.region, Evidence: netflixLicensedEvidence(second.licensed)}
+	if p, ok := hasCode("timeout"); ok {
+		return "request_error", p.err
 	}
-	if definiteNegative(first) && definiteNegative(second) {
-		selfMade := run("80197526")
-		if selfMade.err == nil && selfMade.status == http.StatusOK {
-			return Result{Status: StatusUnlocked, Region: selfMade.region, Note: "仅自制", Evidence: "授权影片不可用，但自制剧标题 80197526 证据成立", Reason: "netflix_originals_only"}
-		}
-		area := run("80018499")
-		if area.err == nil && area.status == http.StatusOK {
-			return Result{Status: StatusUnlocked, Region: area.region, Note: "仅自制", Evidence: "授权影片不可用，但标题 80018499 证据成立", Reason: "netflix_originals_only"}
-		}
-		if selfMade.status == http.StatusForbidden && area.status == http.StatusForbidden {
-			return Result{Status: StatusLocked, Evidence: "全部探针标题均返回地区阻断标记", Reason: "netflix_geo_blocked"}
+	if p, ok := hasCode("read_error", "neterr"); ok && isTransientNetError(p.err) {
+		return "request_error", p.err
+	}
+	if p, ok := hasCode("read_error", "neterr"); ok {
+		return "request_error", p.err
+	}
+	for _, p := range probes {
+		if strings.HasPrefix(p.code, "http_") && p.code != "http_404" {
+			return "http_error", p.err
 		}
 	}
-	return Result{Status: StatusError, Err: fmt.Errorf("Netflix 影片页面证据不足 (%s)", summary())}
+	if p, ok := hasCode("foreign_redirect"); ok {
+		return "foreign_redirect", p.err
+	}
+	return "insufficient_evidence", nil
 }
 
-func netflixLicensedEvidence(licensed bool) string {
-	if licensed {
-		return "授权影片页面含可播内容标记"
+// probeNetflixWave 并发探测一组标题；一旦出现可用证据即取消同波其余请求，避免慢标题拖住整组。
+func probeNetflixWave(ctx context.Context, env *SharedEnv, pool []netflixTitleSpec) []netflixTitleProbe {
+	waveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var redirectMu sync.Mutex
+	redirectRegion := ""
+	cli := &http.Client{
+		Transport: env.BaseTransport,
+		Timeout:   0,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 4 || !isNetflixHTTPSURL(req.URL) {
+				return http.ErrUseLastResponse
+			}
+			if r := parseNetflixRegionURL(req.URL.String()); r != "" {
+				redirectMu.Lock()
+				if redirectRegion == "" {
+					redirectRegion = r
+				}
+				redirectMu.Unlock()
+			}
+			return nil
+		},
 	}
-	return "授权影片页面证据成立"
+	type indexedProbe struct {
+		idx int
+		p   netflixTitleProbe
+	}
+	ch := make(chan indexedProbe, len(pool))
+	for i, spec := range pool {
+		go func(idx int, spec netflixTitleSpec) {
+			p := probeNetflixTitle(waveCtx, cli, spec)
+			redirectMu.Lock()
+			if p.region == "" && redirectRegion != "" {
+				p.region, p.regionSource = redirectRegion, "netflix_redirect"
+			}
+			redirectMu.Unlock()
+			ch <- indexedProbe{idx: idx, p: p}
+		}(i, spec)
+	}
+	out := make([]netflixTitleProbe, len(pool))
+	for i := range out {
+		out[i] = netflixTitleProbe{spec: pool[i], code: "skipped"}
+	}
+	var grace *time.Timer
+	var graceC <-chan time.Time
+	doneC := ctx.Done()
+	defer func() {
+		if grace != nil {
+			grace.Stop()
+		}
+	}()
+	for remaining := len(pool); remaining > 0; {
+		select {
+		case item := <-ch:
+			remaining--
+			out[item.idx] = item.p
+			if item.p.err == nil && item.p.status == http.StatusOK {
+				if item.p.region != "" && item.p.strong {
+					cancel()
+				} else if grace == nil {
+					// 已证明非自制可用；给在途兄弟最多 300ms 补齐地区或剧集级强证据，不空等整轮超时。
+					grace = time.NewTimer(300 * time.Millisecond)
+					graceC = grace.C
+				}
+			}
+		case <-graceC:
+			graceC = nil
+			cancel()
+		case <-doneC:
+			doneC = nil
+			cancel()
+		}
+	}
+	return out
 }
 
-func netflixProbeReason(code int, err error) string {
-	if err != nil {
-		return err.Error()
+func bestNetflixAvailable(probes []netflixTitleProbe) (netflixTitleProbe, bool) {
+	for _, wantStrong := range []bool{true, false} {
+		for _, wantRegion := range []bool{true, false} {
+			for _, p := range probes {
+				if p.err == nil && p.status == http.StatusOK && p.strong == wantStrong && (p.region != "") == wantRegion {
+					return p, true
+				}
+			}
+		}
 	}
-	return fmt.Sprintf("HTTP %d", code)
+	return netflixTitleProbe{}, false
 }
 
-func probeNetflixTitle(ctx context.Context, cli *http.Client, titleURL string) (status int, region string, licensed bool, err error) {
+func netflixAllForbidden(probes []netflixTitleProbe) bool {
+	if len(probes) == 0 {
+		return false
+	}
+	for _, p := range probes {
+		if p.err != nil || p.status != http.StatusForbidden {
+			return false
+		}
+	}
+	return true
+}
+
+func withNetflixWaveRegion(primary netflixTitleProbe, probes []netflixTitleProbe) netflixTitleProbe {
+	if primary.region != "" {
+		return primary
+	}
+	for _, p := range probes {
+		if p.region != "" {
+			primary.region, primary.regionSource = p.region, p.regionSource
+			return primary
+		}
+	}
+	return primary
+}
+
+func netflixWaveRegion(primary netflixTitleProbe, probes []netflixTitleProbe) string {
+	return withNetflixWaveRegion(primary, probes).region
+}
+
+func netflixPositiveEvidence(p netflixTitleProbe) string {
+	if p.strong {
+		return "授权片 " + p.spec.id + "（" + p.spec.label + "）页面含标题绑定与剧集/可播标记"
+	}
+	return "授权片 " + p.spec.id + "（" + p.spec.label + "）页面标题与 ID 绑定成立"
+}
+
+func isNetflixHTTPSURL(u *url.URL) bool {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") || u.Port() != "" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "www.netflix.com" || host == "netflix.com"
+}
+
+func validNetflixCountry(cc string) bool {
+	cc = strings.ToUpper(strings.TrimSpace(cc))
+	if len(cc) != 2 || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' || cc == "AN" {
+		return false
+	}
+	c := countries.ByName(cc)
+	// 必须精确等于 ISO 3166-1 alpha-2：ByName 会把 JA 模糊匹配到 JM(Jamaica)、UK 到 GB、XX 到 None。
+	return c != countries.Unknown && c.Alpha2() == cc
+}
+
+const (
+	maxNetflixBody         = 4 * 1024 * 1024
+	minNetflixPositiveScan = 512 * 1024 // <head> 后仍需覆盖 jawbone 区域，避免漏掉「Oh no! 本国不可看」软不可用
+	netflixStreamChunk     = 32 * 1024
+	netflixStreamOverlap   = 256
+)
+
+func netflixSizeBucket(n int) string {
+	switch {
+	case n < 0:
+		return "none"
+	case n < 64*1024:
+		return "lt64k"
+	case n < 128*1024:
+		return "lt128k"
+	case n < 256*1024:
+		return "lt256k"
+	case n < 512*1024:
+		return "lt512k"
+	case n < 768*1024:
+		return "lt768k"
+	case n < 1024*1024:
+		return "lt1m"
+	case n < 2*1024*1024:
+		return "lt2m"
+	default:
+		return "ge2m"
+	}
+}
+
+var (
+	reNetflixMetaTag    = regexp.MustCompile(`(?is)<meta\b[^>]*>`)
+	reNetflixLinkTag    = regexp.MustCompile(`(?is)<link\b[^>]*>`)
+	reNetflixAttrDouble = regexp.MustCompile(`(?is)\b([a-zA-Z:-]+)\s*=\s*"([^"]*)"`)
+	reNetflixAttrSingle = regexp.MustCompile(`(?is)\b([a-zA-Z:-]+)\s*=\s*'([^']*)'`)
+	reNetflixTitlePath  = regexp.MustCompile(`^/(?:[a-zA-Z]{2}(?:-[a-zA-Z]{2})?/)?title/([0-9]+)/?$`)
+	reNetflixCountryNm  = regexp.MustCompile(`"id"\s*:\s*"([A-Za-z]{2})"\s*,\s*"countryName"\s*:\s*"[^"]*"`)
+)
+
+func netflixTagAttrs(tag string) map[string]string {
+	attrs := make(map[string]string, 6)
+	for _, m := range reNetflixAttrDouble.FindAllStringSubmatch(tag, -1) {
+		attrs[strings.ToLower(m[1])] = html.UnescapeString(m[2])
+	}
+	for _, m := range reNetflixAttrSingle.FindAllStringSubmatch(tag, -1) {
+		k := strings.ToLower(m[1])
+		if _, exists := attrs[k]; !exists {
+			attrs[k] = html.UnescapeString(m[2])
+		}
+	}
+	return attrs
+}
+
+func netflixURLTitleID(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !isNetflixHTTPSURL(u) {
+		return ""
+	}
+	if m := reNetflixTitlePath.FindStringSubmatch(u.Path); len(m) > 1 {
+		return m[1]
+	}
+	return ""
+}
+
+func netflixGenericTitle(title string) bool {
+	t := strings.ToLower(strings.TrimSpace(title))
+	if t == "" {
+		return true
+	}
+	for _, bad := range []string{
+		"netflix", "netflix error", "page not found", "not found", "404",
+		"access denied", "just a moment", "netflix - watch", "netflix – watch", "netflix — watch",
+	} {
+		if t == bad || strings.HasPrefix(t, "netflix - watch") || strings.HasPrefix(t, "netflix – watch") || strings.HasPrefix(t, "netflix — watch") {
+			return true
+		}
+	}
+	return false
+}
+
+type netflixHeadCheck struct {
+	hasOGTitle   bool
+	genericTitle bool
+	boundID      bool
+}
+
+func checkNetflixHead(buf []byte, id string, headEnd int) netflixHeadCheck {
+	head := buf
+	if headEnd >= 0 && headEnd < len(buf) {
+		head = buf[:headEnd]
+	}
+	var res netflixHeadCheck
+	for _, m := range reNetflixMetaTag.FindAll(head, -1) {
+		attrs := netflixTagAttrs(string(m))
+		switch strings.ToLower(attrs["property"]) {
+		case "og:title":
+			res.hasOGTitle = true
+			if netflixGenericTitle(attrs["content"]) {
+				res.genericTitle = true
+			}
+		case "og:url":
+			if netflixURLTitleID(attrs["content"]) == id {
+				res.boundID = true
+			}
+		}
+	}
+	for _, m := range reNetflixLinkTag.FindAll(head, -1) {
+		attrs := netflixTagAttrs(string(m))
+		if strings.Contains(strings.ToLower(attrs["rel"]), "canonical") && netflixURLTitleID(attrs["href"]) == id {
+			res.boundID = true
+		}
+	}
+	return res
+}
+
+func netflixCountryUnavailable(lower string) bool {
+	for _, tok := range []string{
+		"isn't available to watch in your country",
+		"isn’t available to watch in your country",
+		"not available to watch in your country",
+		"currently isn't available to watch",
+		"currently isn’t available to watch",
+		"title is not available in your current region",
+	} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func netflixStrongPlayable(lower string) bool {
+	return strings.Contains(lower, `data-uia="episodes"`) ||
+		strings.Contains(lower, `data-uia='episodes'`) ||
+		strings.Contains(lower, "playablevideo") ||
+		strings.Contains(lower, `"isplayable":true`) ||
+		strings.Contains(lower, `property="og:video"`)
+}
+
+func netflixUpcomingOnly(lower string) bool {
+	return strings.Contains(lower, `data-uia="remind-me"`) ||
+		strings.Contains(lower, `data-uia="remind-me-button"`) ||
+		strings.Contains(lower, `"isupcoming":true`) ||
+		strings.Contains(lower, `"availability":"upcoming"`)
+}
+
+// netflixBufferVerdict 对当前已读缓冲做判定；final 表示已遇 </html>、EOF、Content-Length 或上限。
+func netflixBufferVerdict(buf []byte, id string, httpCode int, truncated, final bool) (code string, status int, strong bool, markerAt int, stop bool) {
+	lower := strings.ToLower(string(buf))
+	findIdx := func(tok string) int {
+		if i := strings.Index(lower, tok); i >= 0 {
+			return i
+		}
+		return -1
+	}
+	if i := findIdx("cf_chl"); i >= 0 {
+		return "challenge", 0, false, i, true
+	}
+	if i := findIdx("just a moment"); i >= 0 {
+		return "challenge", 0, false, i, true
+	}
+	// 非 200/403/404（尤其 429）先看状态码，避免把 429 页里的字样当成 Netflix 结论。
+	if httpCode != http.StatusOK && httpCode != http.StatusForbidden && httpCode != http.StatusNotFound {
+		if httpCode == http.StatusTooManyRequests {
+			return "rate_limited", 0, false, 0, true
+		}
+		return fmt.Sprintf("http_%d", httpCode), 0, false, 0, true
+	}
+	if i := findIdx("nsez-403"); i >= 0 {
+		return "nsez_403", http.StatusForbidden, false, i, true
+	}
+	if i := findIdx("page-404"); i >= 0 {
+		return "page_404", http.StatusNotFound, false, i, true
+	}
+
+	headEnd := findIdx("</head>")
+	htmlEnd := findIdx("</html>")
+	final = final || htmlEnd >= 0
+	head := checkNetflixHead(buf, id, headEnd)
+	strongPlay := netflixStrongPlayable(lower)
+
+	// 国家不可用显式文案即便与标题元数据同页出现，也说明本片在该国不可看。
+	for _, tok := range []string{
+		"isn't available to watch in your country",
+		"isn’t available to watch in your country",
+		"not available to watch in your country",
+		"currently isn't available to watch",
+		"currently isn’t available to watch",
+		"title is not available in your current region",
+	} {
+		if i := findIdx(tok); i >= 0 {
+			return "country_unavailable", http.StatusNotFound, false, i, true
+		}
+	}
+	if i := findIdx("oh no!"); i >= 0 {
+		// <head> 内的 og:description 可能含口语 "Oh no!"：只有出现在 </head> 之后、
+		// 整页无 <head> 的正文/合成错误页，或显式 Netflix Error 页时才作错误证据（含 final）。
+		inBody := (headEnd >= 0 && i > headEnd) || (headEnd < 0 && findIdx("<head") < 0)
+		if inBody || findIdx("netflix error") >= 0 {
+			if netflixCountryUnavailable(lower) {
+				return "country_unavailable", http.StatusNotFound, false, i, true
+			}
+			return "oh_no", http.StatusNotFound, false, i, true
+		}
+	}
+
+	if httpCode == http.StatusOK && head.hasOGTitle && !head.genericTitle && head.boundID {
+		if strongPlay && (len(buf) >= minNetflixPositiveScan || htmlEnd >= 0) {
+			return "ok_strong", http.StatusOK, true, min(len(buf), max(headEnd, 0)), true
+		}
+		if final && !truncated && !netflixUpcomingOnly(lower) {
+			if strongPlay {
+				return "ok_strong", http.StatusOK, true, len(buf), true
+			}
+			return "ok_meta", http.StatusOK, false, len(buf), true
+		}
+		if final && truncated && strongPlay {
+			return "ok_strong", http.StatusOK, true, len(buf), true
+		}
+		if final && netflixUpcomingOnly(lower) {
+			return "remind_me", 0, false, len(buf), true
+		}
+		return "pending", 0, strongPlay, 0, false
+	}
+
+	if (httpCode == http.StatusNotFound || httpCode == http.StatusForbidden) && (final || headEnd >= 0 || len(buf) >= 128*1024) {
+		if httpCode == http.StatusNotFound {
+			return "http_404", http.StatusNotFound, false, min(len(buf), max(headEnd, 0)), true
+		}
+		// 裸 403 无 nsez-403：可能是通用 WAF，不当作 Netflix 地区结论。
+		return "http_403", 0, false, min(len(buf), max(headEnd, 0)), true
+	}
+
+	if final {
+		switch {
+		case httpCode == http.StatusNotFound:
+			return "http_404", http.StatusNotFound, false, len(buf), true
+		case httpCode == http.StatusForbidden:
+			return "http_403", 0, false, len(buf), true
+		case len(buf) == 0:
+			return "empty", 0, false, 0, true
+		case netflixUpcomingOnly(lower) && head.hasOGTitle && head.boundID:
+			return "remind_me", 0, false, len(buf), true
+		case head.hasOGTitle && head.genericTitle:
+			return "generic_meta", 0, false, len(buf), true
+		case head.hasOGTitle && !head.boundID:
+			return "id_unbound", 0, false, len(buf), true
+		case truncated:
+			return "truncated", 0, false, len(buf), true
+		default:
+			return "no_og", 0, false, len(buf), true
+		}
+	}
+	return "pending", 0, strongPlay, 0, false
+}
+
+// netflixWindowNeedsScan 预筛当前新增块（含跨块重叠尾部）：无关注标记且未到正向提前停读
+// 门槛时不重扫整个缓冲，避免大体积无标记响应产生 O(n²) 扫描。
+func netflixWindowNeedsScan(windowLower string, bufLen int) bool {
+	if bufLen >= minNetflixPositiveScan {
+		return true
+	}
+	for _, tok := range []string{
+		"</head>", "</html>", "oh no!", "nsez-", "page-404", "cf_chl", "just a moment",
+		"available to watch", "current region", "netflix error", "episodes", "playablevideo",
+		"isplayable", "og:video", "remind-me", "isupcoming",
+	} {
+		if strings.Contains(windowLower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleSpec) netflixTitleProbe {
+	p := netflixTitleProbe{spec: spec, bytesBucket: "none", markerBucket: "none"}
+	titleURL := "https://www.netflix.com/title/" + spec.id
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, titleURL, nil)
 	if err != nil {
-		return 0, "", false, err
+		p.code, p.err = "neterr", err
+		return p
 	}
 	req.Header.Set("User-Agent", defaultDesktopUA)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
 	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	req.Header.Set("Accept-Encoding", "gzip")
 
 	resp, err := cli.Do(req)
 	if err != nil {
-		return 0, "", false, err
+		p.code = "neterr"
+		if isTimeoutErr(err) || errors.Is(err, context.DeadlineExceeded) {
+			p.code = "timeout"
+		}
+		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			p.code = "skipped"
+			p.err = nil
+			return p
+		}
+		p.err = err
+		return p
 	}
 	defer resp.Body.Close()
 
-	origHeader := resp.Header.Get("X-Originating-Url")
 	finalURL := ""
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
-
-	u, parseErr := url.Parse(finalURL)
-	if parseErr != nil || !strings.EqualFold(u.Hostname(), "www.netflix.com") {
-		return 0, "", false, fmt.Errorf("Netflix 重定向到其他站点，无法确认可用性")
-	}
-
-	region = parseNetflixRegionURL(origHeader)
-	if region == "" {
-		region = parseNetflixRegionURL(finalURL)
-	}
-
-	// 实测错误特征可能出现在 128 KiB 之后；限量读取并明确识别截断和读取失败。
-	const maxNetflixBody = 4 * 1024 * 1024
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxNetflixBody+1))
-	if readErr != nil {
-		return 0, region, false, fmt.Errorf("Netflix 响应读取失败: %w", readErr)
-	}
-	truncated := len(body) > maxNetflixBody
-	if truncated {
-		body = body[:maxNetflixBody]
-	}
-	lower := strings.ToLower(string(body))
-
-	if region == "" {
-		if m := reNetflixReqCountry.FindSubmatch(body); len(m) > 1 {
-			region = strings.ToUpper(string(m[1]))
-		} else if m := reNetflixCountryID.FindSubmatch(body); len(m) > 1 {
-			region = strings.ToUpper(string(m[1]))
+	if finalURL != "" {
+		if u, parseErr := url.Parse(finalURL); parseErr != nil || !isNetflixHTTPSURL(u) {
+			p.code = "foreign_redirect"
+			p.err = fmt.Errorf("Netflix 重定向到其他站点，无法确认可用性")
+			return p
 		}
 	}
+	p.region = parseNetflixRegionURL(resp.Header.Get("X-Originating-Url"))
+	if p.region != "" {
+		p.regionSource = "netflix_originating_url"
+	} else if r := parseNetflixRegionURL(finalURL); r != "" {
+		p.region, p.regionSource = r, "netflix_final_url"
+	}
 
-	if strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-		return 0, region, false, fmt.Errorf("Netflix 返回验证页，无法确认可用性")
-	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusForbidden {
-		return 0, region, false, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
-	}
-	if strings.Contains(lower, "nsez-403") {
-		return http.StatusForbidden, region, false, nil
-	}
-	if strings.Contains(lower, "oh no!") || strings.Contains(lower, "page-404") {
-		return http.StatusNotFound, region, false, nil
-	}
-	if resp.StatusCode == http.StatusOK {
-		if len(body) == 0 {
-			return 0, region, false, fmt.Errorf("Netflix 响应不完整，无法确认可用性")
+	var reader io.Reader = resp.Body
+	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
+	case "gzip":
+		gz, gzErr := gzip.NewReader(resp.Body)
+		if gzErr != nil {
+			p.code, p.err = "read_error", fmt.Errorf("Netflix gzip 解压失败: %w", gzErr)
+			return p
 		}
-		id := titleURL[strings.LastIndex(titleURL, "/")+1:]
-		if !strings.Contains(lower, "og:title") || !strings.Contains(lower, strings.ToLower(id)) {
-			if truncated {
-				return 0, region, false, fmt.Errorf("Netflix 响应不完整且缺少有效证据")
+		defer gz.Close()
+		reader = gz
+	case "br":
+		reader = brotli.NewReader(resp.Body)
+	}
+
+	buf := make([]byte, 0, 256*1024)
+	chunk := make([]byte, netflixStreamChunk)
+	truncated := false
+	for {
+		remain := maxNetflixBody - len(buf)
+		if remain <= 0 {
+			truncated = true
+			break
+		}
+		limit := min(netflixStreamChunk, remain)
+		n, readErr := reader.Read(chunk[:limit])
+		if n > 0 {
+			tailStart := max(0, len(buf)-netflixStreamOverlap)
+			window := strings.ToLower(string(buf[tailStart:]) + string(chunk[:n]))
+			buf = append(buf, chunk[:n]...)
+			completeEntity := resp.ContentLength > 0 && int64(len(buf)) >= resp.ContentLength
+			nonHTMLStatus := resp.StatusCode != http.StatusOK
+			if completeEntity || nonHTMLStatus || netflixWindowNeedsScan(window, len(buf)) {
+				code, status, strong, markerAt, stop := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, completeEntity)
+				if stop {
+					return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
+				}
 			}
-			return 0, region, false, fmt.Errorf("Netflix 影片页面缺少有效证据")
 		}
-		// 证据已在读取范围内成立时，不因响应被截断而丢弃；截断只影响授权标记的完整性。
-		// 授权内容标记（参考 UnlockTests 的判定特征，Apache-2.0）：页面存在可播剧集/视频标记时证据更强。
-		licensed = strings.Contains(lower, `property="og:video"`) || strings.Contains(lower, `data-uia="episodes"`) || strings.Contains(lower, "playablevideo")
-		return resp.StatusCode, region, licensed, nil
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, true)
+				return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
+			}
+			// 对端中途断流：已确证的正负证据不因尾部读取失败被抹掉。
+			code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, true)
+			if (status == http.StatusOK && strong) || status == http.StatusForbidden || status == http.StatusNotFound || code == "challenge" || code == "rate_limited" {
+				return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
+			}
+			p.code = "read_error"
+			if errors.Is(readErr, context.Canceled) && ctx.Err() == nil {
+				p.code = "skipped"
+				p.bytesBucket = netflixSizeBucket(len(buf))
+				return p
+			}
+			p.bytesBucket = netflixSizeBucket(len(buf))
+			p.err = fmt.Errorf("Netflix 响应读取失败: %w", readErr)
+			return p
+		}
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		return http.StatusNotFound, region, false, nil
-	}
-	return 0, region, false, fmt.Errorf("Netflix 接口 HTTP %d，无法确认可用性", resp.StatusCode)
+	code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, truncated, true)
+	return finishNetflixProbe(p, buf, code, status, strong, markerAt, truncated, nil)
 }
 
-func parseNetflixRegionURL(u string) string {
-	if u == "" {
+func finishNetflixProbe(p netflixTitleProbe, buf []byte, code string, status int, strong bool, markerAt int, truncated bool, err error) netflixTitleProbe {
+	if code == "pending" {
+		code = "no_og"
+	}
+	if len(buf) > 0 {
+		// 页面级请求国家优先于路径前缀：/es/、/ar/、/sv/ 等双字母既可能是语言也可能是国家。
+		if m := reNetflixReqCountry.FindSubmatch(buf); len(m) > 1 && validNetflixCountry(string(m[1])) {
+			p.region, p.regionSource = strings.ToUpper(string(m[1])), "netflix_request_country"
+		} else if m := reNetflixCountryNm.FindSubmatch(buf); len(m) > 1 && validNetflixCountry(string(m[1])) {
+			p.region, p.regionSource = strings.ToUpper(string(m[1])), "netflix_country_name"
+		}
+	}
+	p.code, p.status, p.strong = code, status, strong
+	p.bytesBucket = netflixSizeBucket(len(buf))
+	p.markerBucket = netflixSizeBucket(markerAt)
+	if status == 0 && err == nil {
+		switch code {
+		case "challenge":
+			err = fmt.Errorf("Netflix 返回验证页，无法确认可用性")
+		case "rate_limited":
+			err = fmt.Errorf("Netflix 接口 HTTP 429，无法确认可用性")
+		case "foreign_redirect":
+			err = fmt.Errorf("Netflix 重定向到其他站点，无法确认可用性")
+		default:
+			if truncated || code == "truncated" {
+				err = fmt.Errorf("Netflix 响应不完整且缺少有效证据（%s）", code)
+			} else if strings.HasPrefix(code, "http_") {
+				err = fmt.Errorf("Netflix 接口 %s，无法确认可用性", strings.ReplaceAll(code, "_", " "))
+			} else {
+				err = fmt.Errorf("Netflix 影片页面缺少有效证据（%s）", code)
+			}
+		}
+	}
+	p.err = err
+	return p
+}
+
+var reNetflixLocaleURL = regexp.MustCompile(`^/([a-zA-Z]{2})(?:-[a-zA-Z]{2})?/title/[0-9]+/?$`)
+
+func parseNetflixRegionURL(raw string) string {
+	if raw == "" {
 		return ""
 	}
-	if m := reNetflixLocalePath.FindStringSubmatch(u); len(m) > 1 {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	if u.Host != "" {
+		schemeOK := strings.EqualFold(u.Scheme, "https") || strings.EqualFold(u.Scheme, "http")
+		host := strings.ToLower(u.Hostname())
+		hostOK := host == "www.netflix.com" || host == "netflix.com"
+		if !schemeOK || !hostOK || u.Port() != "" || u.User != nil {
+			return ""
+		}
+	}
+	if m := reNetflixLocaleURL.FindStringSubmatch(u.Path); len(m) > 1 && validNetflixCountry(m[1]) {
 		return strings.ToUpper(m[1])
 	}
 	return ""

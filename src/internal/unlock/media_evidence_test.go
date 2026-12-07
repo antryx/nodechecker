@@ -72,7 +72,7 @@ func TestNetflixAmbiguousPage(t *testing.T) {
 
 func TestNetflixTieredOriginalsOnly(t *testing.T) {
 	okBody := func(id string) string {
-		return `<meta property="og:title" content="t">` + id
+		return `<head><meta property="og:title" content="Show ` + id + `"><meta property="og:url" content="https://www.netflix.com/title/` + id + `"></head><body>` + id + `</body>`
 	}
 	for _, tc := range []struct {
 		name                     string

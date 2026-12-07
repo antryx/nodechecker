@@ -10,6 +10,17 @@ func TestParseNetflixRegionURLNoFabrication(t *testing.T) {
 		{"https://www.netflix.com/ee/title/70143836", "EE"},
 		{"https://www.netflix.com/title/70143836", ""},
 		{"https://www.netflix.com/browse", ""},
+		{"https://www.netflix.com/en/title/70143836", ""},
+		{"https://www.netflix.com/ja/title/70143836", ""},
+		{"https://www.netflix.com/zh/title/70143836", ""},
+		{"https://www.netflix.com/uk/title/70143836", ""},
+		{"https://www.netflix.com/eu/title/70143836", ""},
+		{"https://www.netflix.com/xx/title/70143836", ""},
+		{"https://www.netflix.com/de-en/title/70143836/seasons", ""},
+		{"https://example.com/de-en/title/70143836", ""},
+		{"https://www.netflix.com:8443/de-en/title/70143836", ""},
+		{"http://www.netflix.com:8080/de-en/title/70143836", ""},
+		{"/tw-en/title/80018499", "TW"},
 		{"", ""},
 	}
 	for _, c := range cases {
