@@ -322,6 +322,16 @@ type SharedEnv struct {
 	chatGPTMu      sync.Mutex
 	chatGPTPending chan struct{}
 	chatGPTLoc     string
+
+	chatGPTRegionMu      sync.Mutex
+	chatGPTRegionPending chan struct{}
+	chatGPTRegionDone    bool
+	chatGPTRegionData    chatGPTRegionEvidence
+
+	chatGPTWebMu      sync.Mutex
+	chatGPTWebPending chan struct{}
+	chatGPTWebDone    bool
+	chatGPTWebData    chatGPTWebEvidence
 }
 
 // NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。

@@ -2,12 +2,16 @@ package unlock
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/biter777/countries"
 	"github.com/goccy/go-json"
@@ -82,64 +86,479 @@ func init() {
 	})
 }
 
-// detectChatGPTWeb 检测 ChatGPT 网页端合规与区域可用性
-func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(5)
-	code, body, _, err := doRequestRead(
-		ctx,
-		cli,
-		http.MethodGet,
-		"https://api.openai.com/compliance/cookie_requirements",
-		nil,
-		nil,
-		64*1024,
-	)
-	if err != nil {
-		return fmtErr(err)
+const (
+	chatGPTComplianceURL = "https://api.openai.com/compliance/cookie_requirements"
+	chatGPTSessionURL    = "https://chatgpt.com/api/auth/session"
+	chatGPTHomeURL       = "https://chatgpt.com/"
+)
+
+// chatGPTRegionEvidence 单节点共享的 OpenAI 地区证据（合规接口 + Cloudflare 边缘交叉核验）。
+// 仅静态名单中的 trace 国家码不构成明确限制；合规国家与边缘国家冲突时保持未知。
+type chatGPTRegionEvidence struct {
+	region       string
+	regionSource string
+	evidence     string
+	locked       bool
+	reason       string
+	err          error
+}
+
+func (d chatGPTRegionEvidence) toResult() Result {
+	if d.locked {
+		evidence := d.evidence
+		if evidence == "" {
+			evidence = "OpenAI 接口返回不支持当前国家/地区"
+		}
+		return Result{Status: StatusLocked, Region: d.region, Evidence: evidence, RegionSource: d.regionSource, Reason: d.reason}
+	}
+	err := d.err
+	if err == nil {
+		err = fmt.Errorf("ChatGPT 地区证据不足")
+	}
+	return Result{Status: StatusError, Region: d.region, RegionSource: d.regionSource, Reason: d.reason, Err: err}
+}
+
+func (e *SharedEnv) assessChatGPTRegion(ctx context.Context) chatGPTRegionEvidence {
+	for {
+		e.chatGPTRegionMu.Lock()
+		if e.chatGPTRegionDone {
+			d := e.chatGPTRegionData
+			e.chatGPTRegionMu.Unlock()
+			return d
+		}
+		if pending := e.chatGPTRegionPending; pending != nil {
+			e.chatGPTRegionMu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return chatGPTRegionEvidence{reason: "request_error", err: ctx.Err()}
+			}
+		}
+		pending := make(chan struct{})
+		e.chatGPTRegionPending = pending
+		e.chatGPTRegionMu.Unlock()
+
+		d := e.probeChatGPTRegion(ctx)
+		// 调用方超时/取消或瞬时网络错误不固化为该节点的永久结论，留给下一次重试。
+		cacheable := ctx.Err() == nil && (d.locked || d.err == nil || !isTransientNetError(d.err))
+		e.chatGPTRegionMu.Lock()
+		if cacheable {
+			e.chatGPTRegionData = d
+			e.chatGPTRegionDone = true
+		}
+		e.chatGPTRegionPending = nil
+		close(pending)
+		e.chatGPTRegionMu.Unlock()
+		return d
+	}
+}
+
+func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidence {
+	type complianceResp struct {
+		code int
+		body []byte
+		err  error
+	}
+	ch := make(chan complianceResp, 1)
+	go func() {
+		cli := e.NewClient(3)
+		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
+		ch <- complianceResp{code: code, body: body, err: err}
+	}()
+	traceRegion := e.GetChatGPTTraceLoc(ctx)
+	resp := <-ch
+	if resp.err != nil {
+		return chatGPTRegionEvidence{reason: "request_error", err: resp.err}
 	}
 
-	lower := strings.ToLower(string(body))
-	if strings.Contains(lower, "unsupported_country") {
-		return fmtLocked()
+	lower := strings.ToLower(string(resp.body))
+	if country, blocked := chatGPTExplicitBlockKind(lower); blocked {
+		reason := "unsupported_region"
+		evidence := "OpenAI 合规接口返回不支持当前国家/地区"
+		if country == "ip" {
+			reason = "ip_blocked"
+			evidence = "OpenAI 合规接口返回明确 IP/代理限制"
+		}
+		region := ""
+		source := ""
+		if validOpenAIRegion(traceRegion) {
+			region, source = traceRegion, "chatgpt_trace"
+		}
+		return chatGPTRegionEvidence{region: region, regionSource: source, evidence: evidence, locked: true, reason: reason}
 	}
 	// 403、验证页与通用拒绝不等于明确的地区封锁。
-	if code == http.StatusForbidden || strings.Contains(lower, "request is not allowed") ||
-		strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-		return fmtErr(fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
+	if resp.code == http.StatusForbidden || hasChatGPTChallenge(lower) {
+		return chatGPTRegionEvidence{reason: "challenge_or_forbidden", err: fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性")}
 	}
-
-	if code < 200 || code >= 300 {
-		return fmtErr(fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", code))
+	if resp.code == http.StatusTooManyRequests {
+		return chatGPTRegionEvidence{reason: "rate_limited", err: fmt.Errorf("ChatGPT 接口 HTTP 429，无法确认可用性")}
+	}
+	if resp.code < 200 || resp.code >= 300 {
+		return chatGPTRegionEvidence{reason: "http_error", err: fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", resp.code)}
 	}
 
 	var parsed struct {
 		Country               string `json:"country"`
 		CookieConsentRequired *bool  `json:"cookie_consent_required"`
 	}
-	if json.Unmarshal(body, &parsed) != nil {
-		return fmtErr(fmt.Errorf("ChatGPT 合规响应无法解析"))
+	if json.Unmarshal(resp.body, &parsed) != nil {
+		return chatGPTRegionEvidence{reason: "invalid_response", err: fmt.Errorf("ChatGPT 合规响应无法解析")}
 	}
-	traceRegion := env.GetChatGPTTraceLoc(ctx)
-	region := strings.ToUpper(parsed.Country)
+	region := strings.ToUpper(strings.TrimSpace(parsed.Country))
 	source := "openai_compliance"
 	evidence := "合规接口返回国家信息"
 	if !validOpenAIRegion(region) {
 		if parsed.CookieConsentRequired == nil || !validOpenAIRegion(traceRegion) {
-			return fmtErr(fmt.Errorf("ChatGPT 合规响应缺少有效国家信息或地区证据"))
+			return chatGPTRegionEvidence{reason: "missing_country", err: fmt.Errorf("ChatGPT 合规响应缺少有效国家信息或地区证据")}
 		}
 		region = traceRegion
 		source = "chatgpt_trace"
 		evidence = "合规接口返回 Cookie 配置，地区来自服务边缘"
 	} else if validOpenAIRegion(traceRegion) && traceRegion != region {
-		return fmtErr(fmt.Errorf("ChatGPT 地区证据不一致：合规接口 %s，服务边缘 %s", region, traceRegion))
+		return chatGPTRegionEvidence{reason: "region_conflict", err: fmt.Errorf("ChatGPT 地区证据不一致：合规接口 %s，服务边缘 %s", region, traceRegion)}
 	}
 	if openAIBlockedCountries[region] {
 		if source == "openai_compliance" {
-			return Result{Status: StatusLocked, Region: region, Evidence: "合规接口国家在不受支持名单", RegionSource: source, Reason: "unsupported_region"}
+			return chatGPTRegionEvidence{region: region, evidence: "合规接口国家在不受支持名单", regionSource: source, locked: true, reason: "unsupported_region"}
 		}
-		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
+		return chatGPTRegionEvidence{region: region, regionSource: source, reason: "static_region", err: fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region)}
 	}
-	return Result{Status: StatusUnlocked, Region: region, Evidence: evidence, RegionSource: source}
+	return chatGPTRegionEvidence{region: region, regionSource: source, evidence: evidence}
+}
+
+// chatGPTWebEvidence 单节点 chatgpt.com 网页侧边缘核验结果。
+// passed 表示匿名会话接口返回合法 JSON；shellOK 仅表示首页文档可达；
+// blocked 表示明确遇到验证页、WAF 拒绝或限流（地区支持但网页被风控）。
+type chatGPTWebEvidence struct {
+	passed  bool
+	shellOK bool
+	locked  bool
+	blocked bool
+	reason  string
+	err     error
+}
+
+func (e *SharedEnv) assessChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
+	for {
+		e.chatGPTWebMu.Lock()
+		if e.chatGPTWebDone {
+			d := e.chatGPTWebData
+			e.chatGPTWebMu.Unlock()
+			return d
+		}
+		if pending := e.chatGPTWebPending; pending != nil {
+			e.chatGPTWebMu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return chatGPTWebEvidence{reason: "session_request_error", err: ctx.Err()}
+			}
+		}
+		pending := make(chan struct{})
+		e.chatGPTWebPending = pending
+		e.chatGPTWebMu.Unlock()
+
+		d := e.probeChatGPTWeb(ctx)
+		cacheable := ctx.Err() == nil && (d.passed || d.shellOK || d.locked || d.blocked || !isTransientNetError(d.err))
+		e.chatGPTWebMu.Lock()
+		if cacheable {
+			e.chatGPTWebData = d
+			e.chatGPTWebDone = true
+		}
+		e.chatGPTWebPending = nil
+		close(pending)
+		e.chatGPTWebMu.Unlock()
+		return d
+	}
+}
+
+func chatGPTSameWebHost(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "chatgpt.com" || host == "chat.openai.com"
+}
+
+// chatGPTExplicitBlockKind 仅用于小体积 API/错误响应或非应用壳页面：识别 OpenAI 明确的
+// 国家/地区或 IP/代理限制代码与文案。200 的应用壳 HTML 可能内联 i18n 常量，不走此全文匹配。
+func chatGPTExplicitBlockKind(lower string) (kind string, ok bool) {
+	if kind, ok := chatGPTExplicitCodeKind(lower); ok {
+		return kind, true
+	}
+	for _, tok := range []string{
+		"services are not available in your country",
+		"chatgpt is not available in your country",
+		"openai's services are not available in your country",
+	} {
+		if strings.Contains(lower, tok) {
+			return "country", true
+		}
+	}
+	return "", false
+}
+
+// chatGPTExplicitCodeKind 识别结构化错误码（可用于 200 JSON 的 error/code 字段）。
+func chatGPTExplicitCodeKind(lower string) (kind string, ok bool) {
+	for _, tok := range []string{
+		"unsupported_country_region_territory",
+		"unsupported_country",
+		"country_not_supported",
+		"unsupported_region",
+	} {
+		if strings.Contains(lower, tok) {
+			return "country", true
+		}
+	}
+	for _, tok := range []string{"disallowed_isp", "vpn_detected", "vpn is not allowed"} {
+		if strings.Contains(lower, tok) {
+			return "ip", true
+		}
+	}
+	return "", false
+}
+
+// hasStrongChatGPTChallenge 只含不会出现在正常 ChatGPT 应用壳内的 Cloudflare/WAF 页特征。
+func hasStrongChatGPTChallenge(lower string) bool {
+	for _, tok := range []string{
+		"cf_chl", "_cf_chl_opt", "challenge-platform",
+		"just a moment...", "<title>just a moment",
+		"verify you are human", "verifying you are human",
+		"enable javascript and cookies to continue",
+		"error code: 1020", "attention required!", "sorry, you have been blocked",
+	} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasChatGPTChallenge 用于小响应或非 200 页面；大 HTML 应用壳可能内联 access denied / captcha 文案。
+func hasChatGPTChallenge(lower string) bool {
+	if hasStrongChatGPTChallenge(lower) {
+		return true
+	}
+	for _, tok := range []string{"access denied", "request is not allowed", "cf-turnstile", "captcha"} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func looksLikeChatGPTDocument(lower string) bool {
+	if !strings.Contains(lower, "chatgpt") || hasStrongChatGPTChallenge(lower) {
+		return false
+	}
+	for _, tok := range []string{"cdn.oaistatic.com", "__remixcontext", "__next_data__", `id="root"`, "<title>chatgpt", "auth.openai.com"} {
+		if strings.Contains(lower, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func chatGPTLockedWebEvidence(kind string, source string) chatGPTWebEvidence {
+	reason := "unsupported_region"
+	if kind == "ip" {
+		reason = "ip_blocked"
+	}
+	return chatGPTWebEvidence{locked: true, reason: reason, err: fmt.Errorf("ChatGPT %s返回明确限制（%s）", source, reason)}
+}
+
+func chatGPTBrowserSecHeaders() map[string]string {
+	return map[string]string{
+		"Sec-Ch-Ua":          `"Chromium";v="131", "Not_A Brand";v="24"`,
+		"Sec-Ch-Ua-Mobile":   "?0",
+		"Sec-Ch-Ua-Platform": `"Windows"`,
+	}
+}
+
+func mergeHeaders(base, extra map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+len(extra))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
+// probeChatGPTWeb 使用 Chrome uTLS 指纹 + 独立 CookieJar 探测 chatgpt.com 匿名会话接口。
+// 与旧版「只查合规接口 + trace」相比，能识别「国家受支持但机房 IP 被 chatgpt.com 边缘拦截」。
+func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
+	jar, _ := cookiejar.New(nil)
+	cli := &http.Client{
+		Transport: e.BrowserTransport(),
+		Timeout:   0,
+		Jar:       jar,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 || !chatGPTSameWebHost(req.URL.String()) {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+	sessionHeaders := mergeHeaders(chatGPTBrowserSecHeaders(), map[string]string{
+		"Accept":          "*/*",
+		"Referer":         chatGPTHomeURL,
+		"Sec-Fetch-Dest":  "empty",
+		"Sec-Fetch-Mode":  "cors",
+		"Sec-Fetch-Site":  "same-origin",
+		"Accept-Language": "en-US,en;q=0.9",
+	})
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, chatGPTSessionURL, sessionHeaders, nil, 256*1024)
+	if err != nil {
+		reason := "session_request_error"
+		if errors.Is(err, context.DeadlineExceeded) || isTimeoutErr(err) {
+			reason = "session_timeout"
+		}
+		return chatGPTWebEvidence{reason: reason, err: fmt.Errorf("ChatGPT 网页会话探测未完成: %w", err)}
+	}
+	lower := strings.ToLower(string(body))
+	if finalURL != "" && !chatGPTSameWebHost(finalURL) {
+		return chatGPTWebEvidence{reason: "session_foreign_redirect", err: fmt.Errorf("ChatGPT 会话接口重定向到非官方主机")}
+	}
+	if code == http.StatusOK {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(body, &obj) == nil && obj != nil {
+			// 200 合法 JSON：只检查 error / code 字段，不把正常负载里的普通字段当限制。
+			for _, field := range []string{"error", "code"} {
+				if raw, present := obj[field]; present && string(raw) != "null" {
+					if kind, ok := chatGPTExplicitBlockKind(strings.ToLower(string(raw))); ok {
+						return chatGPTLockedWebEvidence(kind, "网页会话接口")
+					}
+				}
+			}
+			return chatGPTWebEvidence{passed: true, reason: "session_ok"}
+		}
+		if kind, ok := chatGPTExplicitBlockKind(lower); ok {
+			return chatGPTLockedWebEvidence(kind, "网页会话接口")
+		}
+		if hasChatGPTChallenge(lower) {
+			return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
+		}
+		// 200 但非 JSON：可能是端点形态变化，回退首页文档复核，不直接判锁定。
+	} else {
+		if kind, ok := chatGPTExplicitBlockKind(lower); ok {
+			return chatGPTLockedWebEvidence(kind, "网页会话接口")
+		}
+		if code == http.StatusTooManyRequests {
+			return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 网页会话接口 HTTP 429，边缘限流")}
+		}
+		if code == http.StatusForbidden || hasChatGPTChallenge(lower) {
+			return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口被边缘风控或验证拦截（HTTP %d）", code)}
+		}
+	}
+
+	// 端点漂移（404/405/非 JSON/5xx）时复核首页；剩余预算不足则不叠加必超时的请求。
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 1200*time.Millisecond {
+		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d 非结论响应，剩余时间不足复核", code)}
+	}
+	docHeaders := mergeHeaders(chatGPTBrowserSecHeaders(), map[string]string{
+		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+		"Sec-Fetch-Dest":            "document",
+		"Sec-Fetch-Mode":            "navigate",
+		"Sec-Fetch-Site":            "none",
+		"Sec-Fetch-User":            "?1",
+		"Upgrade-Insecure-Requests": "1",
+	})
+	docCode, docBody, docURL, docErr := doRequestRead(ctx, cli, http.MethodGet, chatGPTHomeURL, docHeaders, nil, 768*1024)
+	if docErr != nil {
+		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d 非结论响应，首页复核失败: %w", code, docErr)}
+	}
+	docLower := strings.ToLower(string(docBody))
+	if finalDocURL := docURL; finalDocURL != "" && !chatGPTSameWebHost(finalDocURL) {
+		return chatGPTWebEvidence{reason: "session_foreign_redirect", err: fmt.Errorf("ChatGPT 首页重定向到非官方主机")}
+	}
+	shell := docCode == http.StatusOK && looksLikeChatGPTDocument(docLower)
+	if !shell {
+		if kind, ok := chatGPTExplicitBlockKind(docLower); ok {
+			return chatGPTLockedWebEvidence(kind, "首页")
+		}
+	}
+	if docCode == http.StatusTooManyRequests {
+		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 首页 HTTP 429，边缘限流")}
+	}
+	if docCode == http.StatusForbidden || hasStrongChatGPTChallenge(docLower) || (!shell && hasChatGPTChallenge(docLower)) {
+		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页被验证或风控拦截（HTTP %d）", code, docCode)}
+	}
+	if shell {
+		return chatGPTWebEvidence{shellOK: true, reason: "document_only"}
+	}
+	return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核 HTTP %d，未完成网页风控核验", code, docCode)}
+}
+
+func isTimeoutErr(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// detectChatGPTWeb 检测 ChatGPT 网页端：地区合规 + chatgpt.com 匿名会话边缘核验。
+//   - √：地区受支持且匿名会话接口返回合法 JSON（仍未验证账号登录/订阅）。
+//   - √(风控未验证)：地区受支持，但会话端点漂移（仅首页可达）或瞬时失败，未完成网页风控核验。
+//   - -（风控）：地区受支持，但 chatgpt.com 会话/首页明确返回 403 验证、WAF 拒绝或 429 限流。
+//   - ×：OpenAI 明确返回不支持国家/地区、合规国家在不支持名单或明确 IP/代理限制。
+func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
+	regCh := make(chan chatGPTRegionEvidence, 1)
+	go func() { regCh <- env.assessChatGPTRegion(ctx) }()
+	web := env.assessChatGPTWeb(ctx)
+	reg := <-regCh
+
+	if reg.locked {
+		return reg.toResult()
+	}
+	if web.locked {
+		evidence := "ChatGPT 网页端返回不支持当前国家/地区"
+		if web.reason == "ip_blocked" {
+			evidence = "ChatGPT 网页端返回明确 IP/代理限制"
+		}
+		return Result{Status: StatusLocked, Region: reg.region, RegionSource: reg.regionSource, Evidence: evidence, Reason: web.reason}
+	}
+	if reg.err != nil || reg.region == "" {
+		return reg.toResult()
+	}
+	if web.blocked {
+		err := web.err
+		if err == nil {
+			err = fmt.Errorf("ChatGPT 网页端被边缘风控拦截")
+		}
+		return Result{Status: StatusError, Region: reg.region, RegionSource: reg.regionSource, Reason: web.reason, Err: err}
+	}
+	if web.passed {
+		return Result{
+			Status:       StatusUnlocked,
+			Region:       reg.region,
+			RegionSource: reg.regionSource,
+			Evidence:     reg.evidence + "；ChatGPT 匿名会话接口通过（未验证登录）",
+			Reason:       "session_ok",
+		}
+	}
+	evidence := reg.evidence + "；网页会话探测未完成，风控未验证"
+	reason := web.reason
+	if reason == "" {
+		reason = "session_unverified"
+	}
+	if web.shellOK {
+		evidence = reg.evidence + "；ChatGPT 首页可达，会话端点未确认"
+		reason = "document_only"
+	}
+	return Result{
+		Status:       StatusUnlocked,
+		Region:       reg.region,
+		RegionSource: reg.regionSource,
+		Note:         "风控未验证",
+		Evidence:     evidence,
+		Reason:       reason,
+	}
 }
 
 func validOpenAIRegion(region string) bool {
@@ -150,27 +569,28 @@ func validOpenAIRegion(region string) bool {
 	return region[0] >= 'A' && region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z'
 }
 
-// chatGPTMobileRestriction 仅识别明确限制标记；普通文本中的 vpn 不构成证据。
-func chatGPTMobileRestriction(body []byte) bool {
-	lower := strings.ToLower(string(body))
-	return strings.Contains(lower, "unsupported_country") ||
-		strings.Contains(lower, "disallowed_isp") ||
-		strings.Contains(lower, "vpn_detected") ||
-		strings.Contains(lower, "vpn is not allowed")
-}
-
 func chatGPTMobileEvidence(code int, body []byte) *Result {
-	if chatGPTMobileRestriction(body) {
+	lower := strings.ToLower(string(body))
+	if kind, ok := chatGPTExplicitBlockKind(lower); ok {
 		r := fmtLocked()
+		r.Reason = "unsupported_region"
+		r.Evidence = "移动端接口返回不支持当前国家/地区"
+		if kind == "ip" {
+			r.Reason = "ip_blocked"
+			r.Evidence = "移动端接口返回明确 IP/代理限制"
+		}
 		return &r
 	}
-	lower := strings.ToLower(string(body))
 	if code == http.StatusForbidden || strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-		r := fmtErr(fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
+		r := fmtErrReason("challenge", fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
+		return &r
+	}
+	if code == http.StatusTooManyRequests {
+		r := fmtErrReason("rate_limited", fmt.Errorf("ChatGPT 接口 HTTP 429，无法确认可用性"))
 		return &r
 	}
 	if code < 200 || code >= 300 {
-		r := fmtErr(fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", code))
+		r := fmtErrReason("http_error", fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", code))
 		return &r
 	}
 	var parsed struct {
@@ -178,98 +598,65 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 		OK     *bool  `json:"ok"`
 	}
 	if json.Unmarshal(body, &parsed) != nil || (parsed.OK == nil && parsed.Status == "") {
-		r := fmtErr(fmt.Errorf("ChatGPT 移动端响应缺少可用性证据"))
+		r := fmtErrReason("missing_mobile_evidence", fmt.Errorf("ChatGPT 移动端响应缺少可用性证据"))
 		return &r
 	}
 	status := strings.ToLower(strings.TrimSpace(parsed.Status))
 	if (parsed.OK != nil && !*parsed.OK) || (status != "" && status != "ok" && status != "normal" && status != "healthy" && status != "operational") {
-		r := fmtErr(fmt.Errorf("ChatGPT 移动端状态不明确"))
+		r := fmtErrReason("unexpected_mobile_status", fmt.Errorf("ChatGPT 移动端状态不明确"))
 		return &r
 	}
 	return nil
 }
 
-// detectChatGPTAndroid 模拟官方 ChatGPT Android 客户端检测原生 App 可用性
-func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(5)
-	headers := map[string]string{
-		"User-Agent":       "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro Build/UQ1A.240205.004) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 ChatGPT/1.2024.317",
-		"Accept":           "application/json",
-		"Content-Type":     "application/json",
-		"X-Requested-With": "com.openai.chatgpt",
-		"Origin":           "https://chatgpt.com",
-		"Referer":          "https://chatgpt.com/",
-		"Sec-Ch-Ua-Mobile": "?1",
-	}
+// detectChatGPTMobile 检测移动端状态接口并结合共享地区证据分级。
+// server_status/v1 只证明平台边缘健康与地区可用，不等于通过登录风控或
+// Play Integrity / App Attest 设备校验，因此通过时明确括注「地区支持」。
+func detectChatGPTMobile(ctx context.Context, env *SharedEnv, statusURL string, headers map[string]string) Result {
+	regCh := make(chan chatGPTRegionEvidence, 1)
+	go func() { regCh <- env.assessChatGPTRegion(ctx) }()
 
-	code, body, _, err := doRequestRead(
-		ctx,
-		cli,
-		http.MethodGet,
-		"https://android.chat.openai.com/public-api/mobile/server_status/v1",
-		headers,
-		nil,
-		64*1024,
-	)
+	cli := env.NewClient(3)
+	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, statusURL, headers, nil, 64*1024)
 	if err != nil {
 		return fmtErr(err)
 	}
-
 	if result := chatGPTMobileEvidence(code, body); result != nil {
 		return *result
 	}
-
-	region := env.GetChatGPTTraceLoc(ctx)
-	if openAIBlockedCountries[region] {
-		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
+	reg := <-regCh
+	if reg.locked || reg.err != nil || reg.region == "" {
+		return reg.toResult()
 	}
-	source := ""
-	if region != "" {
-		source = "chatgpt_trace"
+	return Result{
+		Status:       StatusUnlocked,
+		Region:       reg.region,
+		RegionSource: reg.regionSource,
+		Note:         "地区支持",
+		Evidence:     "移动端状态接口正常；" + reg.evidence + "；未验证登录与设备完整性校验",
+		Reason:       "mobile_region_ok",
 	}
-	return Result{Status: StatusUnlocked, Region: region, Evidence: "移动端状态接口返回成功状态", RegionSource: source}
 }
 
-// detectChatGPTIOS 模拟官方 ChatGPT iOS 客户端检测原生 App 可用性（复用并增强 subs-check-pro 逻辑）
-func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(5)
+// detectChatGPTAndroid 以 Android 原生客户端请求形态检测服务状态与地区可用性
+func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
 	headers := map[string]string{
-		"User-Agent":       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 ChatGPT/3.0",
+		"User-Agent":       "ChatGPT/1.2026.0 (Linux; Android 15; Pixel 8 Pro)",
 		"Accept":           "application/json",
-		"Content-Type":     "application/json",
+		"Accept-Language":  "en-US,en;q=0.9",
 		"X-Requested-With": "com.openai.chatgpt",
-		"Referer":          "https://chat.openai.com/",
-		"Origin":           "https://chat.openai.com",
-		"Sec-Fetch-Site":   "same-origin",
-		"Sec-Ch-Ua-Mobile": "?1",
 	}
+	return detectChatGPTMobile(ctx, env, "https://android.chat.openai.com/public-api/mobile/server_status/v1", headers)
+}
 
-	code, body, _, err := doRequestRead(
-		ctx,
-		cli,
-		http.MethodGet,
-		"https://ios.chat.openai.com/public-api/mobile/server_status/v1",
-		headers,
-		nil,
-		64*1024,
-	)
-	if err != nil {
-		return fmtErr(err)
+// detectChatGPTIOS 以 iOS 原生客户端请求形态检测服务状态与地区可用性（Bundle ID: com.openai.chat）
+func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
+	headers := map[string]string{
+		"User-Agent":      "ChatGPT/1.2026.0 (iPhone; iOS 18.2; Scale/3.00)",
+		"Accept":          "application/json",
+		"Accept-Language": "en-US,en;q=0.9",
 	}
-
-	if result := chatGPTMobileEvidence(code, body); result != nil {
-		return *result
-	}
-
-	region := env.GetChatGPTTraceLoc(ctx)
-	if openAIBlockedCountries[region] {
-		return fmtErr(fmt.Errorf("ChatGPT 地区 %s 需进一步确认，静态名单不构成限制证据", region))
-	}
-	source := ""
-	if region != "" {
-		source = "chatgpt_trace"
-	}
-	return Result{Status: StatusUnlocked, Region: region, Evidence: "移动端状态接口返回成功状态", RegionSource: source}
+	return detectChatGPTMobile(ctx, env, "https://ios.chat.openai.com/public-api/mobile/server_status/v1", headers)
 }
 
 // detectGemini 检测 Google Gemini 可用性与三位地区码（含 /sorry/ 风控自动降级校准）。

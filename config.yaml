@@ -162,9 +162,9 @@ unlock:
     - "ip_badges"         # IP标签：无 / 住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / 代理 / Tor / 高危滥用 / -（风险源未确认时不报「无」）
 
     # --- AI 平台 ---
-    - "chatgpt_web"       # ChatGPT网页
-    - "chatgpt_android"   # ChatGPT安卓
-    - "chatgpt_ios"       # ChatGPT_iOS
+    - "chatgpt_web"       # ChatGPT网页：合规+边缘地区一致且匿名会话通过为 √；网页被403/验证/限流为 -(风控)；会话未核实为 √(风控未验证)
+    - "chatgpt_android"   # ChatGPT安卓：状态接口正常且地区有效为 √(地区支持)，未验证登录与设备完整性；明确地区/IP限制为 ×
+    - "chatgpt_ios"       # ChatGPT_iOS：同安卓，健康+有效地区为 √(地区支持)；状态不明/验证/地区缺失或冲突为 -
     - "gemini"            # Gemini
     - "claude"           # Claude
 

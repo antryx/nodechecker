@@ -154,19 +154,38 @@ jobs:
                   if platform not in ("chatgpt_web", "chatgpt_android", "chatgpt_ios"):
                       continue
                   error = item.get("error", "")
-                  reason = next((label for fragment, label in [
-                      ("缺少有效国家信息", "missing_country"),
-                      ("缺少可用性证据", "missing_mobile_evidence"),
-                      ("状态不明确", "unexpected_mobile_status"),
-                      ("地区证据不一致", "region_conflict"),
-                      ("静态名单", "static_region"),
-                      ("遇到验证", "challenge_or_forbidden"),
-                      ("HTTP 429", "rate_limited"),
-                  ] if fragment in error), "other")
-                  groups[(platform, item.get("outcome", "unknown"), reason)] += 1
+                  allowed_reasons = {
+                      "unsupported_region", "ip_blocked", "region_conflict", "static_region",
+                      "missing_country", "invalid_response", "challenge_or_forbidden", "challenge",
+                      "rate_limited", "http_error", "request_error", "timeout", "insufficient_evidence",
+                      "session_ok", "session_timeout", "session_request_error", "session_unverified",
+                      "session_foreign_redirect", "document_only", "mobile_region_ok",
+                      "missing_mobile_evidence", "unexpected_mobile_status",
+                  }
+                  reason = item.get("reason", "")
+                  if reason not in allowed_reasons:
+                      reason = next((label for fragment, label in [
+                          ("缺少有效国家信息", "missing_country"),
+                          ("缺少可用性证据", "missing_mobile_evidence"),
+                          ("状态不明确", "unexpected_mobile_status"),
+                          ("地区证据不一致", "region_conflict"),
+                          ("静态名单", "static_region"),
+                          ("遇到验证", "challenge_or_forbidden"),
+                          ("HTTP 429", "rate_limited"),
+                      ] if fragment in error), "other")
+                  note = item.get("note") or "-"
+                  if note not in ("-", "风控未验证", "地区支持"):
+                      note = "other"
+                  src = item.get("region_source") or "-"
+                  if src not in ("-", "openai_compliance", "chatgpt_trace"):
+                      src = "other"
+                  outcome = item.get("outcome", "unknown")
+                  if outcome not in ("unlocked", "restricted", "network_error", "skipped", "unknown"):
+                      outcome = "unknown"
+                  groups[(platform, outcome, note, reason, src)] += 1
           if groups:
-              parts += ["### ChatGPT 诊断类别汇总", "", "```text"]
-              parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(groups.items())]
+              parts += ["### ChatGPT 诊断类别汇总（platform outcome note reason region_source）", "", "```text"]
+              parts += [f"{platform} {outcome} {note} {reason} {src}: {count}" for (platform, outcome, note, reason, src), count in sorted(groups.items())]
               parts += ["```", ""]
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
