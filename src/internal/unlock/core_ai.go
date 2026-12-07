@@ -166,7 +166,7 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
 		ch <- complianceResp{code: code, body: body, err: err}
 	}()
-	traceRegion := e.GetChatGPTTraceLoc(ctx)
+	traceRegion, traceErr := e.getChatGPTTrace(ctx)
 	resp := <-ch
 	if resp.err != nil {
 		return chatGPTRegionEvidence{reason: "request_error", err: resp.err}
@@ -209,7 +209,13 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 	source := "openai_compliance"
 	evidence := "合规接口返回国家信息"
 	if !validOpenAIRegion(region) {
-		if parsed.CookieConsentRequired == nil || !validOpenAIRegion(traceRegion) {
+		if parsed.CookieConsentRequired == nil {
+			return chatGPTRegionEvidence{reason: "missing_country", err: fmt.Errorf("ChatGPT 合规响应缺少有效国家信息或地区证据")}
+		}
+		if !validOpenAIRegion(traceRegion) {
+			if traceErr != nil {
+				return chatGPTRegionEvidence{reason: "request_error", err: fmt.Errorf("ChatGPT 服务边缘地区获取失败: %w", traceErr)}
+			}
 			return chatGPTRegionEvidence{reason: "missing_country", err: fmt.Errorf("ChatGPT 合规响应缺少有效国家信息或地区证据")}
 		}
 		region = traceRegion
@@ -566,6 +572,9 @@ func validOpenAIRegion(region string) bool {
 		return false
 	}
 	region = strings.ToUpper(region)
+	if region == "XX" {
+		return false // Cloudflare 未知地区占位码，不能当作有效国家
+	}
 	return region[0] >= 'A' && region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z'
 }
 

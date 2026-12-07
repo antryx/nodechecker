@@ -381,12 +381,20 @@ func (e *SharedEnv) GetGoogleCountry(ctx context.Context) string {
 
 // GetChatGPTTraceLoc 获取访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码
 func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
+	loc, _ := e.getChatGPTTrace(ctx)
+	return loc
+}
+
+// getChatGPTTrace 额外返回失败原因：合规接口只给 Cookie 配置、必须依赖 trace 取国家时，
+// 拨号重置/超时应按网络错误重试与归类，不能被吞成「证据不足」。
+// 仅缓存成功且有效的国家码；失败或占位码（如 XX）留给后续调用重试。
+func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
 	for {
 		e.chatGPTMu.Lock()
 		if e.chatGPTLoc != "" {
 			loc := e.chatGPTLoc
 			e.chatGPTMu.Unlock()
-			return loc
+			return loc, nil
 		}
 		if pending := e.chatGPTPending; pending != nil {
 			e.chatGPTMu.Unlock()
@@ -394,17 +402,36 @@ func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
 			case <-pending:
 				continue
 			case <-ctx.Done():
-				return ""
+				return "", ctx.Err()
 			}
 		}
 		pending := make(chan struct{})
 		e.chatGPTPending = pending
 		e.chatGPTMu.Unlock()
+
 		cli := e.NewClient(3)
-		loc := fetchCFTraceLoc(ctx, cli, "https://chatgpt.com/cdn-cgi/trace")
-		if ctx.Err() != nil || !validOpenAIRegion(loc) {
-			loc = ""
+		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://chatgpt.com/cdn-cgi/trace", nil, nil, 16*1024)
+		loc := ""
+		var traceErr error
+		switch {
+		case err != nil:
+			traceErr = err
+		case code != http.StatusOK:
+			traceErr = fmt.Errorf("ChatGPT 服务边缘 trace HTTP %d", code)
+		default:
+			loc = parseCFTraceLoc(body)
+			if !validOpenAIRegion(loc) {
+				// 200 但缺少 loc 或为占位码（XX / T1）：属于确实无有效国家证据，不是传输失败。
+				loc = ""
+			}
 		}
+		if ctx.Err() != nil {
+			loc = ""
+			if traceErr == nil {
+				traceErr = ctx.Err()
+			}
+		}
+
 		e.chatGPTMu.Lock()
 		if loc != "" {
 			e.chatGPTLoc = loc
@@ -412,7 +439,7 @@ func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
 		e.chatGPTPending = nil
 		close(pending)
 		e.chatGPTMu.Unlock()
-		return loc
+		return loc, traceErr
 	}
 }
 
@@ -620,6 +647,10 @@ func fetchCFTraceLoc(ctx context.Context, client *http.Client, traceURL string) 
 	if err != nil || code != http.StatusOK {
 		return ""
 	}
+	return parseCFTraceLoc(body)
+}
+
+func parseCFTraceLoc(body []byte) string {
 	for _, line := range strings.Split(string(body), "\n") {
 		if loc, ok := strings.CutPrefix(strings.TrimSpace(line), "loc="); ok && loc != "" {
 			return strings.ToUpper(strings.TrimSpace(loc))

@@ -430,3 +430,63 @@ func TestChatGPTWebChallengeNotRetriedByDetectWithRetry(t *testing.T) {
 		t.Fatalf("challenge must not burn retries: calls=%d", n)
 	}
 }
+
+func TestChatGPTTraceFailureKeepsTransientCause(t *testing.T) {
+	routes := chatGPTOKRoutes()
+	routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{code: 200, body: `{"cookie_consent_required":false}`}
+	routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: 200, body: "loc=JP\n"}
+	var failTrace atomic.Bool
+	failTrace.Store(true)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/cdn-cgi/trace" && failTrace.CompareAndSwap(true, false) {
+			if hj, ok := w.(http.Hijacker); ok {
+				conn, bufrw, err := hj.Hijack()
+				if err == nil {
+					// 读掉请求后写声明 10 字节但实际只有 7 字节的截断响应再断开，
+					// 触发 io.ErrUnexpectedEOF（区别于 net/http 对零写入断连的自动重试）。
+					_ = conn.SetDeadline(time.Now().Add(time.Second))
+					_, _ = bufrw.WriteString("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nloc=JP\n")
+					_ = bufrw.Flush()
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+		rt := routes[strings.ToLower(r.Host)+r.URL.Path]
+		w.WriteHeader(rt.code)
+		_, _ = io.WriteString(w, rt.body)
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr.DialContext = redirectToLocalServer(srv)
+	defer tr.CloseIdleConnections()
+	env := &SharedEnv{BaseTransport: tr}
+
+	first := detectChatGPTWeb(context.Background(), env)
+	if first.Status != StatusError || first.Reason != "request_error" {
+		t.Fatalf("truncated trace response must surface request_error: %+v", first)
+	}
+	if cat := first.UncertainCategory(); cat == "证据不足" || cat == "" {
+		t.Fatalf("trace transport failure must not be 证据不足: cat=%q (%+v)", cat, first)
+	}
+	if !isTransientNetError(first.Err) {
+		t.Fatalf("truncated trace body should be retryable: %v", first.Err)
+	}
+	second := detectChatGPTWeb(context.Background(), env)
+	if second.Status != StatusUnlocked || second.Region != "JP" || second.Reason != "session_ok" {
+		t.Fatalf("second attempt should recover JP: %+v", second)
+	}
+}
+
+func TestChatGPTTraceUnknownPlaceholderNotRegion(t *testing.T) {
+	routes := chatGPTOKRoutes()
+	routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{code: 200, body: `{"cookie_consent_required":false}`}
+	routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: 200, body: "loc=XX\n"}
+	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
+	defer cleanup()
+	got := detectChatGPTWeb(context.Background(), env)
+	if got.Status != StatusError || got.Reason != "missing_country" || got.Region == "XX" {
+		t.Fatalf("Cloudflare XX placeholder must not unlock: %+v", got)
+	}
+}
