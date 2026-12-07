@@ -75,17 +75,19 @@ type netflixTitleSpec struct {
 
 // 授权片池覆盖不同版权方与地区，降低单一旧剧区域下架把正常出口误判为「仅自制」。
 // 候选去留依据云端实测的逐标题枚举分布校准；全部为公开匿名标题页，不携带任何登录 Cookie。
+// 片池经公开订阅实测校准（2026-12，Issue #222）：Supernatural(70143825) 在全部样本中
+// 零命中（多国已下架）故移除；The Flash(80027042) 在 FR/SE/TW/DE 补获 Breaking Bad 与
+// LEGO Ninjago 均未命中的出口。自有片以 Squid Game(81040344) 优先，实测可播标记更早且更稳。
 var netflixLicensedPool = []netflixTitleSpec{
 	{id: "70143836", label: "Breaking Bad", kind: netflixLicensedTitle},
 	{id: "81280792", label: "LEGO Ninjago", kind: netflixLicensedTitle},
-	{id: "70143825", label: "Supernatural", kind: netflixLicensedTitle},
-	{id: "80027042", label: "授权候选 80027042", kind: netflixLicensedTitle},
+	{id: "80027042", label: "The Flash", kind: netflixLicensedTitle},
 }
 
 var netflixOwnedPool = []netflixTitleSpec{
-	{id: "80197526", label: "Sex Education", kind: netflixOwnedTitle},
-	{id: "80018499", label: "Netflix 自有/测试片 80018499", kind: netflixOwnedTitle},
 	{id: "81040344", label: "Squid Game", kind: netflixOwnedTitle},
+	{id: "80018499", label: "Example Show / 自有片 80018499", kind: netflixOwnedTitle},
+	{id: "80197526", label: "Sex Education", kind: netflixOwnedTitle},
 }
 
 // netflixTitleProbe 单标题探针结果。status 仅取 200（可用证据成立）/ 404（明确目录不可用）
@@ -288,6 +290,13 @@ func probeNetflixWave(ctx context.Context, env *SharedEnv, pool []netflixTitleSp
 		select {
 		case item := <-ch:
 			remaining--
+			// 兄弟探针已命中触发 wave cancel（父 ctx 仍存活）时，被中止的在途请求是 skipped，
+			// 不能记成 neterr/read_error，否则既污染诊断又可能误导重试与原因归类。
+			if waveCtx.Err() != nil && ctx.Err() == nil && item.p.status == 0 &&
+				(item.p.code == "neterr" || item.p.code == "read_error" || item.p.code == "skipped") {
+				item.p.code = "skipped"
+				item.p.err = nil
+			}
 			out[item.idx] = item.p
 			if item.p.err == nil && item.p.status == http.StatusOK {
 				if item.p.region != "" && item.p.strong {

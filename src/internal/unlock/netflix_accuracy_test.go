@@ -43,7 +43,7 @@ func TestNetflixSoftUnavailable200WithRealOGTitleIsNotFullUnlock(t *testing.T) {
 	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimPrefix(r.URL.Path, "/title/")
 		switch id {
-		case "70143836", "81280792", "70143825", "80027042":
+		case "70143836", "81280792", "80027042":
 			_, _ = io.WriteString(w, softUnavailable(id))
 		default:
 			ownedCalls.Add(1)
@@ -357,5 +357,56 @@ func TestNetflixSummaryErrorKeepsTransientRetryWithoutLeakingRawError(t *testing
 	}
 	if !strings.Contains(msg, "70143836=read_error.") && !strings.Contains(msg, "70143836=neterr.") {
 		t.Fatalf("summary error missing fixed token: %s", msg)
+	}
+}
+
+func TestNetflixWaveCanceledSiblingsAreSkippedNotNetErr(t *testing.T) {
+	started := make(chan string, 2)
+	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/title/")
+		if id == "81040344" {
+			for range 2 {
+				select {
+				case <-started:
+				case <-time.After(1500 * time.Millisecond):
+				}
+			}
+			w.Header().Set("X-Originating-Url", "https://www.netflix.com/us-en/title/81040344")
+			_, _ = io.WriteString(w, `<html><head><meta property="og:title" content="Squid Game"><meta property="og:url" content="https://www.netflix.com/title/81040344"></head><body><div data-uia="episodes">S1</div></body></html>`)
+			return
+		}
+		started <- id
+		// 慢兄弟保持无结论响应，直至 wave cancel 断开客户端连接（或兜底超时）。
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(1500 * time.Millisecond):
+		}
+	})
+	defer cleanup()
+	pool := []netflixTitleSpec{
+		{id: "80018499", label: "slow sibling", kind: netflixOwnedTitle},
+		{id: "81040344", label: "Squid Game", kind: netflixOwnedTitle},
+		{id: "80197526", label: "slow sibling 2", kind: netflixOwnedTitle},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	probes := probeNetflixWave(ctx, env, pool)
+	for _, p := range probes {
+		if p.spec.id == "81040344" {
+			if p.status != http.StatusOK || p.err != nil {
+				t.Fatalf("winner failed: %+v", p)
+			}
+			continue
+		}
+		if p.code != "skipped" || p.err != nil {
+			t.Fatalf("canceled sibling %s must be skipped without error, got code=%s err=%v", p.spec.id, p.code, p.err)
+		}
+	}
+	if reason, cause := netflixUncertainReason(probes); reason != "insufficient_evidence" || cause != nil {
+		t.Fatalf("skipped siblings must not produce request_error: %s %v", reason, cause)
 	}
 }
