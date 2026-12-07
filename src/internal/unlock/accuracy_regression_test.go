@@ -40,45 +40,50 @@ func TestAccuracyClaudeBoundaries(t *testing.T) {
 
 func TestAccuracyGeminiBoundaries(t *testing.T) {
 	for _, tc := range []struct {
-		name, body string
-		want       Status
+		name    string
+		landing string
+		body    string
+		want    Status
 	}{
-		{"empty", "", StatusError},
-		{"region only", `[1,null,null,1,2,"USA"]`, StatusUnlocked},
-		{"static restricted region", `[1,null,null,1,2,"CHN"]`, StatusLocked},
-		{"restricted region partial flag", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"restricted region suspect flags", `[1,null,null,1,2,"CHN"][45700351,null,true,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"partial flag", `45631641,null,true`, StatusError},
-		{"complete feature flag", `[1,null,null,1,2,"USA"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
-		{"contradictory flags on restricted region", `[45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"invalid country", `[1,null,null,1,2,"ZZZ"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"challenge", `Just a moment cf_chl [45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		// localEnv 的落地国家固定为 US：备用正则提取到封锁区代码但与落地国家
-		// 在封锁属性上冲突时应判不明确（suspect_region），不得误判 ×。
-		{"alt blocked region conflicts landing", `x,2,1,200,"RUS"`, StatusError},
-		{"alt blocked region with flag conflicts landing", `x,2,1,200,"CHN"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		// 备用正则地区与落地国家一致（USA=US）且页面地区在支持名单时判可用。
-		{"alt allowed region agrees landing", `x,2,1,200,"USA"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
-		// 2026-12 线上实测格式：功能标记不再是数组 [id,null,true,...]，
-		// 而是 JSON 映射表 \"id\":true（页面内为转义引号）。旧格式回归仍须成立。
-		{"json map flags plain", `[1,null,null,1,2,"USA"]{"45700351":true,"45631641":true}`, StatusUnlocked},
-		{"json map flags escaped", `[1,null,null,1,2,"USA"]{\"45700351\":true,\"45631641\":true}`, StatusUnlocked},
-		{"json map single flag true", `[1,null,null,1,2,"USA"]{\"45631641\":true}`, StatusUnlocked},
-		{"json map flag false", `[1,null,null,1,2,"USA"]{\"45700351\":false,\"45631641\":true}`, StatusUnlocked},
-		{"json map flags all false", `[1,null,null,1,2,"USA"]{\"45700351\":false,\"45631641\":false}`, StatusUnlocked},
-		{"json map no flags", `[1,null,null,1,2,"USA"]{"45700350":true,"45699667":true}`, StatusUnlocked},
-		{"json map restricted region blocked", `[1,null,null,1,2,"CHN"]{\"45700351\":false,\"45631641\":false}`, StatusLocked},
-		{"json map restricted region flags true", `[1,null,null,1,2,"CHN"]{\"45700351\":true,\"45631641\":true}`, StatusError},
-		// 关键回归（2026-12 线上实测）：功能标记在 EU 等支持地区本来就是 false，
-		// 不能作为判可用的前提，否则支持地区整片落 missing_flags/contradictory_flags。
-		{"eu landing with flags false", `[1,null,null,1,2,"ITA"]{\"45700351\":false,\"45631641\":false}`, StatusUnlocked},
-		{"eu landing flags missing", `[1,null,null,1,2,"DEU"]`, StatusUnlocked},
+		{"empty", "US", "", StatusError},
+		{"region only", "US", `[1,null,null,1,2,"USA"]`, StatusUnlocked},
+		// 页面地区与独立落地国同属受限/支持且无跨源反驳时的基础三分。
+		{"static restricted region", "CN", `[1,null,null,1,2,"CHN"]`, StatusLocked},
+		{"restricted region partial flag", "CN", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		{"restricted region suspect flags", "CN", `[1,null,null,1,2,"CHN"][45700351,null,true,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		{"partial flag", "US", `45631641,null,true`, StatusError},
+		{"complete feature flag", "US", `[1,null,null,1,2,"USA"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
+		{"contradictory flags on restricted region", "US", `[45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		{"invalid country", "US", `[1,null,null,1,2,"ZZZ"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		{"challenge", "US", `Just a moment cf_chl [45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		// 落地国家为 US：备用正则提取到受限区代码但缺少第二独立源印证时保持不明确，不得误判 ×。
+		{"alt blocked region conflicts landing", "US", `x,2,1,200,"RUS"`, StatusError},
+		{"alt blocked region with flag conflicts landing", "US", `x,2,1,200,"CHN"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		// 备用正则地区与落地国家一致（USA=US）且属支持范围时判可用。
+		{"alt allowed region agrees landing", "US", `x,2,1,200,"USA"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
+		// 2026-12 线上实测格式：JSON 映射表 \"id\":true（含转义引号）；旧数组格式仍须兼容。
+		{"json map flags plain", "US", `[1,null,null,1,2,"USA"]{"45700351":true,"45631641":true}`, StatusUnlocked},
+		{"json map flags escaped", "US", `[1,null,null,1,2,"USA"]{\"45700351\":true,\"45631641\":true}`, StatusUnlocked},
+		{"json map single flag true", "US", `[1,null,null,1,2,"USA"]{\"45631641\":true}`, StatusUnlocked},
+		{"json map flag false", "US", `[1,null,null,1,2,"USA"]{\"45700351\":false,\"45631641\":true}`, StatusUnlocked},
+		{"json map flags all false", "US", `[1,null,null,1,2,"USA"]{\"45700351\":false,\"45631641\":false}`, StatusUnlocked},
+		{"json map no flags", "US", `[1,null,null,1,2,"USA"]{"45700350":true,"45699667":true}`, StatusUnlocked},
+		{"json map restricted region blocked", "CN", `[1,null,null,1,2,"CHN"]{\"45700351\":false,\"45631641\":false}`, StatusLocked},
+		{"json map restricted region flags true", "CN", `[1,null,null,1,2,"CHN"]{\"45700351\":true,\"45631641\":true}`, StatusError},
+		// 关键回归（#213）：EU 等支持地区功能标为 false / 缺失属正常，不能据此卡掉 √。
+		{"eu landing with flags false", "IT", `[1,null,null,1,2,"ITA"]{\"45700351\":false,\"45631641\":false}`, StatusUnlocked},
+		{"eu landing flags missing", "DE", `[1,null,null,1,2,"DEU"]`, StatusUnlocked},
 		// 页面明确声明本地区不可用时直接判限制，即使地区代码不在名单。
-		{"explicit unavailability text", `[1,null,null,1,2,"USA"]Gemini isn't available in your country`, StatusLocked},
+		{"explicit unavailability text", "US", `[1,null,null,1,2,"USA"]Gemini isn't available in your country`, StatusLocked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			env, close := localEnv(t, http.StatusOK, tc.body)
-			defer close()
+			env, cleanup := geminiTestEnv(t, geminiTestRoutes{
+				landing: tc.landing,
+				gemini: func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.WriteString(w, geminiTestDoc(tc.body))
+				},
+			})
+			defer cleanup()
 			if got := detectGemini(context.Background(), env); got.Status != tc.want {
 				t.Fatalf("got %+v want %v", got, tc.want)
 			}

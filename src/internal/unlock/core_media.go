@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
-	"github.com/biter777/countries"
 	"github.com/goccy/go-json"
 )
 
@@ -376,13 +375,7 @@ func isNetflixHTTPSURL(u *url.URL) bool {
 }
 
 func validNetflixCountry(cc string) bool {
-	cc = strings.ToUpper(strings.TrimSpace(cc))
-	if len(cc) != 2 || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' || cc == "AN" {
-		return false
-	}
-	c := countries.ByName(cc)
-	// 必须精确等于 ISO 3166-1 alpha-2：ByName 会把 JA 模糊匹配到 JM(Jamaica)、UK 到 GB、XX 到 None。
-	return c != countries.Unknown && c.Alpha2() == cc
+	return validISOAlpha2(cc)
 }
 
 const (
@@ -393,26 +386,7 @@ const (
 )
 
 func netflixSizeBucket(n int) string {
-	switch {
-	case n < 0:
-		return "none"
-	case n < 64*1024:
-		return "lt64k"
-	case n < 128*1024:
-		return "lt128k"
-	case n < 256*1024:
-		return "lt256k"
-	case n < 512*1024:
-		return "lt512k"
-	case n < 768*1024:
-		return "lt768k"
-	case n < 1024*1024:
-		return "lt1m"
-	case n < 2*1024*1024:
-		return "lt2m"
-	default:
-		return "ge2m"
-	}
+	return sizeBucket(n)
 }
 
 var (

@@ -249,7 +249,7 @@ jobs:
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
           focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini"}
-          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout"}
           allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
@@ -266,21 +266,64 @@ jobs:
               parts += [f"{platform} {outcome} {reason}: {count}" for (platform, outcome, reason), count in sorted(summary.items())]
               parts += ["```", ""]
 
-          # Gemini 页面地区分布：统计检测器写入 trace 的页面地区（ISO-3）与
-          # 落地国家（ISO-2）的组合，用于区分「出口 IP 被 Google 定位到封锁区」
-          # 与「检测器解析/标记失配」两类原因。
+          # Gemini 地区与页内结构分布：仅接受固定枚举、计数与 ISO-2/3，不输出原始正文。
+          gem_reasons = {
+              "policy_region_blocked", "gemini_region_ok", "gemini_region_corroborated",
+              "region_conflict", "region_ambiguous", "contradictory_pages", "suspect_region",
+              "contradictory_flags", "invalid_region", "no_region", "insufficient_evidence",
+              "bot_detected", "rate_limited", "challenge", "consent_redirect", "signin_redirect",
+              "foreign_redirect", "http_error", "request_error", "timeout", "skipped", "-",
+          }
+          gem_buckets = "none|lt64k|lt128k|lt256k|lt512k|lt768k|lt1m|lt2m|ge2m"
+          gem_full_re = re.compile(
+              r"^(app|root):(shell|marketing|none)/(both|main|alt|main_alt_split|main_multi|alt_multi|main_alt_multi|alt_in_main_multi)/"
+              r"([A-Z]{3}|-)\.m(\d{1,2})\.(\d)\.a(\d{1,2})\.(\d)\.ed([tfm])\.xg([tfm])\.(" + gem_buckets + r")$"
+          )
+          gem_short_re = re.compile(r"^(app|root):([a-z_]+)\.(" + gem_buckets + r")$")
+          gem_cross_re = re.compile(r"^cross:land=([A-Z]{2}|-)\.gpol=([A-Z]{2}|ambig|err|-)\.d(\d)\.cf=([A-Z]{2}|-)$")
           greg = collections.Counter()
+          gstruct = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
               data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
               landing = data.get("landing_country") or "-"
+              if not re.fullmatch(r"[A-Z]{2}|-", landing):
+                  landing = "-"
               for item in data.get("unlock", []):
                   if item.get("platform") != "gemini":
                       continue
+                  outcome = item.get("outcome", "unknown")
+                  if outcome not in allowed_outcomes:
+                      outcome = "unknown"
+                  reason = item.get("reason") or "-"
+                  if reason not in gem_reasons:
+                      reason = "other"
                   region = item.get("page_region") or item.get("region") or "-"
-                  greg[(item.get("outcome", "unknown"), item.get("reason") or "-", landing, region)] += 1
+                  if not re.fullmatch(r"[A-Z]{3}|-", region):
+                      region = "-"
+                  gpol, gcf = "-", "-"
+                  mblock = re.search(r"\[([^\[\]]*)\]\s*$", item.get("evidence", ""))
+                  if mblock:
+                      for tok in mblock.group(1).split():
+                          mf = gem_full_re.fullmatch(tok)
+                          if mf:
+                              pg, kind, src, preg, mc, md, ac, ad, ed, xg, bb = mf.groups()
+                              gstruct[(pg, kind, src, preg, f"{min(int(mc),99)}.{md}", f"{min(int(ac),99)}.{ad}", ed, xg, bb)] += 1
+                              continue
+                          ms = gem_short_re.fullmatch(tok)
+                          if ms and (ms.group(2) in gem_reasons or ms.group(2) in ("none", "parsed")):
+                              gstruct[(ms.group(1), "-", ms.group(2), "-", "-", "-", "-", "-", ms.group(3))] += 1
+                              continue
+                          mx = gem_cross_re.fullmatch(tok)
+                          if mx:
+                              gpol, gcf = mx.group(2), mx.group(4)
+                  greg[(outcome, reason, landing, region, gpol, gcf)] += 1
           if greg:
-              parts += ["### Gemini 页面地区分布（outcome reason 落地 页面地区）", "", "```text"]
-              parts += [f"{outcome} {reason} {landing} {region}: {count}" for (outcome, reason, landing, region), count in sorted(greg.items())]
+              parts += ["### Gemini 页面地区分布（outcome reason 落地 页面地区 Google自识别 CF边缘）", "", "```text"]
+              parts += [f"{o} {r} {land} {reg} {gp} {cf}: {c}" for (o, r, land, reg, gp, cf), c in sorted(greg.items())]
+              parts += ["```", ""]
+          if gstruct:
+              parts += ["### Gemini 页内结构分布（page kind src region main匹配.去重 alt匹配.去重 ed xg 字节档）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(gstruct.items())]
               parts += ["```", ""]
 
           timing = pathlib.Path("comparison-timing.txt")

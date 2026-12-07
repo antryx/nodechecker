@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -309,8 +310,11 @@ type SharedEnv struct {
 	// IPHTTPSURL 免费 HTTPS 伴生查询端点（"off" 关闭；为空回退到 ipinfo.io 默认）
 	IPHTTPSURL string
 
-	googleOnce    sync.Once
-	googleCountry string
+	googleMu       sync.Mutex
+	googlePending  chan struct{}
+	googleCountry  string
+	googleAlpha3   string
+	googleDistinct int
 
 	ipProfileMu      sync.Mutex
 	ipProfilePending chan struct{}
@@ -362,21 +366,107 @@ func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
 	}
 }
 
-var reGooglePoliciesAlpha3 = regexp.MustCompile(`\d,\d,200,"([A-Z]{3})"`)
+var reGooglePoliciesAlpha3 = regexp.MustCompile(`\d,\d,200,\\?"([A-Z]{3})\\?"`)
 
-// GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 YouTube / Gemini 共享）
+type googleGeoEvidence struct {
+	alpha2   string
+	alpha3   string
+	matches  int
+	distinct int
+}
+
+// GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 YouTube / Gemini 共享）。
 func (e *SharedEnv) GetGoogleCountry(ctx context.Context) string {
-	e.googleOnce.Do(func() {
-		cli := e.NewClient(5)
-		_, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://policies.google.com/terms?hl=en-US", nil, nil, 512*1024)
-		if err != nil {
-			return
+	ev, _ := e.getGoogleCountryEvidence(ctx)
+	return ev.alpha2
+}
+
+// getGoogleCountryEvidence 单飞读取 policies.google.com 的 OneGoogle 国家字段。
+// 与 sync.Once 不同：传输失败、缺少有效字段或出现多个不同有效国家码时不缓存，
+// 避免一次抖动让该节点后续所有重试与其他平台永久失去 Google 自识别国家。
+// 出现多个不同有效 ISO-3 时不盲取第一个（防止静态表/多组件数据被当作出口国家）。
+func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvidence, error) {
+	for {
+		e.googleMu.Lock()
+		if e.googleCountry != "" {
+			ev := googleGeoEvidence{alpha2: e.googleCountry, alpha3: e.googleAlpha3, distinct: e.googleDistinct}
+			e.googleMu.Unlock()
+			return ev, nil
 		}
-		if m := reGooglePoliciesAlpha3.FindSubmatch(body); len(m) > 1 {
-			e.googleCountry = alpha3ToAlpha2(string(m[1]))
+		if pending := e.googlePending; pending != nil {
+			e.googleMu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return googleGeoEvidence{}, ctx.Err()
+			}
 		}
-	})
-	return e.googleCountry
+		pending := make(chan struct{})
+		e.googlePending = pending
+		e.googleMu.Unlock()
+
+		cli := e.NewClient(3)
+		code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://policies.google.com/terms?hl=en-US", nil, nil, 512*1024)
+		ev := googleGeoEvidence{}
+		var geoErr error
+		switch {
+		case err != nil:
+			geoErr = err
+		case code != http.StatusOK:
+			geoErr = fmt.Errorf("Google policies HTTP %d", code)
+		default:
+			if u, parseErr := url.Parse(finalURL); parseErr != nil {
+				geoErr = fmt.Errorf("Google policies 最终地址无效")
+			} else if host := strings.ToLower(u.Hostname()); host != "policies.google.com" {
+				geoErr = fmt.Errorf("Google policies 跳转到非预期主机")
+			}
+			if geoErr == nil {
+				seen := make(map[string]bool, 2)
+				first := ""
+				for _, m := range reGooglePoliciesAlpha3.FindAllSubmatch(body, -1) {
+					a3 := string(m[1])
+					if _, ok := exactISOAlpha3(a3); !ok {
+						continue
+					}
+					ev.matches++
+					if !seen[a3] {
+						seen[a3] = true
+						if first == "" {
+							first = a3
+						}
+					}
+				}
+				ev.distinct = len(seen)
+				switch {
+				case ev.distinct == 1:
+					c, _ := exactISOAlpha3(first)
+					ev.alpha3, ev.alpha2 = first, c.Alpha2()
+				case ev.distinct > 1:
+					geoErr = fmt.Errorf("Google policies 国家字段存在 %d 个不同有效代码", ev.distinct)
+				default:
+					geoErr = fmt.Errorf("Google policies 缺少有效国家字段")
+				}
+			}
+		}
+		if ctx.Err() != nil {
+			ev.alpha2, ev.alpha3 = "", ""
+			if geoErr == nil {
+				geoErr = ctx.Err()
+			}
+		}
+
+		e.googleMu.Lock()
+		if ev.alpha2 != "" {
+			e.googleCountry = ev.alpha2
+			e.googleAlpha3 = ev.alpha3
+			e.googleDistinct = ev.distinct
+		}
+		e.googlePending = nil
+		close(pending)
+		e.googleMu.Unlock()
+		return ev, geoErr
+	}
 }
 
 // GetChatGPTTraceLoc 获取访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码
@@ -659,13 +749,58 @@ func parseCFTraceLoc(body []byte) string {
 	return ""
 }
 
-func alpha3ToAlpha2(a3 string) string {
-	a3 = strings.ToUpper(strings.TrimSpace(a3))
-	c := countries.ByName(a3)
-	if c == countries.Unknown {
-		return a3
+// validISOAlpha2 要求代码精确等于 ISO 3166-1 alpha-2，排除 ByName 模糊别名
+// （如 UK→GB、JA→JM、XX→None）与历史/非国家码（AN）。
+func validISOAlpha2(cc string) bool {
+	cc = strings.ToUpper(strings.TrimSpace(cc))
+	if len(cc) != 2 || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' || cc == "AN" || cc == "XX" {
+		return false
 	}
-	return c.Alpha2()
+	c := countries.ByName(cc)
+	return c != countries.Unknown && c.Alpha2() == cc
+}
+
+func exactISOAlpha3(a3 string) (countries.CountryCode, bool) {
+	a3 = strings.ToUpper(strings.TrimSpace(a3))
+	if len(a3) != 3 || a3[0] < 'A' || a3[0] > 'Z' || a3[1] < 'A' || a3[1] > 'Z' || a3[2] < 'A' || a3[2] > 'Z' {
+		return countries.Unknown, false
+	}
+	c := countries.ByName(a3)
+	if c == countries.Unknown || c.Alpha3() != a3 || c.Alpha2() == "XX" {
+		return countries.Unknown, false
+	}
+	return c, true
+}
+
+func alpha3ToAlpha2(a3 string) string {
+	if c, ok := exactISOAlpha3(a3); ok {
+		return c.Alpha2()
+	}
+	return ""
+}
+
+// sizeBucket 安全诊断用的读取/偏移字节档（固定枚举，不暴露原始长度或正文）。
+func sizeBucket(n int) string {
+	switch {
+	case n < 0:
+		return "none"
+	case n < 64*1024:
+		return "lt64k"
+	case n < 128*1024:
+		return "lt128k"
+	case n < 256*1024:
+		return "lt256k"
+	case n < 512*1024:
+		return "lt512k"
+	case n < 768*1024:
+		return "lt768k"
+	case n < 1024*1024:
+		return "lt1m"
+	case n < 2*1024*1024:
+		return "lt2m"
+	default:
+		return "ge2m"
+	}
 }
 
 func fmtUnlocked(region string) Result {

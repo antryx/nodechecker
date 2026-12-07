@@ -10,10 +10,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/biter777/countries"
 	"github.com/goccy/go-json"
 )
 
@@ -29,14 +27,17 @@ var claudeBlockedCountries = map[string]bool{
 	"IR": true, "KP": true, "SY": true, "CU": true,
 }
 
-// Gemini 不运营地区（ISO-3，参考 subs-check-pro 最新规则：HKG/MAC 已开放）
+// Gemini Web 版不面向匿名/个人开放的地区（ISO-3）。
+// 依据 Google 官方《Where you can use the Gemini web app》(support.google.com/gemini/answer/13575153)：
+//   - HKG / MAC 已在支持列表内，不得沿用旧脚本封锁；
+//   - Mainland China 标注为 Workspace only：对匿名探针按受限处理，但不代表 Workspace 账号不可登录；
+//   - 名单外有效 ISO-3 以页面政策地区与页面身份为准，功能标 edHLke 在 EU 等支持区本就为 false（见 #213）。
 var geminiBlockedAlpha3 = map[string]bool{
 	"CHN": true, "RUS": true, "BLR": true,
 	"CUB": true, "IRN": true, "PRK": true, "SYR": true,
 }
 
-// 与 geminiBlockedAlpha3 一一对应的 ISO-2 集合，用于与落地国家（ISO-2）
-// 比较「是否封锁」属性，避免依赖区域代码库的 alpha2 查询接口。
+// 与 geminiBlockedAlpha3 一一对应的 ISO-2 集合，用于比较独立地区信号的「受限属性」。
 var geminiBlockedAlpha2 = map[string]bool{
 	"CN": true, "RU": true, "BY": true,
 	"CU": true, "IR": true, "KP": true, "SY": true,
@@ -44,11 +45,11 @@ var geminiBlockedAlpha2 = map[string]bool{
 
 var (
 	reGeminiRegion    = regexp.MustCompile(`\[1,null,null,\d+,\d+,\\?"([A-Z]{3})\\?"`)
-	reGeminiRegionAlt = regexp.MustCompile(`,2,1,200,"([A-Z]{3})"`)
+	reGeminiRegionAlt = regexp.MustCompile(`,2,1,200,\\?"([A-Z]{3})\\?"`)
 	// 旧数组格式：[45700351,null,true,null,null,null,"edHLke"]
 	reGeminiEdHLke = regexp.MustCompile(`\[45700351,null,(true|false),null,null,null,\\?"edHLke\\?"\]`)
 	reGeminiXgpeRd = regexp.MustCompile(`\[45631641,null,(true|false),null,null,null,\\?"XgpeRd\\?"\]`)
-	// 新 JSON 映射表格式（2026-12 起线上实际格式）：\"45700351\":true
+	// 新 JSON 映射表格式（2026-12 起线上实际格式）：\"45700351\":true 或 "45700351":true
 	reGeminiEdHLkeJSON = regexp.MustCompile(`\\?"45700351\\?"\s*:\s*(true|false)`)
 	reGeminiXgpeRdJSON = regexp.MustCompile(`\\?"45631641\\?"\s*:\s*(true|false)`)
 )
@@ -668,64 +669,90 @@ func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
 	return detectChatGPTMobile(ctx, env, "https://ios.chat.openai.com/public-api/mobile/server_status/v1", headers)
 }
 
-// detectGemini 检测 Google Gemini 可用性与三位地区码（含 /sorry/ 风控自动降级校准）。
-// 先探 /app 应用页（政策数据与功能标记更完整），不结论时回退根路径复核。
-// 判定纪律：
-//   - 页面政策地区是主证据：不在封锁名单（CHN/RUS/BLR/CUB/IRN/PRK/SYR）即判可用；
-//     页面明确声明本地区不可用时判限制。
-//   - 功能标记（edHLke / XgpeRd）只用于「封锁名单内」识别可能已解封，不是判可用的前提
-//     （EU 等支持地区该标记本就为假，旧实现要求标记为真导致 √ 恒为 0）。
-//   - 验证页（/sorry/）、Cloudflare 挑战、地区缺失或证据冲突一律保持未知，不猜结论。
+const geminiAnonConsentCookie = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20220301-11-p0.en+FX+700"
+
+// detectGemini 检测 Google Gemini Web 版出口可用性与页面政策地区（ISO-3）。
+//
+// 证据纪律：
+//   - 先确证 Google Gemini 页面身份（BoQ/Wiz 壳或 Gemini 标题/官方页特征），裸数组文本不定性；
+//   - 页面明确给出 Gemini 专属地区不可用/不支持文案 → ×（主正则与功能标不覆盖该显式结论）；
+//   - 支持地区（含 EU 标记为 false）以页面政策地区判 √，但独立 Google/边缘证据若明确指向受限区则归冲突 -；
+//   - 受限区候选（主正则同样适用）：功能标双真/单真先按 #213 归 suspect/contradictory；否则需第二独立
+//     信号印证（policies.google.com 或 CF 边缘同国），或至少不与已知非受限独立信号冲突；与独立非受限
+//     Google/边缘国家冲突时归 region_conflict（-），绝不因单次无锚定正则命中 CHN/IRN/RUS 直接整批判 ×；
+//   - /app 与 / 结论互斥、页内出现多个不同有效国家且无法消歧、/sorry/、429、consent 或传输失败均不猜结论。
 func detectGemini(ctx context.Context, env *SharedEnv) Result {
-	// 双页并发探测：结论合并优先级不变，但总耗时约等于单页（与单请求超时契约一致）。
 	targets := []string{"https://gemini.google.com/app", "https://gemini.google.com/"}
-	type geminiProbeResult struct {
+	waveCtx, cancelWave := context.WithCancel(ctx)
+	defer cancelWave()
+	type probeItem struct {
 		idx int
 		o   geminiPageOutcome
 	}
-	subCtxs := make([]context.Context, len(targets))
-	cancels := make([]context.CancelFunc, len(targets))
-	for i := range targets {
-		subCtxs[i], cancels[i] = context.WithCancel(ctx)
-		defer cancels[i]()
-	}
-
-	results := make(chan geminiProbeResult, len(targets))
-	var wg sync.WaitGroup
+	ch := make(chan probeItem, len(targets))
 	for i, target := range targets {
-		wg.Add(1)
 		go func(idx int, target string) {
-			defer wg.Done()
-			results <- geminiProbeResult{idx: idx, o: probeGeminiPage(subCtxs[idx], env, target)}
+			o := probeGeminiPage(waveCtx, env, target)
+			if waveCtx.Err() != nil && ctx.Err() == nil && o.result.Reason == "request_error" && !o.conclusive {
+				o = geminiInconclusive("skipped", nil)
+			}
+			ch <- probeItem{idx: idx, o: o}
 		}(i, target)
 	}
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
 	ordered := make([]geminiPageOutcome, len(targets))
-	for r := range results {
-		ordered[r.idx] = r.o
-		if r.idx == 0 && r.o.conclusive {
-			cancels[1]()
+	var grace *time.Timer
+	var graceC <-chan time.Time
+	doneC := ctx.Done()
+	defer func() {
+		if grace != nil {
+			grace.Stop()
+		}
+	}()
+	for remaining := len(targets); remaining > 0; {
+		select {
+		case item := <-ch:
+			remaining--
+			ordered[item.idx] = item.o
+			cand, _ := item.o.candidate()
+			if item.o.conclusive && item.o.result.Status == StatusLocked && item.o.explicitUnavailable {
+				cancelWave()
+			} else if grace == nil && (item.o.result.Reason == "parsed" && cand != "" || item.o.result.Reason == "bot_detected") {
+				// 主/次页已拿到可解析政策地区（或明确验证页）时，给另一页 400ms 交叉窗口，
+				// 不让慢速次页把单平台耗时拖满整个 attemptCtx。
+				grace = time.NewTimer(400 * time.Millisecond)
+				graceC = grace.C
+			}
+		case <-graceC:
+			graceC = nil
+			cancelWave()
+		case <-doneC:
+			doneC = nil
+			cancelWave()
 		}
 	}
 	app, root := ordered[0], ordered[1]
-	if app.conclusive {
-		return app.result
-	}
-	if root.conclusive {
-		return root.result
-	}
-	if app.result.Reason == "suspect_region" {
-		return app.result
-	}
-	return root.result
+	return evaluateGeminiPages(ctx, env, app, root)
+}
+
+type geminiRegionMatches struct {
+	first    string
+	rawFirst string
+	rawCount int
+	matches  int
+	distinct int
+	codes    []string // 最多记录前 4 个去重有效码，仅供内部消歧与计数
 }
 
 type geminiPageOutcome struct {
-	result     Result
-	conclusive bool
+	result              Result
+	conclusive          bool
+	pageKind            string // shell / marketing / none / -
+	main                geminiRegionMatches
+	alt                 geminiRegionMatches
+	edState             string // true / false / missing
+	xgState             string // true / false / missing
+	explicitUnavailable bool
+	bytesBucket         string
 }
 
 func geminiInconclusive(reason string, err error) geminiPageOutcome {
@@ -735,97 +762,559 @@ func geminiInconclusive(reason string, err error) geminiPageOutcome {
 // geminiInconclusiveRegion 在不确定结论里保留页面自报地区，供诊断统计
 // 「页面地区 vs 落地地区」分布；该字段不参与 CSV 输出。
 func geminiInconclusiveRegion(reason, pageRegion string, err error) geminiPageOutcome {
-	return geminiPageOutcome{result: Result{Status: StatusError, Reason: reason, PageRegion: pageRegion, Err: err}}
+	return geminiPageOutcome{
+		result:      Result{Status: StatusError, Reason: reason, PageRegion: pageRegion, Err: err},
+		pageKind:    "-",
+		edState:     "missing",
+		xgState:     "missing",
+		bytesBucket: "none",
+	}
+}
+
+func collectGeminiRegions(re *regexp.Regexp, body []byte) geminiRegionMatches {
+	var out geminiRegionMatches
+	seen := make(map[string]bool, 2)
+	for _, m := range re.FindAllSubmatch(body, -1) {
+		code := string(m[1])
+		out.rawCount++
+		if out.rawFirst == "" {
+			out.rawFirst = code
+		}
+		if _, ok := exactISOAlpha3(code); !ok {
+			continue
+		}
+		out.matches++
+		if !seen[code] {
+			seen[code] = true
+			if out.first == "" {
+				out.first = code
+			}
+			if len(out.codes) < 4 {
+				out.codes = append(out.codes, code)
+			}
+		}
+	}
+	out.distinct = len(seen)
+	return out
+}
+
+func isGeminiPageHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "gemini.google.com", "www.google.com", "accounts.google.com", "consent.google.com", "support.google.com", "gstatic.com", "www.gstatic.com":
+		return true
+	}
+	return false
+}
+
+var reGeminiTitleTag = regexp.MustCompile(`(?is)<title\b[^>]*>[^<]*gemini[^<]*</title>`)
+
+func classifyGeminiPageIdentity(lower string) string {
+	hasGeminiName := strings.Contains(lower, "gemini")
+	hasBardShell := strings.Contains(lower, "bardchatui") || strings.Contains(lower, "boq_bard")
+	if (hasBardShell || strings.Contains(lower, "wiz_global_data") || strings.Contains(lower, "snlm0e") || strings.Contains(lower, "fdrfje")) &&
+		(hasGeminiName || hasBardShell) {
+		return "shell"
+	}
+	head := lower
+	if i := strings.Index(lower, "</head>"); i >= 0 {
+		head = lower[:i]
+	}
+	if reGeminiTitleTag.MatchString(head) ||
+		strings.Contains(head, `property="og:title"`) && strings.Contains(head, "gemini") ||
+		strings.Contains(head, `property="og:site_name"`) && strings.Contains(head, "gemini") ||
+		hasGeminiName && strings.Contains(lower, "support.google.com/gemini") {
+		return "marketing"
+	}
+	return "none"
+}
+
+func normalizeGeminiApostrophes(lower string) string {
+	if !strings.Contains(lower, "isn") && !strings.Contains(lower, "&#39;") {
+		return lower
+	}
+	r := strings.NewReplacer("’", "'", "&#39;", "'", "&#x27;", "'", `\'`, "'")
+	return r.Replace(lower)
 }
 
 func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiPageOutcome {
-	var botDetected bool
+	var botDetected, consentRedirect bool
 	cli := &http.Client{
 		Transport: env.BrowserTransport(),
+		Timeout:   0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if strings.Contains(req.URL.Path, "/sorry/") {
+			if len(via) >= 5 {
+				return http.ErrUseLastResponse
+			}
+			host := strings.ToLower(req.URL.Hostname())
+			if strings.Contains(req.URL.Path, "/sorry/") || strings.Contains(req.URL.Path, "/sorry") {
 				botDetected = true
 				return http.ErrUseLastResponse
 			}
-			if len(via) >= 5 {
+			if host == "consent.google.com" {
+				consentRedirect = true
+				return http.ErrUseLastResponse
+			}
+			if !isGeminiPageHost(host) {
 				return http.ErrUseLastResponse
 			}
 			return nil
 		},
 	}
-
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, target, nil, nil, 4*1024*1024)
-	if err != nil {
-		return geminiInconclusive("request_error", err)
+	headers := map[string]string{
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		"Accept-Language": "en-US,en;q=0.9",
+		"Cookie":          geminiAnonConsentCookie,
 	}
-	if botDetected {
-		return geminiInconclusive("bot_detected", fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
+	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, target, headers, nil, 4*1024*1024)
+	if err != nil {
+		reason := "request_error"
+		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			reason = "skipped"
+			err = nil
+		}
+		return geminiInconclusive(reason, err)
 	}
 	u, parseErr := url.Parse(finalURL)
-	if parseErr != nil || !strings.EqualFold(u.Hostname(), "gemini.google.com") {
+	finalHost := ""
+	finalPath := ""
+	if parseErr == nil && u != nil {
+		finalHost = strings.ToLower(u.Hostname())
+		finalPath = u.Path
+	}
+	lower := strings.ToLower(string(body))
+	if botDetected || strings.Contains(finalPath, "/sorry") || geminiSorryOrCaptcha(lower) {
+		o := geminiInconclusive("bot_detected", fmt.Errorf("Gemini 返回 Google /sorry/ 或人机验证页，无法确认可用性"))
+		o.bytesBucket = sizeBucket(len(body))
+		return o
+	}
+	if consentRedirect || finalHost == "consent.google.com" || strings.Contains(finalHost, "consent.google.") {
+		o := geminiInconclusive("consent_redirect", fmt.Errorf("Gemini 重定向到 Google 同意页，无法确认可用性"))
+		o.bytesBucket = sizeBucket(len(body))
+		return o
+	}
+	if code == http.StatusTooManyRequests {
+		o := geminiInconclusive("rate_limited", fmt.Errorf("Gemini HTTP 429，无法确认可用性"))
+		o.bytesBucket = sizeBucket(len(body))
+		return o
+	}
+	if parseErr != nil || finalHost == "" || !isGeminiPageHost(finalHost) {
 		return geminiInconclusive("foreign_redirect", fmt.Errorf("Gemini 重定向到其他站点，无法确认可用性"))
 	}
+	if finalHost == "accounts.google.com" {
+		o := geminiInconclusive("signin_redirect", fmt.Errorf("Gemini /app 跳转账号登录页，缺少匿名政策地区"))
+		o.bytesBucket = sizeBucket(len(body))
+		return o
+	}
 	if code != http.StatusOK {
-		return geminiInconclusive("http_error", fmt.Errorf("Gemini HTTP %d，无法判断地区限制", code))
+		o := geminiInconclusive("http_error", fmt.Errorf("Gemini HTTP %d，无法判断地区限制", code))
+		o.bytesBucket = sizeBucket(len(body))
+		return o
 	}
-	lowerBody := strings.ToLower(string(body))
-	if strings.Contains(lowerBody, "cf_chl") || strings.Contains(lowerBody, "just a moment") {
-		return geminiInconclusive("challenge", fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
+	if finalHost != "gemini.google.com" {
+		return geminiInconclusive("foreign_redirect", fmt.Errorf("Gemini 落到非 Gemini 主机 %s，无法确认可用性", finalHost))
 	}
-
-	region := ""
-	regionFromAlt := false
-	if m := reGeminiRegion.FindSubmatch(body); len(m) > 1 {
-		region = string(m[1])
-	} else if m := reGeminiRegionAlt.FindSubmatch(body); len(m) > 1 {
-		region = string(m[1])
-		regionFromAlt = true
-	}
-	if region == "" {
-		return geminiInconclusive("no_region", fmt.Errorf("Gemini 页面缺少地区及可用性证据"))
-	}
-	country := countries.ByName(region)
-	if country == countries.Unknown || country.Alpha3() != region {
-		return geminiInconclusiveRegion("invalid_region", region, fmt.Errorf("Gemini 页面地区代码无效"))
+	if strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
+		o := geminiInconclusive("challenge", fmt.Errorf("Gemini 返回验证页，无法确认可用性"))
+		o.bytesBucket = sizeBucket(len(body))
+		return o
 	}
 
-	edTrue := geminiFlagTrueAny(reGeminiEdHLke, reGeminiEdHLkeJSON, body)
-	xgTrue := geminiFlagTrueAny(reGeminiXgpeRd, reGeminiXgpeRdJSON, body)
-
-	// 页面明确给出「本地区不可用」文案时直接判限制（无需地区名单配合）。
-	if geminiUnavailableText(lowerBody) {
-		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面明确声明该地区不可用", Reason: "policy_region_blocked", RegionSource: "gemini_page"}}
+	kind := classifyGeminiPageIdentity(lower)
+	o := geminiPageOutcome{
+		pageKind:    kind,
+		main:        collectGeminiRegions(reGeminiRegion, body),
+		alt:         collectGeminiRegions(reGeminiRegionAlt, body),
+		edState:     geminiFlagStateAny(reGeminiEdHLke, reGeminiEdHLkeJSON, body),
+		xgState:     geminiFlagStateAny(reGeminiXgpeRd, reGeminiXgpeRdJSON, body),
+		bytesBucket: sizeBucket(len(body)),
 	}
-
-	// 备用正则提取的地区证据较弱：若它与落地国家在「是否封锁地区」上冲突，
-	// 视为地区证据不一致而非直接定性（实测曾出现落地 IT 却提取到封锁区代码，
-	// 导致整批节点被误判 ×）。主正则提取结果与落地不一致时仍按页面证据判定。
-	landingAlpha2 := strings.ToUpper(strings.TrimSpace(env.LandingCountry))
-	if regionFromAlt && landingAlpha2 != "" && landingAlpha2 != "-" && landingAlpha2 != country.Alpha2() &&
-		geminiBlockedAlpha3[region] != geminiBlockedAlpha2[landingAlpha2] {
-		return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 页面地区 %s 与落地国家 %s 在封锁属性上不一致", region, landingAlpha2))
+	o.explicitUnavailable = geminiUnavailableText(normalizeGeminiApostrophes(lower))
+	if kind == "none" {
+		o.result = Result{Status: StatusError, Reason: "insufficient_evidence", Err: fmt.Errorf("响应缺少 Gemini 页面身份，拒绝仅凭数组文本定性")}
+		return o
 	}
-
-	if !geminiBlockedAlpha3[region] {
-		// 支持地区：页面政策地区已由 Google 按出口 IP 给出，本身即可用性证据；
-		// 功能标记不是可用性前提（EU 等地区该标记本就为 false，早期实现据此
-		// 要求标记为真，导致支持地区整片判不出 √，实测 √ 恒为 0）。
-		return geminiPageOutcome{conclusive: true, result: Result{Status: StatusUnlocked, Region: region, Evidence: "页面政策地区在支持名单；匿名页面正常返回", RegionSource: "gemini_page"}}
+	cand, _ := o.candidate()
+	o.result = Result{Status: StatusError, Reason: "parsed", PageRegion: cand, Err: nil}
+	if o.explicitUnavailable {
+		o.conclusive = true
+		o.result = Result{
+			Status:       StatusLocked,
+			Region:       cand,
+			PageRegion:   cand,
+			Evidence:     "Gemini 页面明确声明当前国家/地区不可用或不支持",
+			Reason:       "policy_region_blocked",
+			RegionSource: "gemini_page_text",
+		}
 	}
-
-	// 封锁名单内：功能标记只用于识别「可能已解封」，不作为判 × 的前提。
-	if edTrue && xgTrue {
-		return geminiInconclusiveRegion("suspect_region", region, fmt.Errorf("Gemini 地区 %s 在封锁名单但两项功能标记均为真，可能已解封，需进一步确认", region))
-	}
-	if edTrue || xgTrue {
-		// 仅一项为真、另一项为假：政策地区与功能标记证据冲突，保持未知。
-		return geminiInconclusiveRegion("contradictory_flags", region, fmt.Errorf("Gemini 地区 %s 在封锁名单但功能标记证据不一致", region))
-	}
-	return geminiPageOutcome{conclusive: true, result: Result{Status: StatusLocked, Region: region, Evidence: "页面政策地区在封锁名单且功能标记未显示已开放", Reason: "policy_region_blocked", RegionSource: "gemini_page"}}
+	return o
 }
 
-// geminiUnavailableText 页面按已知格式声明「Gemini 在本地区不可用」。
-// 仅匹配 Gemini 专属文案，避免把通用 "not available in your country" 误当依据。
+func geminiSorryOrCaptcha(lower string) bool {
+	if strings.Contains(lower, "our systems have detected unusual traffic") ||
+		strings.Contains(lower, "unusual traffic from your computer network") ||
+		strings.Contains(lower, `id="captcha-form"`) ||
+		strings.Contains(lower, "/sorry/index") {
+		return true
+	}
+	return strings.Contains(lower, "recaptcha") && strings.Contains(lower, "not a robot") &&
+		strings.Contains(lower, "google")
+}
+
+// candidate 返回页内首选有效 ISO-3 与来源枚举：
+// both / main / alt / main_alt_split / main_multi / alt_multi / none。
+func (o geminiPageOutcome) candidate() (region, src string) {
+	m, a := o.main, o.alt
+	switch {
+	case m.distinct == 1 && a.distinct == 1:
+		if m.first == a.first {
+			return m.first, "both"
+		}
+		return m.first, "main_alt_split"
+	case m.distinct == 1:
+		if a.distinct > 1 {
+			return m.first, "main_alt_multi"
+		}
+		return m.first, "main"
+	case m.distinct > 1:
+		if a.distinct == 1 {
+			for _, c := range m.codes {
+				if c == a.first {
+					return a.first, "alt_in_main_multi"
+				}
+			}
+			return m.first, "main_multi"
+		}
+		return m.first, "main_multi"
+	case a.distinct == 1:
+		return a.first, "alt"
+	case a.distinct > 1:
+		return a.first, "alt_multi"
+	default:
+		return "", "none"
+	}
+}
+
+func geminiFlagShort(s string) string {
+	switch s {
+	case "true":
+		return "t"
+	case "false":
+		return "f"
+	default:
+		return "m"
+	}
+}
+
+func geminiCodeOrDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func (o geminiPageOutcome) diagToken(label string) string {
+	if o.result.Reason != "parsed" && !o.conclusive {
+		bb := o.bytesBucket
+		if bb == "" {
+			bb = "none"
+		}
+		r := o.result.Reason
+		if r == "" {
+			r = "none"
+		}
+		return label + ":" + r + "." + bb
+	}
+	cand, src := o.candidate()
+	return fmt.Sprintf("%s:%s/%s/%s.m%d.%d.a%d.%d.ed%s.xg%s.%s",
+		label, o.pageKind, src, geminiCodeOrDash(cand),
+		o.main.matches, min(o.main.distinct, 9), o.alt.matches, min(o.alt.distinct, 9),
+		geminiFlagShort(o.edState), geminiFlagShort(o.xgState), o.bytesBucket)
+}
+
+type geminiCrossSignals struct {
+	checked     bool
+	landingCC   string
+	googleCC    string
+	googleA3    string
+	googleDist  int
+	googleState string // ok / ambiguous / error / unchecked
+	cfCC        string
+}
+
+func (x geminiCrossSignals) diagToken() string {
+	gs := x.googleState
+	if gs == "" {
+		gs = "unchecked"
+	}
+	g := geminiCodeOrDash(x.googleCC)
+	if gs == "ambiguous" {
+		g = "ambig"
+	} else if gs == "error" {
+		g = "err"
+	}
+	return fmt.Sprintf("cross:land=%s.gpol=%s.d%d.cf=%s",
+		geminiCodeOrDash(x.landingCC), g, min(x.googleDist, 9), geminiCodeOrDash(x.cfCC))
+}
+
+func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPageOutcome) Result {
+	attach := func(r Result) Result {
+		if r.Evidence == "" {
+			r.Evidence = "Gemini 匿名页面证据不足"
+		}
+		r.Evidence += " [" + app.diagToken("app") + " " + root.diagToken("root") + "]"
+		return r
+	}
+
+	// 1) 显式 Gemini 不可用/不支持文案优先；若两页均出结论且一锁一解则按冲突处理。
+	if app.conclusive && root.conclusive && app.result.Status != root.result.Status {
+		r := Result{Status: StatusError, Reason: "contradictory_pages", PageRegion: firstNonEmpty(app.result.PageRegion, root.result.PageRegion),
+			Err: fmt.Errorf("Gemini /app 与 / 给出相反结论")}
+		return attach(r)
+	}
+	if app.conclusive && app.result.Status == StatusLocked {
+		return attach(app.result)
+	}
+	if root.conclusive && root.result.Status == StatusLocked {
+		return attach(root.result)
+	}
+
+	appCand, appSrc := app.candidate()
+	rootCand, rootSrc := root.candidate()
+	appParsed := app.result.Reason == "parsed" && appCand != ""
+	rootParsed := root.result.Reason == "parsed" && rootCand != ""
+
+	if !appParsed && !rootParsed {
+		best := preferGeminiInconclusive(app, root)
+		if best.result.Reason == "parsed" || best.conclusive {
+			best = geminiInconclusive("no_region", fmt.Errorf("Gemini 页面缺少有效政策地区字段"))
+			best.pageKind = app.pageKind
+		}
+		rawInvalid := firstNonEmpty(
+			invalidGeminiRaw(app.main), invalidGeminiRaw(app.alt),
+			invalidGeminiRaw(root.main), invalidGeminiRaw(root.alt),
+		)
+		if rawInvalid != "" {
+			best = geminiInconclusiveRegion("invalid_region", rawInvalid, fmt.Errorf("Gemini 页面地区代码无效"))
+			best.pageKind, best.main, best.alt = app.pageKind, app.main, app.alt
+		} else if best.result.Reason == "parsed" || best.result.Reason == "insufficient_evidence" &&
+			(app.pageKind == "shell" || app.pageKind == "marketing" || root.pageKind == "shell" || root.pageKind == "marketing") {
+			best = geminiInconclusiveRegion("no_region", "", fmt.Errorf("Gemini 页面缺少有效政策地区字段"))
+			best.pageKind, best.main, best.alt = app.pageKind, app.main, app.alt
+			best.edState, best.xgState, best.bytesBucket = app.edState, app.xgState, app.bytesBucket
+		}
+		return attach(best.result)
+	}
+
+	primary, secondary := app, root
+	cand, src := appCand, appSrc
+	if !appParsed {
+		primary, secondary = root, app
+		cand, src = rootCand, rootSrc
+	} else if rootParsed && rootCand == appCand && geminiSrcRank(rootSrc) > geminiSrcRank(src) {
+		src = "both"
+	}
+
+	country, validCountry := exactISOAlpha3(cand)
+	landingCC := strings.ToUpper(strings.TrimSpace(env.LandingCountry))
+	if !validISOAlpha2(landingCC) {
+		landingCC = ""
+	}
+	candCC := ""
+	if validCountry {
+		candCC = country.Alpha2()
+	}
+
+	needCross := (src != "main" && src != "both") ||
+		(appParsed && rootParsed && appCand != rootCand) ||
+		!validCountry ||
+		(landingCC != "" && landingCC != candCC) ||
+		geminiBlockedAlpha3[cand] || (landingCC != "" && geminiBlockedAlpha2[landingCC])
+
+	cross := geminiCrossSignals{landingCC: landingCC, googleState: "unchecked"}
+	if needCross {
+		cross.checked = true
+		// CF trace 与 ChatGPT 单飞共享（默认配置下通常已缓存）；Google policies 与 YouTube 共享。
+		if loc, err := env.getChatGPTTrace(ctx); err == nil && validISOAlpha2(loc) {
+			cross.cfCC = strings.ToUpper(loc)
+		}
+		if ev, err := env.getGoogleCountryEvidence(ctx); ev.distinct > 0 || err == nil {
+			cross.googleDist = ev.distinct
+			switch {
+			case ev.alpha2 != "":
+				cross.googleCC, cross.googleA3, cross.googleState = ev.alpha2, ev.alpha3, "ok"
+			case ev.distinct > 1:
+				cross.googleState = "ambiguous"
+			default:
+				cross.googleState = "error"
+			}
+		} else {
+			cross.googleState = "error"
+		}
+	}
+
+	finish := func(r Result) Result {
+		if r.Evidence == "" {
+			r.Evidence = "Gemini 匿名页面证据不足"
+		}
+		r.Evidence += " [" + app.diagToken("app") + " " + root.diagToken("root") + " " + cross.diagToken() + "]"
+		return r
+	}
+	conflict := func(reason string, err error) Result {
+		r := Result{Status: StatusError, Reason: reason, PageRegion: cand, RegionSource: "gemini_page", Err: err}
+		if r.Reason == "request_error" || r.Reason == "region_conflict" || r.Reason == "suspect_region" || r.Reason == "contradictory_flags" || r.Reason == "region_ambiguous" || r.Reason == "contradictory_pages" {
+			r.Region = ""
+		}
+		return finish(r)
+	}
+
+	if !validCountry {
+		return conflict("invalid_region", fmt.Errorf("Gemini 页面地区代码无效"))
+	}
+	if appParsed && rootParsed && appCand != rootCand && geminiBlockedAlpha3[appCand] != geminiBlockedAlpha3[rootCand] {
+		// 双页在「是否受限」上互斥：即便 policies 支持其中一页，也说明另一页取数受实验/静态表干扰。
+		return conflict("contradictory_pages", fmt.Errorf("Gemini /app(%s) 与 /(%s) 在受限属性上冲突", appCand, rootCand))
+	}
+
+	switch src {
+	case "main_alt_split", "main_multi", "alt_multi":
+		return conflict("region_ambiguous", fmt.Errorf("Gemini 页内地区字段存在多值或主备正则分歧（%s）", src))
+	case "main_alt_multi":
+		// 主正则唯一而备正则有静态多值：需第二 Google 国家与主正则一致，且另一页不给出相反候选。
+		corroborated := cross.googleA3 == cand || (cross.googleCC != "" && cross.googleCC == candCC)
+		secCand, _ := secondary.candidate()
+		if !corroborated || (secCand != "" && secCand != cand) {
+			return conflict("region_ambiguous", fmt.Errorf("Gemini 备正则多值且主正则 %s 未获独立印证", cand))
+		}
+	}
+
+	// 独立信号对「是否受限」给出相反证据时，主正则与备正则都不允许强行定性。
+	if cross.googleCC != "" && geminiBlockedAlpha3[cand] != geminiBlockedAlpha2[cross.googleCC] {
+		return conflict("region_conflict", fmt.Errorf("Gemini 页面地区 %s 与 Google policies 国家 %s 在受限属性上冲突", cand, cross.googleCC))
+	}
+	if cross.cfCC != "" && geminiBlockedAlpha3[cand] != geminiBlockedAlpha2[cross.cfCC] && cross.googleCC == "" {
+		return conflict("region_conflict", fmt.Errorf("Gemini 页面地区 %s 与边缘国家 %s 在受限属性上冲突", cand, cross.cfCC))
+	}
+
+	edTrue, xgTrue := primary.edState == "true", primary.xgState == "true"
+	if !geminiBlockedAlpha3[cand] {
+		if landingCC != "" && geminiBlockedAlpha2[landingCC] && cross.googleCC != candCC && cross.cfCC != candCC && cross.googleA3 != cand {
+			return conflict("region_conflict", fmt.Errorf("Gemini 页面支持区 %s 与落地受限国 %s 冲突且无独立印证", cand, landingCC))
+		}
+		reason := "gemini_region_ok"
+		evidence := "Gemini 页面身份成立，政策地区在支持范围"
+		if cross.googleA3 == cand {
+			reason = "gemini_region_corroborated"
+			evidence = "Gemini 页面政策地区与 Google policies 国家一致"
+		}
+		return finish(Result{Status: StatusUnlocked, Region: cand, PageRegion: cand, Reason: reason, Evidence: evidence, RegionSource: "gemini_page"})
+	}
+
+	// 受限名单内：保留 #213 的功能标纪律（双真可能已解封/Workspace，单真证据冲突）。
+	if edTrue && xgTrue {
+		return conflict("suspect_region", fmt.Errorf("Gemini 地区 %s 在受限名单但两项功能标记均为真，可能已解封或 Workspace 差异", cand))
+	}
+	if edTrue || xgTrue {
+		return conflict("contradictory_flags", fmt.Errorf("Gemini 地区 %s 在受限名单但功能标记证据不一致", cand))
+	}
+
+	corroboratedBlocked := cross.googleA3 == cand ||
+		(cross.googleCC != "" && cross.googleCC == candCC) ||
+		cross.cfCC == candCC ||
+		(cross.googleCC != "" && geminiBlockedAlpha2[cross.googleCC] && (src == "both" || (src == "main" && primary.pageKind == "shell")))
+	if corroboratedBlocked {
+		evidence := "Gemini 政策地区在受限名单且独立地区信号印证（中国大陆官方为 Workspace only）"
+		return finish(Result{Status: StatusLocked, Region: cand, PageRegion: cand, Reason: "policy_region_blocked", Evidence: evidence, RegionSource: "gemini_page"})
+	}
+	if src == "alt" || src == "alt_in_main_multi" {
+		// 仅备正则给出受限区且无第二独立源印证：维持 #213 的保守处理；
+		// 落地国本身即同一受限国时与 #213 一致判限制，落地国不同或缺失则保持未知。
+		if landingCC == "" || (!geminiBlockedAlpha2[landingCC] && landingCC != candCC) {
+			return conflict("suspect_region", fmt.Errorf("Gemini 备用正则提取到受限区 %s，缺少独立地区印证", cand))
+		}
+	}
+	if landingCC != "" && !geminiBlockedAlpha2[landingCC] && landingCC != candCC {
+		// 主正则同样受跨源保护：独立源均不可用时，落地国与页面受限属性相反则保持未知。
+		return conflict("region_conflict", fmt.Errorf("Gemini 主地区 %s 与落地国家 %s 在受限属性上冲突，且缺少第二独立地区印证", cand, landingCC))
+	}
+	return finish(Result{
+		Status:       StatusLocked,
+		Region:       cand,
+		PageRegion:   cand,
+		Reason:       "policy_region_blocked",
+		Evidence:     "Gemini 页面政策地区在受限名单且功能标记未显示开放（中国大陆官方为 Workspace only）",
+		RegionSource: "gemini_page",
+	})
+}
+
+func geminiSrcRank(src string) int {
+	switch src {
+	case "both":
+		return 4
+	case "main":
+		return 3
+	case "main_alt_multi", "alt_in_main_multi":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func invalidGeminiRaw(m geminiRegionMatches) string {
+	if m.rawCount > 0 && m.distinct == 0 {
+		return m.rawFirst
+	}
+	return ""
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// preferGeminiInconclusive 两页均未结论时按信息含量择优，避免根路径的传输失败/取消
+// 覆盖 /app 已拿到的风控、consent、无地区或身份不足等更具体原因。
+func preferGeminiInconclusive(app, root geminiPageOutcome) geminiPageOutcome {
+	rank := func(o geminiPageOutcome) int {
+		switch o.result.Reason {
+		case "region_conflict", "suspect_region", "contradictory_flags", "region_ambiguous", "contradictory_pages":
+			return 90
+		case "bot_detected", "rate_limited", "challenge":
+			return 80
+		case "consent_redirect", "signin_redirect":
+			return 70
+		case "invalid_region", "no_region":
+			return 60
+		case "insufficient_evidence":
+			if o.pageKind == "none" && len(o.main.codes)+len(o.alt.codes) > 0 {
+				return 55
+			}
+			return 50
+		case "foreign_redirect":
+			return 45
+		case "http_error":
+			return 40
+		case "request_error":
+			if o.result.Err != nil && !errors.Is(o.result.Err, context.Canceled) {
+				return 30
+			}
+			return 10
+		default: // skipped / none
+			return 0
+		}
+	}
+	if rank(root) > rank(app) {
+		return root
+	}
+	return app
+}
+
+// geminiUnavailableText 页面按已知格式声明「Gemini 在本地区不可用 / 不支持」。
+// 仅匹配 Gemini 专属文案（含官方社区实际提示 isn't currently supported in your country），
+// 避免把通用 "not available in your country" 或其他 Google 产品提示误当依据。
 func geminiUnavailableText(lowerBody string) bool {
 	for _, marker := range []string{
 		"gemini isn't available in your country",
@@ -834,6 +1323,20 @@ func geminiUnavailableText(lowerBody string) bool {
 		"gemini is not available in your region",
 		"gemini isn't available in this country",
 		"gemini is not available in this country",
+		"gemini isn't currently available in your country",
+		"gemini is currently not available in your country",
+		"gemini isn't available yet in your country",
+		"gemini isn't available in your country yet",
+		"gemini is not available yet in your country",
+		"gemini isn't supported in your country",
+		"gemini is not supported in your country",
+		"gemini isn't currently supported in your country",
+		"gemini is not currently supported in your country",
+		"gemini isn't supported in your region",
+		"gemini is not supported in your region",
+		"gemini isn't currently supported in your region",
+		"gemini is not currently supported in your region",
+		"gemini is currently unavailable in your country",
 	} {
 		if strings.Contains(lowerBody, marker) {
 			return true
@@ -847,11 +1350,22 @@ func geminiFlagTrue(re *regexp.Regexp, body []byte) bool {
 	return len(m) > 1 && string(m[1]) == "true"
 }
 
-// geminiFlagTrueAny 同时兼容两种页面格式：旧数组式 [45700351,null,true,...]
-// 与 2026-12 起线上实际使用的 JSON 映射表 \"45700351\":true。任一格式给出
-// true 即为真；标记缺失或为假都按「未显示已开放」处理（只有 true 才改变判定）。
+// geminiFlagTrueAny 同时兼容旧数组式 [45700351,null,true,...] 与新 JSON 映射表
+// \"45700351\":true / "45700351":true；任一格式给出 true 即为真。
 func geminiFlagTrueAny(arrayRe, jsonRe *regexp.Regexp, body []byte) bool {
 	return geminiFlagTrue(arrayRe, body) || geminiFlagTrue(jsonRe, body)
+}
+
+func geminiFlagStateAny(arrayRe, jsonRe *regexp.Regexp, body []byte) string {
+	if geminiFlagTrueAny(arrayRe, jsonRe, body) {
+		return "true"
+	}
+	for _, re := range []*regexp.Regexp{arrayRe, jsonRe} {
+		if m := re.FindSubmatch(body); len(m) > 1 && string(m[1]) == "false" {
+			return "false"
+		}
+	}
+	return "missing"
 }
 
 // Claude API 地区探针（不经过 claude.ai 的 Cloudflare 人机验证）
