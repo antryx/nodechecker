@@ -249,7 +249,7 @@ jobs:
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
           focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini", "tiktok", "youtube", "spotify"}
-          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "tiktok_region_ok", "login_wall", "soft_block_shell", "truncated_state", "invalid_state", "empty_scope", "youtube_premium_ok", "youtube_no_premium", "youtube_premium_unverified", "country_unverified", "spotify_signup_ok", "spotify_signup_unverified", "spotify_web_anomaly"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "tiktok_region_ok", "login_wall", "soft_block_shell", "truncated_state", "invalid_state", "empty_scope", "youtube_premium_ok", "youtube_no_premium", "youtube_premium_unverified", "country_unverified", "spotify_signup_ok", "spotify_signup_unverified", "spotify_web_anomaly", "bilibili_pgc_ok", "bilibili_vip_unverified", "catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch"}
           allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
@@ -567,6 +567,94 @@ jobs:
           if sp_struct:
               parts += ["### Spotify 探针结构分布（probe code 地区 附加1 附加2 附加3 附加4 附加5 字节档）", "", "```text"]
               parts += [f"{' '.join(k)}: {c}" for k, c in sorted(sp_struct.items())]
+              parts += ["```", ""]
+
+          # B站限定番剧多季只读诊断：仅固定枚举、公开季号、有界业务码/跳数与字节档；
+          # 绝不发布原始 JSON/errors、zone 的 addr/IP/经纬度/ISP、buvid、session 或 CDN URL。
+          bili_reasons = {
+              "-", "bilibili_pgc_ok", "bilibili_vip_unverified", "region_blocked",
+              "challenge", "rate_limited", "foreign_redirect", "signin_redirect",
+              "forbidden_ambiguous", "timeout", "request_error", "http_error",
+              "entitlement_unverified", "scope_mismatch", "catalog_unavailable",
+              "no_stream", "invalid_response", "business_error", "insufficient_evidence",
+          }
+          bili_notes = {"-", "会员未验证"}
+          bili_sources = {"-", "bilibili_pgc+zone"}
+          bili_scopes = r"hkmctw|tw|hkmo|cn|none"
+          bili_zone_re = re.compile(
+              r"^zone:(ok|other_cc|no_cc|challenge|rate_limited|forbidden|http_error|foreign_redirect|invalid_json|neterr|timeout|skip|none)\."
+              r"([A-Z]{2}|-)\.(" + gem_buckets + r")$"
+          )
+          bili_ssn_re = re.compile(
+              r"^ssn([1-3]):(ok|not_found|challenge|rate_limited|forbidden|http_error|foreign_redirect|invalid_json|business_error|neterr|timeout|skip|none)\."
+              r"c(-?\d{1,8}|-)\.ss(\d{1,8}|-)\.(" + bili_scopes + r")\.a([tf])\.f(\d)\.v(\d)\.(" + gem_buckets + r")$"
+          )
+          bili_pg_re = re.compile(
+              r"^pg([1-3]):(ok|challenge|rate_limited|forbidden|http_error|foreign_redirect|signin_redirect|loop|neterr|timeout|skip|none)\."
+              r"h(\d)\.b([01-])\.(" + bili_scopes + r")\.ss(\d{1,8}|-)\.s(ssr_next|ssr|next|init|none)\.c([01])([01])\.(" + gem_buckets + r")$"
+          )
+          bili_pl_re = re.compile(
+              r"^pl([1-3]):(whole|preview|area_block|paywall|login_required|not_found|risk_control|rate_limited|forbidden|http_error|foreign_redirect|invalid_json|no_stream|business_error|neterr|timeout|skip|none)\."
+              r"c(-?\d{1,8}|-)\.d(whole|preview|none|-)\.r(AREA|VIP|PAY|LOGIN|DRM|OTHER|NONE|-)\.v(\d|\+)\.a([01-])\.f(v2s|v2|v1s|v1|ssr|-)\.(" + gem_buckets + r")$"
+          )
+          bili_rows = collections.Counter()
+          bili_struct = collections.Counter()
+          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
+              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              landing = data.get("landing_country") or "-"
+              if not re.fullmatch(r"[A-Z]{2}|-", landing):
+                  landing = "-"
+              for item in data.get("unlock", []):
+                  platform = item.get("platform", "")
+                  if platform not in ("bilibili_hkmctw", "bilibili_tw"):
+                      continue
+                  outcome = item.get("outcome", "unknown")
+                  if outcome not in allowed_outcomes:
+                      outcome = "unknown"
+                  reason = item.get("reason") or "-"
+                  if reason not in bili_reasons:
+                      reason = "other"
+                  note = item.get("note") or "-"
+                  if note not in bili_notes:
+                      note = "other"
+                  src = item.get("region_source") or "-"
+                  if src not in bili_sources:
+                      src = "other" if src != "-" else "-"
+                  region = item.get("region") or "-"
+                  if region not in ("HK", "MO", "TW", "HK/MO/TW", "-"):
+                      region = "other"
+                  zsum = "-"
+                  mblock = re.search(r"\[([^\[\]]*)\]\s*$", item.get("evidence", ""))
+                  if mblock:
+                      for tok in mblock.group(1).split():
+                          mz = bili_zone_re.fullmatch(tok)
+                          if mz:
+                              zcode, zcc, bb = mz.groups()
+                              zsum = f"{zcode}.{zcc}"
+                              bili_struct[(platform, "zone", zcode, zcc, "-", "-", "-", "-", bb)] += 1
+                              continue
+                          ms = bili_ssn_re.fullmatch(tok)
+                          if ms:
+                              idx, code, bc, ss, scope, al, fr, vp, bb = ms.groups()
+                              bili_struct[(platform, f"ssn{idx}", code, scope, f"c{bc}", f"ss{ss}", f"a{al}", f"f{fr}v{vp}", bb)] += 1
+                              continue
+                          mg = bili_pg_re.fullmatch(tok)
+                          if mg:
+                              idx, code, hops, ap, scope, ss, psrc, ac, vc, bb = mg.groups()
+                              bili_struct[(platform, f"pg{idx}", code, scope, f"h{hops}.b{ap}", f"ss{ss}", f"s{psrc}", f"c{ac}{vc}", bb)] += 1
+                              continue
+                          mp = bili_pl_re.fullmatch(tok)
+                          if mp:
+                              idx, code, bc, det, rsn, vids, ap, fmt, bb = mp.groups()
+                              bili_struct[(platform, f"pl{idx}", code, f"d{det}", f"r{rsn}", f"c{bc}", f"v{vids}.a{ap}", f"f{fmt}", bb)] += 1
+                  bili_rows[(platform, outcome, note, reason, landing, region, src, zsum)] += 1
+          if bili_rows:
+              parts += ["### B站限定番剧判定分布（列 outcome note reason 落地 地区/片单 source zone摘要）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(bili_rows.items())]
+              parts += ["```", ""]
+          if bili_struct:
+              parts += ["### B站探针结构分布（列 probe code 附加1 附加2 附加3 附加4 附加5 字节档）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(bili_struct.items())]
               parts += ["```", ""]
 
           timing = pathlib.Path("comparison-timing.txt")

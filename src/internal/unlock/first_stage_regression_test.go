@@ -73,10 +73,13 @@ func TestFirstStageStructuredRegionalEvidence(t *testing.T) {
 		want Status
 	}{
 		{"bilibili_hkmctw", `{}`, StatusError},
-		{"bilibili_hkmctw", `{"code":0}`, StatusUnlocked},
-		{"bilibili_hkmctw", `{"code":-10403}`, StatusLocked},
-		{"bilibili_hkmctw", `{"code":-10403}`, StatusLocked},
-		{"bilibili_tw", `{"code":-10403}`, StatusLocked},
+		{"bilibili_hkmctw", `{"code":0}`, StatusError},
+		{"bilibili_hkmctw", `{"code":0,"result":{"play_check":{"play_detail":"PLAY_PREVIEW"},"video_info":{"is_preview":1,"accept_quality":[112,80,64,32,16],"durl":[{"url":"https://upos.example/p.flv","length":300000}]}}}`, StatusError},
+		{"bilibili_hkmctw", `{"code":-10403}`, StatusError},
+		{"bilibili_hkmctw", `{"code":-10403,"message":"抱歉您所在地区不可观看！"}`, StatusLocked},
+		{"bilibili_tw", `{"code":-10403,"message":"抱歉您所在地区不可观看！"}`, StatusLocked},
+		{"bilibili_hkmctw", `{"code":0,"result":{"play_check":{"play_detail":"PLAY_WHOLE"},"video_info":{"is_preview":0,"timelength":1420000,"dash":{"duration":1420,"video":[{"id":32,"base_url":"https://upos.example/v.m4s"}]}}}}`, StatusUnlocked},
+		{"bilibili_tw", `{"code":0,"result":{"play_check":{"play_detail":"PLAY_WHOLE"},"video_info":{"is_preview":0,"timelength":1420000,"dash":{"duration":1420,"video":[{"id":32,"base_url":"https://upos.example/v.m4s"}]}}}}`, StatusUnlocked},
 		{"bilibili_hkmctw", `{"code":-400}`, StatusError},
 		{"bilibili_hkmctw", `{"code":-412}`, StatusError},
 	} {
@@ -267,7 +270,12 @@ func TestFirstStageRegionalDiagnosticReasons(t *testing.T) {
 		{503, "server error", "http_error"},
 		{200, "Just a moment... cf_chl_token", "challenge"},
 		{200, `{}`, "invalid_response"},
+		{200, `{"code":0}`, "no_stream"},
 		{200, `{"code":-400}`, "business_error"},
+		{200, `{"code":-404}`, "catalog_unavailable"},
+		{200, `{"code":-352}`, "challenge"},
+		{200, `{"code":-509}`, "rate_limited"},
+		{200, `{"code":-10403}`, "business_error"},
 	} {
 		env, close := localEnv(t, tc.code, tc.body)
 		got := detectBilibiliHKMCTW(context.Background(), env)

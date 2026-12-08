@@ -2,18 +2,14 @@ package unlock
 
 import (
 	"context"
-	"crypto/md5"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/goccy/go-json"
 )
@@ -65,55 +61,7 @@ func regionalRequest(ctx context.Context, client *http.Client, method, targetURL
 	return code, data, finalURL, nil
 }
 
-func randomBiliSession() string {
-	raw := fmt.Sprintf("%d-%d", time.Now().UnixNano(), rand.Uint64())
-	sum := md5.Sum([]byte(raw))
-	return hex.EncodeToString(sum[:])
-}
-
-func probeBilibiliBangumi(ctx context.Context, env *SharedEnv, epID, cid, defaultRegion string) Result {
-	cli := env.NewClient(5)
-	apiURL := fmt.Sprintf(
-		"https://api.bilibili.com/pgc/player/web/playurl?avid=0&cid=%s&qn=0&type=&otype=json&ep_id=%s&fourk=1&fnver=0&fnval=16&session=%s",
-		cid, epID, randomBiliSession(),
-	)
-	code, body, _, err := regionalRequest(ctx, cli, http.MethodGet, apiURL, nil, nil, 32*1024)
-	if err != nil {
-		return regionalError(err)
-	}
-	if code != http.StatusOK {
-		return fmtErr(fmt.Errorf("Bilibili HTTP %d，无法判断地区限制", code))
-	}
-	var res struct {
-		Code *int `json:"code"`
-	}
-	if err := json.Unmarshal(body, &res); err != nil || res.Code == nil {
-		return Result{Status: StatusError, Reason: "invalid_response", Err: fmt.Errorf("Bilibili 响应缺少有效状态码")}
-	}
-	switch *res.Code {
-	case 0:
-		return Result{Status: StatusUnlocked, Region: defaultRegion, Evidence: "B站限定番剧播放接口 code=0"}
-	case -10403:
-		// 番剧播放接口的地区限制码；HTTP 风控和其他业务错误不可按锁区处理。
-		return Result{Status: StatusLocked, Evidence: "B站限定番剧播放接口 code=-10403"}
-	default:
-		return Result{Status: StatusError, Reason: "business_error", Err: fmt.Errorf("Bilibili 接口状态码 %d，无法判断地区限制", *res.Code)}
-	}
-}
-
-// B站港澳台限定番剧 (ep_id=183799 / cid=32116299)
-func detectBilibiliHKMCTW(ctx context.Context, env *SharedEnv) Result {
-	reg := env.LandingCountry
-	if reg != "HK" && reg != "MO" && reg != "TW" {
-		reg = "HK/MO/TW"
-	}
-	return probeBilibiliBangumi(ctx, env, "183799", "32116299", reg)
-}
-
-// B站仅限台湾地区番剧 (ep_id=285145 / cid=120453316)
-func detectBilibiliTW(ctx context.Context, env *SharedEnv) Result {
-	return probeBilibiliBangumi(ctx, env, "285145", "120453316", "TW")
-}
+// B站港澳台 / B站台湾实现见 media_bilibili.go（多季动态分集 + SSR/AreaLimitPanel + 匿名整集/试看区分）。
 
 // 巴哈姆特动画疯 (ani.gamer.com.tw)
 var reBahamutSN = regexp.MustCompile(`animeVideo\.php\?sn=(\d{3,})`)

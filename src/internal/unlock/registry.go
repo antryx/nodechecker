@@ -84,10 +84,18 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 //   - 接受：TikTok app-context / SIGI AppContext、OpenAI 合规接口与 ChatGPT 服务边缘、
 //     Gemini 页面政策地区（ISO-3 精确转 ISO-2）、Netflix 页面请求国家或同源地区 URL、
 //     YouTube /premium 主地区或经 Google 平台自识别（sw.js_data / policies）印证的地区、
-//     Spotify 只读注册校验国家、Accounts geoLocationCountryCode 或受印证的匿名网页市场。
+//     Spotify 只读注册校验国家、Accounts geoLocationCountryCode 或受印证的匿名网页市场、
+//     B站限定番剧已解锁且同节点 x/web-interface/zone 自识别落入对应 HK/MO/TW 范围。
 //   - 排除：未注明来源的历史结果、Claude API/网页（Region 取自落地国或边缘 loc）、
-//     B站限定区（如 HK/MO/TW 为片单限定区而非访问国）、UK/XX/AN/LAX 等非严格 ISO 码。
+//     无 zone 印证的 B站片单标签（HK/MO/TW 为片单限定区而非访问国）、UK/XX/AN/LAX 等非严格 ISO 码。
 func (r Result) csvViewerRegion() string {
+	if r.RegionSource == "bilibili_pgc+zone" {
+		cc := strings.ToUpper(strings.TrimSpace(r.Region))
+		if cc == "HK" || cc == "MO" || cc == "TW" {
+			return cc
+		}
+		return ""
+	}
 	switch r.RegionSource {
 	case "tiktok_app_context", "tiktok_sigi_context",
 		"openai_compliance", "chatgpt_trace",
@@ -175,6 +183,7 @@ func normalizeUncertainReason(r Result) string {
 	case "insufficient_evidence", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
 		"static_region", "static_region_inconclusive", "missing_country",
+		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
 		"consent_redirect", "signin_redirect", "country_unverified":
 		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
 		// 等描述词被误判成风控。
@@ -386,6 +395,13 @@ type SharedEnv struct {
 	chatGPTWebPending chan struct{}
 	chatGPTWebDone    bool
 	chatGPTWebData    chatGPTWebEvidence
+
+	biliZoneMu      sync.Mutex
+	biliZonePending chan struct{}
+	biliZoneDone    bool
+	biliZoneCode    string
+	biliZoneCC      string
+	biliZoneBucket  string
 }
 
 // NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。

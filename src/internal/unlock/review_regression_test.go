@@ -219,7 +219,10 @@ func TestChatGPTWebRequiresRestrictionEvidence(t *testing.T) {
 }
 
 func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
-	for name, fn := range map[string]func(context.Context, *SharedEnv) Result{"Gemini": detectGemini, "Spotify": detectSpotify} {
+	for name, fn := range map[string]func(context.Context, *SharedEnv) Result{
+		"Gemini": detectGemini, "Spotify": detectSpotify,
+		"BilibiliHK": detectBilibiliHKMCTW, "BilibiliTW": detectBilibiliTW,
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -240,6 +243,24 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 				if name == "Spotify" && r.Host == "www.spotify.com" && r.URL.Path != "/premium/" {
 					// 仅首跳之后的同站第二跳立即返回，避免第二跳再睡 10.5s；首跳与 API/Accounts 均受慢路径与 ctx 控制。
 					writeSpotify()
+					return
+				}
+				if name == "BilibiliHK" || name == "BilibiliTW" {
+					// 首波主 ep 的 season / spi / zone 走可取消 10.5s 慢路径；播放页、playurl 与后续波样本即时返回，
+					// 既验证短 ctx 取消与无内层硬超时，又避免多波串行各睡 10.5s 超出 13s 外层预算。
+					slow := r.URL.Path == "/x/frontend/finger/spi" || r.URL.Path == "/x/web-interface/zone" ||
+						(r.URL.Path == "/pgc/view/web/season" && (r.URL.Query().Get("ep_id") == "183799" || r.URL.Query().Get("ep_id") == "268176"))
+					if slow {
+						select {
+						case <-time.After(10500 * time.Millisecond):
+							w.Header().Set("Content-Type", "application/json")
+							_, _ = io.WriteString(w, `{"code":-404,"message":"啥都木有"}`)
+						case <-r.Context().Done():
+						}
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"code":-404,"message":"啥都木有"}`)
 					return
 				}
 				select {
