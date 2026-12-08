@@ -85,7 +85,8 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 //     Gemini 页面政策地区（ISO-3 精确转 ISO-2）、Netflix 页面请求国家或同源地区 URL、
 //     YouTube /premium 主地区或经 Google 平台自识别（sw.js_data / policies）印证的地区、
 //     Spotify 只读注册校验国家、Accounts geoLocationCountryCode 或受印证的匿名网页市场、
-//     B站限定番剧已解锁且同节点 x/web-interface/zone 自识别落入对应 HK/MO/TW 范围。
+//     B站限定番剧已解锁且同节点 x/web-interface/zone 自识别落入对应 HK/MO/TW 范围、
+//     Disney+ BAM 匿名设备会话自报国家（含同次签发的匿名授权）。
 //   - 排除：未注明来源的历史结果、Claude API/网页（Region 取自落地国或边缘 loc）、
 //     无 zone 印证的 B站片单标签（HK/MO/TW 为片单限定区而非访问国）、UK/XX/AN/LAX 等非严格 ISO 码。
 func (r Result) csvViewerRegion() string {
@@ -107,7 +108,8 @@ func (r Result) csvViewerRegion() string {
 		"youtube_sw+gpol",
 		"spotify_signup_api", "spotify_signup_api+accounts", "spotify_signup_api+web",
 		"spotify_signup_api+accounts+web", "spotify_accounts+api", "spotify_web_market+api",
-		"spotify_web_market+accounts", "spotify_web_market":
+		"spotify_web_market+accounts", "spotify_web_market",
+		"disney_bam_session", "disney_bam_session+pub", "disney_bam_session+web", "disney_bam_session+pub+web":
 	default:
 		return ""
 	}
@@ -184,7 +186,7 @@ func normalizeUncertainReason(r Result) string {
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
 		"static_region", "static_region_inconclusive", "missing_country",
 		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
-		"consent_redirect", "signin_redirect", "country_unverified":
+		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon":
 		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
 		// 等描述词被误判成风控。
 		return "insufficient_evidence"

@@ -248,8 +248,8 @@ jobs:
               parts += ["```", ""]
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
-          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini", "tiktok", "youtube", "spotify"}
-          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "tiktok_region_ok", "login_wall", "soft_block_shell", "truncated_state", "invalid_state", "empty_scope", "youtube_premium_ok", "youtube_no_premium", "youtube_premium_unverified", "country_unverified", "spotify_signup_ok", "spotify_signup_unverified", "spotify_web_anomaly", "bilibili_pgc_ok", "bilibili_vip_unverified", "catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch"}
+          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini", "tiktok", "youtube", "spotify", "disney"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "ip_blocked", "forbidden_location", "client_auth_error", "coming_soon", "tiktok_region_ok", "login_wall", "soft_block_shell", "truncated_state", "invalid_state", "empty_scope", "youtube_premium_ok", "youtube_no_premium", "youtube_premium_unverified", "country_unverified", "spotify_signup_ok", "spotify_signup_unverified", "spotify_web_anomaly", "disney_session_ok", "disney_web_anomaly", "bilibili_pgc_ok", "bilibili_vip_unverified", "catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch"}
           allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
@@ -655,6 +655,86 @@ jobs:
           if bili_struct:
               parts += ["### B站探针结构分布（列 probe code 附加1 附加2 附加3 附加4 附加5 字节档）", "", "```text"]
               parts += [f"{' '.join(k)}: {c}" for k, c in sorted(bili_struct.items())]
+              parts += ["```", ""]
+
+          # Disney+ 匿名会话/只读旁证/回退诊断：仅接受固定枚举、note/source 白名单、ISO-2 与有界计数；
+          # 绝不发布原始 HTML/JSON、errors 文案、assertion/refresh/access token、clientApiKey 或跳转 query。
+          dsn_reasons = {
+              "-", "disney_session_ok", "disney_web_anomaly", "region_blocked", "ip_blocked",
+              "forbidden_location", "region_conflict", "challenge", "rate_limited",
+              "forbidden_ambiguous", "client_auth_error", "coming_soon", "no_region",
+              "invalid_region", "insufficient_evidence", "business_error", "invalid_response",
+              "foreign_redirect", "http_error", "request_error", "timeout",
+          }
+          dsn_notes = {"-", "网页异常"}
+          dsn_sources = {
+              "-", "disney_bam_session", "disney_bam_session+pub",
+              "disney_bam_session+web", "disney_bam_session+pub+web",
+          }
+          dsn_web_codes = r"ok|challenge|rate_limited|forbidden|cf_country|http_error|foreign_redirect|loop|neterr|timeout|skip|none"
+          dsn_api_codes = (
+              r"session_ok|unsupported|loc_forbidden|loc_unreliable|pub_ok|grant_ok|token_ok|challenge|"
+              r"rate_limited|client_auth|bad_request|forbidden|cf_country|http_error|redirect|invalid_json|"
+              r"truncated|no_session|no_grant|no_region|nonstd_region|conflict|neterr|timeout|skip|none"
+          )
+          dsn_web_re = re.compile(
+              r"^web:(" + dsn_web_codes + r")\.h(\d{3}|-)\.n(\d)\.i([01])\.u([01])([01])\.v([01])\.e([01])\."
+              r"l([A-Z]{2}|-)\.r([A-Z]{2}|-)\.c([12]|-)\.k(none|page_same|page_new)\.(" + gem_buckets + r")$"
+          )
+          dsn_api_re = re.compile(
+              r"^(reg|reg2|pub|dev|tok|gql):(" + dsn_api_codes + r")\.h(\d{3}|-)\.s([tf-])\."
+              r"([A-Z]{2}|empty|nonstd|conflict|-)\.m(acc|grant|prior|-)\."
+              r"e(none|loc_forbidden|loc_unreliable|rate|auth_client|bad_request|other)\."
+              r"k(builtin|page|-)\.(" + gem_buckets + r")$"
+          )
+          dsn_rows = collections.Counter()
+          dsn_struct = collections.Counter()
+          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
+              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              landing = data.get("landing_country") or "-"
+              if not re.fullmatch(r"[A-Z]{2}|-", landing):
+                  landing = "-"
+              for item in data.get("unlock", []):
+                  if item.get("platform") != "disney":
+                      continue
+                  outcome = item.get("outcome", "unknown")
+                  if outcome not in allowed_outcomes:
+                      outcome = "unknown"
+                  reason = item.get("reason") or "-"
+                  if reason not in dsn_reasons:
+                      reason = "other"
+                  note = item.get("note") or "-"
+                  if note not in dsn_notes:
+                      note = "other"
+                  src = item.get("region_source") or "-"
+                  if src not in dsn_sources:
+                      src = "other" if src != "-" else "-"
+                  region = item.get("region") or "-"
+                  if not re.fullmatch(r"[A-Z]{2}|-", region):
+                      region = "-"
+                  sums = {"web": "-", "reg": "-", "reg2": "-", "pub": "-", "dev": "-", "tok": "-", "gql": "-"}
+                  mblock = re.search(r"\[([^\[\]]*)\]\s*$", item.get("evidence", ""))
+                  if mblock:
+                      for tok in mblock.group(1).split():
+                          mw = dsn_web_re.fullmatch(tok)
+                          if mw:
+                              code, hc, hops, ident, upath, ppath, vdeny, efalse, lcc, rcc, cnbl, ksrc, bb = mw.groups()
+                              sums["web"] = f"{code}.i{ident}.u{upath}{ppath}{vdeny}{efalse}.{lcc}/{rcc}.c{cnbl}.k{ksrc}"
+                              dsn_struct[("web", code, f"i{ident}", f"u{upath}{ppath}.v{vdeny}.e{efalse}", f"{lcc}/{rcc}", f"c{cnbl}.k{ksrc}.n{hops}", bb)] += 1
+                              continue
+                          ma = dsn_api_re.fullmatch(tok)
+                          if ma:
+                              leg, code, hc, sup, cc, minted, ek, ksrc, bb = ma.groups()
+                              sums[leg] = f"{code}.s{sup}.{cc}.m{minted}.e{ek}.k{ksrc}"
+                              dsn_struct[(leg, code, f"s{sup}.{cc}", f"m{minted}", f"e{ek}", f"k{ksrc}.h{hc}", bb)] += 1
+                  dsn_rows[(outcome, note, reason, landing, region, src, sums["reg"], sums["reg2"], sums["pub"], sums["dev"], sums["tok"], sums["gql"], sums["web"])] += 1
+          if dsn_rows:
+              parts += ["### Disney+ 判定分布（outcome note reason 落地 地区 source reg reg2 pub dev tok gql web）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(dsn_rows.items())]
+              parts += ["```", ""]
+          if dsn_struct:
+              parts += ["### Disney+ 探针结构分布（probe code 支持/地区 授权 错误类 key/HTTP或网页标记 字节档）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(dsn_struct.items())]
               parts += ["```", ""]
 
           timing = pathlib.Path("comparison-timing.txt")

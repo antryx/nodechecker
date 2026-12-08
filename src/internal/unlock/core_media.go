@@ -1,7 +1,6 @@
 package unlock
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
-	"github.com/goccy/go-json"
 )
 
 var reNetflixReqCountry = regexp.MustCompile(`"requestCountry"\s*:\s*\{[^}]*"id"\s*:\s*"([A-Za-z]{2})"`)
@@ -797,79 +795,4 @@ func parseNetflixRegionURL(raw string) string {
 		return strings.ToUpper(m[1])
 	}
 	return ""
-}
-
-// detectDisney 使用 Disney+ 匿名设备流程，只反映网络侧的地区支持，
-// 不验证账号、订阅、权益或实际播放。
-func detectDisney(ctx context.Context, env *SharedEnv) Result {
-	const auth = "Bearer ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84"
-	const base = "https://disney.api.edge.bamgrid.com"
-	cli := env.NewClient(5)
-	headers := map[string]string{"Authorization": auth, "Content-Type": "application/json"}
-	code, body, _, err := doRequestRead(ctx, cli, http.MethodPost, base+"/devices", headers, strings.NewReader(`{"deviceFamily":"browser","applicationRuntime":"chrome","deviceProfile":"windows","attributes":{}}`), 256*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	if strings.Contains(strings.ToLower(string(body)), "cf_chl") || strings.Contains(strings.ToLower(string(body)), "just a moment") {
-		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
-	}
-	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
-		return fmtLockedReason("forbidden_location", "Disney+ 设备接口返回 forbidden-location")
-	}
-	var device struct {
-		Assertion string `json:"assertion"`
-	}
-	if code < 200 || code >= 300 || json.Unmarshal(body, &device) != nil || device.Assertion == "" {
-		return fmtErr(fmt.Errorf("Disney+ 设备注册失败 HTTP %d", code))
-	}
-	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "latitude": {"0"}, "longitude": {"0"}, "platform": {"browser"}, "subject_token": {device.Assertion}, "subject_token_type": {"urn:bamtech:params:oauth:token-type:device"}}
-	headers["Content-Type"] = "application/x-www-form-urlencoded"
-	code, body, _, err = doRequestRead(ctx, cli, http.MethodPost, base+"/token", headers, strings.NewReader(form.Encode()), 256*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	if strings.Contains(strings.ToLower(string(body)), "cf_chl") || strings.Contains(strings.ToLower(string(body)), "just a moment") {
-		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
-	}
-	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
-		return fmtLockedReason("forbidden_location", "Disney+ 令牌接口返回 forbidden-location")
-	}
-	var token struct {
-		Refresh string `json:"refresh_token"`
-	}
-	if code < 200 || code >= 300 || json.Unmarshal(body, &token) != nil || token.Refresh == "" {
-		return fmtErr(fmt.Errorf("Disney+ 令牌响应无法确认 HTTP %d", code))
-	}
-	payload, _ := json.Marshal(map[string]any{"query": "mutation refreshToken($input: RefreshTokenInput!) { refreshToken(refreshToken: $input) { activeSession { sessionId } } }", "variables": map[string]any{"input": map[string]string{"refreshToken": token.Refresh}}})
-	headers["Content-Type"] = "application/json"
-	code, body, _, err = doRequestRead(ctx, cli, http.MethodPost, base+"/graph/v1/device/graphql", headers, bytes.NewReader(payload), 256*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	if strings.Contains(strings.ToLower(string(body)), "cf_chl") || strings.Contains(strings.ToLower(string(body)), "just a moment") {
-		return fmtErr(fmt.Errorf("Disney+ 返回验证页，无法确认可用性"))
-	}
-	if (code == http.StatusOK || code == http.StatusBadRequest || code == http.StatusForbidden) && strings.Contains(strings.ToLower(string(body)), "forbidden-location") {
-		return fmtLockedReason("forbidden_location", "Disney+ 会话接口返回 forbidden-location")
-	}
-	var response struct {
-		Errors     []json.RawMessage `json:"errors"`
-		Extensions struct {
-			SDK struct {
-				Session struct {
-					Supported *bool `json:"inSupportedLocation"`
-					Location  struct {
-						Country string `json:"countryCode"`
-					} `json:"location"`
-				} `json:"session"`
-			} `json:"sdk"`
-		} `json:"extensions"`
-	}
-	if code < 200 || code >= 300 || json.Unmarshal(body, &response) != nil || len(response.Errors) > 0 || response.Extensions.SDK.Session.Supported == nil {
-		return fmtErr(fmt.Errorf("Disney+ 地区响应无法确认 HTTP %d", code))
-	}
-	if !*response.Extensions.SDK.Session.Supported {
-		return fmtLockedReason("unsupported_location", "Disney+ 会话报告不在支持地区")
-	}
-	return fmtUnlocked(strings.ToUpper(response.Extensions.SDK.Session.Location.Country))
 }
