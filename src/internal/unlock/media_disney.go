@@ -38,8 +38,9 @@ import (
 //   3) pub（可选旁证）：reg 已签发 accessToken 且报告受支持时，只读 POST /v1/public/graphql 的
 //      globalization.uiLanguage；成功加 +pub，普通失败不抹杀已成立的设备会话，但若返回结构化
 //      forbidden-location / unreliable-location，则说明该出口令牌使用被明确拒绝。
-//   4) dev → tok → gql（有界回退）：仅当 reg 未给出可用会话、未遇风控/限流/外跳/传输截断，且无页面
-//      新密钥可重试时，走传统 REST /devices → /token（form）→ GraphQL refreshToken。
+//   4) dev → tok → gql（有界回退）：仅当 reg 未给出可用会话、未遇风控/限流/外跳/明确位置拒绝/冲突/
+//      超时或取消时，走传统 REST /devices → /token（form）→ GraphQL refreshToken；reg 传输错或截断亦只
+//      追加这一次回退，/devices 首步失败即停，以覆盖仅 device/graphql 路径被重置而 REST 可通的出口。
 //
 // 锁区与 IP 拒绝的区分：
 //   - BAM 机房/VPN 拒绝在 2026-12 仍普遍存在（koenoe/tvseri.es 2026-12-01 实测 AWS/Azure 被 token 层
@@ -66,7 +67,7 @@ const (
 	disneyWebBase       = "https://www.disneyplus.com/"
 	disneyWebClientID   = "disney-svod-3d9324fc"
 	maxDisneyAPIBody    = 96 * 1024
-	maxDisneyWebBody    = 512 * 1024
+	maxDisneyWebBody    = 1024 * 1024 // #230 实测现行 www 首页多为 512–768 KiB，512 KiB 会截断页内公开配置
 	disneyMaxWebHops    = 4
 	disneyNoStatus      = math.MinInt
 	disneyBrowserPubKey = "ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84" // 公开匿名 disney&browser&1.0.0 键，非用户凭据
@@ -1392,9 +1393,11 @@ func disneySessionPositive(p disneyAPIProbe) bool {
 	return p.attempted && p.code == "session_ok" && p.sup == "t" && p.ccState == "ok" && p.minted != "-"
 }
 
+// disneyBlocksLegacy：明确业务结论、风控/限流/外跳及超时/取消不再回退；
+// neterr / truncated 允许在 workCtx 仍有预算时尝试一次 /devices（首步失败即停）。
 func disneyBlocksLegacy(code string) bool {
 	switch code {
-	case "challenge", "rate_limited", "neterr", "timeout", "skip", "redirect", "truncated",
+	case "challenge", "rate_limited", "timeout", "skip", "redirect",
 		"loc_forbidden", "loc_unreliable", "cf_country", "conflict", "session_ok", "unsupported":
 		return true
 	default:

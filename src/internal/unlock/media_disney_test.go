@@ -62,6 +62,16 @@ type disneyHarness struct {
 	enc          string // "", "gzip", "br"
 	seenEvilAuth atomic.Int32
 	rotated      string
+	resetReg     bool
+	resetDev     bool
+}
+
+func disneyResetConn(w http.ResponseWriter) {
+	if hj, ok := w.(http.Hijacker); ok {
+		if conn, _, err := hj.Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}
 }
 
 func disneyRegJSON(supported bool, cc string) string {
@@ -194,6 +204,10 @@ func (h *disneyHarness) run(ctx context.Context) Result {
 					h.auths[key] = append(h.auths[key], r.Header.Get("Authorization"))
 					h.bodies[key] = append(h.bodies[key], raw)
 					h.mu.Unlock()
+					if h.resetReg {
+						disneyResetConn(w)
+						return
+					}
 					if h.reg != nil {
 						h.writeStep(w, h.reg(r, raw))
 						return
@@ -209,6 +223,10 @@ func (h *disneyHarness) run(ctx context.Context) Result {
 			case "/v1/public/graphql":
 				h.writeStep(w, h.pub)
 			case "/devices":
+				if h.resetDev {
+					disneyResetConn(w)
+					return
+				}
 				h.writeStep(w, h.dev)
 			case "/token":
 				h.writeStep(w, h.tok)
@@ -618,7 +636,18 @@ func TestDisneyModernMultiHostMatrix(t *testing.T) {
 				prefix := `{"data":{"registerDevice":{"grant":{"assertion":"` + disneyCanaryAssertion + `"}}},"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"IT"}}},"pad":"`
 				h.regFix = disneyStepOK(prefix + strings.Repeat("A", maxDisneyAPIBody+64))
 			},
-			wantStatus: StatusError, wantReason: "request_error", wantCSV: "-", noLegacy: true,
+			wantStatus: StatusError, wantReason: "request_error", wantCSV: "-",
+		},
+		{
+			name: "reg_neterr_then_legacy_recovers_hk",
+			setup: func(h *disneyHarness) {
+				h.resetReg = true
+				h.dev = disneyStepOK(`{"assertion":"` + disneyCanaryAssertion + `"}`)
+				h.tok = disneyStepOK(`{"refresh_token":"` + disneyCanaryRefresh + `"}`)
+				h.gql = disneyStepOK(`{"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"HK"}}}}}`)
+			},
+			wantStatus: StatusUnlocked, wantCC: "HK", wantSource: "disney_bam_session",
+			wantReason: "disney_session_ok", wantCSV: "√ HK",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -733,6 +762,20 @@ func TestDisneyPageKeyRotation(t *testing.T) {
 		}
 	})
 
+	t.Run("key_beyond_512k_within_1m_home_page", func(t *testing.T) {
+		h := newDisneyHarness(t)
+		h.rotated = rotated
+		h.regFix = unauthorized
+		h.reg2 = disneyStepOK(disneyRegJSON(true, "DE"))
+		pad := strings.Repeat(`<div class="promo">Disney+</div>`, 22000) // ~616 KiB，超过旧 512 KiB 上限、低于 1 MiB
+		h.webDef = disneyStepOK(`<html><head><title>Disney+</title></head><body>` + pad +
+			`<script>window.server_path={"sdk":{"clientId":"disney-svod-3d9324fc","clientApiKey":"` + rotated + `"}};</script></body></html>`)
+		got := h.run(context.Background())
+		if got.Status != StatusUnlocked || got.Region != "DE" || !strings.Contains(got.Evidence, "kpage_new") {
+			t.Fatalf("rotated key past 512 KiB not discovered: %+v", got)
+		}
+	})
+
 	t.Run("location_denial_never_triggers_key_retry", func(t *testing.T) {
 		h := newDisneyHarness(t)
 		h.rotated = rotated
@@ -764,6 +807,18 @@ func TestDisneyCompressionCancelAndTimeout(t *testing.T) {
 		})
 	}
 
+	t.Run("reg_and_dev_neterr_stop_before_token", func(t *testing.T) {
+		h := newDisneyHarness(t)
+		h.resetReg, h.resetDev = true, true
+		got := h.run(context.Background())
+		if got.Status != StatusError || got.Reason != "request_error" {
+			t.Fatalf("got %+v", got)
+		}
+		if h.count("disney.api.edge.bamgrid.com /devices") != 1 || h.count("disney.api.edge.bamgrid.com /token") != 0 {
+			t.Fatalf("double neterr must stop after single /devices attempt: %v", h.calls)
+		}
+	})
+
 	t.Run("timeout_unwraps_and_outcome", func(t *testing.T) {
 		h := newDisneyHarness(t)
 		h.reg = func(r *http.Request, _ []byte) disneyStep {
@@ -782,6 +837,9 @@ func TestDisneyCompressionCancelAndTimeout(t *testing.T) {
 		}
 		if got.Outcome() != "network_error" || got.UncertainCategory() != "超时" {
 			t.Fatalf("outcome=%q category=%q", got.Outcome(), got.UncertainCategory())
+		}
+		if h.count("disney.api.edge.bamgrid.com /devices") != 0 {
+			t.Fatalf("timeout must not trigger legacy fallback: %v", h.calls)
 		}
 	})
 
