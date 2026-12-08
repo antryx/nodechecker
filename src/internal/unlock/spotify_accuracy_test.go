@@ -140,9 +140,15 @@ func TestSpotifyMarketSegmentAndCookies(t *testing.T) {
 		{"intl", "", "nonstd"},
 		{"row", "", "nonstd"},
 		{"latam", "", "nonstd"},
+		{"uk", "GB", "ok"},
+		{"UK", "GB", "ok"},
+		{"uk-en", "GB", "ok"},
+		{"uk-gb", "GB", "ok"},
+		{"gb-uk", "GB", "ok"},
+		{"ua-uk", "UA", "ok"},
+		{"uk-ua", "GB", "ambig"},
 		{"en", "", "invalid"},
 		{"zh", "", "invalid"},
-		{"UK", "", "invalid"},
 		{"xx", "", "invalid"},
 		{"", "", "-"},
 	} {
@@ -157,7 +163,7 @@ func TestSpotifyMarketSegmentAndCookies(t *testing.T) {
 		{"sp_m short", "sp_m", "ng", "NG", "ok"},
 		{"sp_m locale", "sp_m", "tr-tr", "TR", "ok"},
 		{"sp_m int", "sp_m", "INT", "", "nonstd"},
-		{"sp_m UK", "sp_m", "UK", "", "invalid"},
+		{"sp_m UK storefront market", "sp_m", "UK", "GB", "ok"},
 		{"spot urlencoded json", "spot", "%7B%22t%22%3A1654684841%2C%22m%22%3A%22ng%22%2C%22p%22%3Anull%7D", "NG", "ok"},
 		{"spot malformed", "spot", "%7Bbroken", "", "-"},
 		{"unrelated cookie", "sp_t", "us", "", "-"},
@@ -211,24 +217,51 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name       string
-		land       string
-		mutate     func(map[string]spotRoute)
-		base       string // healthy CC / why / why_int
-		wantStatus Status
-		wantCC     string
-		wantNote   string
-		wantReason string
-		wantSource string
-		wantCat    string
-		wantCSV    string
-		noLeak     []string
+		name         string
+		land         string
+		mutate       func(map[string]spotRoute)
+		base         string // healthy CC / why / why_int
+		wantStatus   Status
+		wantCC       string
+		wantNote     string
+		wantReason   string
+		wantSource   string
+		wantCat      string
+		wantCSV      string
+		wantEvidence string
+		noLeak       []string
 	}{
 		{
 			name: "relative redirect status1 without launched flag", base: "US",
 			wantStatus: StatusUnlocked, wantCC: "US", wantReason: "spotify_signup_ok",
 			wantSource: "spotify_signup_api+accounts+web", wantCSV: "√ US",
-			noLeak: []string{"sp_sentinel_device", "sp_sentinel_token", "sp_sentinel_flow"},
+			wantEvidence: "web:ok/full/US.both/r:US.ok/c:US.ok.b0.h2.",
+			noLeak:       []string{"sp_sentinel_device", "sp_sentinel_token", "sp_sentinel_flow"},
+		},
+		{
+			name: "uk storefront route and sp_m corroborate GB when api forbidden", base: "GB",
+			mutate: func(r map[string]spotRoute) {
+				r["www.spotify.com /premium/"] = spotRoute{redirect: "/uk/premium/", cookies: []string{"sp_m=uk; Path=/; Secure"}}
+				delete(r, "www.spotify.com /gb/premium/")
+				r["www.spotify.com /uk/premium/"] = spotRoute{body: spotPremHTML("UK")}
+				r["spclient.wg.spotify.com /signup/public/v1/account/"] = spotRoute{status: 403, body: `{"error":"forbidden"}`}
+			},
+			wantStatus: StatusUnlocked, wantCC: "GB", wantNote: "注册未核实", wantReason: "spotify_signup_unverified",
+			wantSource: "spotify_web_market+accounts", wantCSV: "√(注册未核实) GB",
+			wantEvidence: "web:ok/full/GB.both/r:GB.ok/c:GB.ok.b0.h2.",
+			noLeak:       []string{"sp_sentinel_device", "sp_sentinel_token", "sp_sentinel_flow"},
+		},
+		{
+			name: "ua-uk ukrainian locale keeps UA when api forbidden", base: "UA",
+			mutate: func(r map[string]spotRoute) {
+				r["www.spotify.com /premium/"] = spotRoute{redirect: "/ua-uk/premium/", cookies: []string{"sp_m=ua-uk; Path=/; Secure"}}
+				delete(r, "www.spotify.com /ua/premium/")
+				r["www.spotify.com /ua-uk/premium/"] = spotRoute{body: `<html><head><title>Spotify Premium</title><link rel="canonical" href="https://www.spotify.com/ua-uk/premium/"></head><body><h1>Get Premium</h1></body></html>`}
+				r["spclient.wg.spotify.com /signup/public/v1/account/"] = spotRoute{status: 403, body: `{"error":"forbidden"}`}
+			},
+			wantStatus: StatusUnlocked, wantCC: "UA", wantNote: "注册未核实", wantReason: "spotify_signup_unverified",
+			wantSource: "spotify_web_market+accounts", wantCSV: "√(注册未核实) UA",
+			wantEvidence: "web:ok/full/UA.both/r:UA.ok/c:UA.ok.b0.h2.",
 		},
 		{
 			name: "tr-tr cookie and explicit launch", base: "TR",
@@ -489,9 +522,8 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 					t.Fatalf("csv cell=%q want %q", cell, tc.wantCSV)
 				}
 			}
-			if tc.name == "relative redirect status1 without launched flag" &&
-				!strings.Contains(got.Evidence, "web:ok/full/US.both/r:US.ok/c:US.ok.b0.h2.") {
-				t.Fatalf("web diagToken swapped region/source slots: %q", got.Evidence)
+			if tc.wantEvidence != "" && !strings.Contains(got.Evidence, tc.wantEvidence) {
+				t.Fatalf("evidence=%q missing %q", got.Evidence, tc.wantEvidence)
 			}
 			blob := got.Evidence
 			if got.Err != nil {

@@ -335,8 +335,7 @@ func parseSpotifyMarketSegment(seg string) spotRegion {
 		return spotRegion{state: "nonstd"}
 	}
 	if len(s) == 2 && isLowerAlpha2(s) {
-		cc := strings.ToUpper(s)
-		if validISOAlpha2(cc) {
+		if cc, ok := spotifyMarketISO(s); ok {
 			return spotRegion{cc: cc, state: "ok"}
 		}
 		return spotRegion{state: "invalid"}
@@ -348,22 +347,35 @@ func parseSpotifyMarketSegment(seg string) spotRegion {
 		}
 		return spotRegion{state: "nonstd"}
 	}
-	first := strings.ToUpper(m[1])
-	if !validISOAlpha2(first) {
+	first, ok := spotifyMarketISO(m[1])
+	if !ok {
 		return spotRegion{state: "invalid"}
 	}
 	second := m[2]
-	if len(second) == 3 || second == m[1] {
-		if len(second) == 3 {
-			return spotRegion{cc: first, state: "ambig"}
-		}
-		return spotRegion{cc: first, state: "ok"}
+	if len(second) == 3 {
+		return spotRegion{cc: first, state: "ambig"}
 	}
 	secondCC := strings.ToUpper(second)
-	if validISOAlpha2(secondCC) && secondCC != first {
+	if secondCC == first {
+		return spotRegion{cc: first, state: "ok"}
+	}
+	// 第二段可能是语言码（如 /ua-uk/ 为乌克兰的乌克兰语页）：uk 在此不映射 GB，
+	// 仅严格 ISO 国家码且与首段不同才视为双国家歧义。
+	if validISOAlpha2(secondCC) {
 		return spotRegion{cc: first, state: "ambig"}
 	}
 	return spotRegion{cc: first, state: "ok"}
+}
+
+// spotifyMarketISO 仅用于 Spotify 自家 URL 市场段与市场 Cookie 的国家槽位：
+// 英国 storefront 使用 /uk/ 与 sp_m=uk（ISO 3166-1 保留码 UK），映射为正式码 GB；
+// api / accounts 的 ISO 国家字段不走此别名，仍由 validISOAlpha2 严格拒绝 UK。
+func spotifyMarketISO(lowerAlpha2 string) (string, bool) {
+	if lowerAlpha2 == "uk" {
+		return "GB", true
+	}
+	cc := strings.ToUpper(lowerAlpha2)
+	return cc, validISOAlpha2(cc)
 }
 
 func isLowerAlpha2(s string) bool {
