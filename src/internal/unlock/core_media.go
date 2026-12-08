@@ -22,7 +22,6 @@ import (
 var (
 	reNetflixReqCountry = regexp.MustCompile(`"requestCountry"\s*:\s*\{[^}]*"id"\s*:\s*"([A-Za-z]{2})"`)
 	reYouTubeGL         = regexp.MustCompile(`"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"`)
-	reTikTokRegion      = regexp.MustCompile(`"region"\s*:\s*"([A-Z]{2})"`)
 	reSpotifyCountry    = regexp.MustCompile(`"country"\s*:\s*"([A-Z]{2})"`)
 )
 
@@ -1032,31 +1031,6 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 		region = env.GetGoogleCountry(ctx)
 	}
 	return fmtUnlocked(region)
-}
-
-// detectTikTok 检测 TikTok 解锁区域
-func detectTikTok(ctx context.Context, env *SharedEnv) Result {
-	cli := env.NewClient(5)
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://www.tiktok.com/explore", nil, nil, 512*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	lower := strings.ToLower(string(body))
-	lowerURL := strings.ToLower(finalURL)
-	if code != http.StatusOK || strings.Contains(lowerURL, "/login") ||
-		strings.Contains(lower, "access denied") || strings.Contains(lower, "verify to continue") ||
-		strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-		return fmtErrReason("challenge", fmt.Errorf("TikTok 响应受限或需要验证，无法确认可用性"))
-	}
-	if m := reTikTokRegion.FindSubmatch(body); len(m) > 1 {
-		reg := string(m[1])
-		if reg == "CN" || reg == "HK" || reg == "IN" {
-			return fmtErrReason("insufficient_evidence", fmt.Errorf("TikTok 地区 %s 需进一步确认，地区码不构成限制证据", reg))
-		}
-		return fmtUnlocked(reg)
-	}
-	// trace 只提供边缘地区，不足以证明 TikTok 内容可用。
-	return fmtErrReason("insufficient_evidence", fmt.Errorf("TikTok 页面没有有效地区证据"))
 }
 
 var reSpotifyLocPath = regexp.MustCompile(`spotify\.com/([a-z]{2})(?:-[a-z]+)?/(?:premium|signup)`)

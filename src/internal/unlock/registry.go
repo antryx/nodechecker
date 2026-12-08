@@ -46,8 +46,15 @@ type Result struct {
 	Err          error
 }
 
-// FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(自制)"）
+// FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(仅自制)"），不带地区。
 func (r Result) FormatCell(unlockedSym, lockedSym string) string {
+	return r.FormatCellWithRegion(unlockedSym, lockedSym, false)
+}
+
+// FormatCellWithRegion 在 showRegion 为 true 时，对「解锁且地区来自平台访问者证据」的结果
+// 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(仅自制) DE"、"√(地区支持) JP"）。
+// × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
+func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion bool) string {
 	if r.RawValue != "" {
 		return r.RawValue
 	}
@@ -64,7 +71,35 @@ func (r Result) FormatCell(unlockedSym, lockedSym string) string {
 		sb.WriteString(r.Note)
 		sb.WriteByte(')')
 	}
+	if showRegion {
+		if cc := r.csvViewerRegion(); cc != "" {
+			sb.WriteByte(' ')
+			sb.WriteString(cc)
+		}
+	}
 	return sb.String()
+}
+
+// csvViewerRegion 仅接受「平台响应直接给出访问者国家」的来源，并归一为严格 ISO-2：
+//   - 接受：TikTok app-context / SIGI AppContext、OpenAI 合规接口与 ChatGPT 服务边缘、
+//     Gemini 页面政策地区（ISO-3 精确转 ISO-2）、Netflix 页面请求国家或同源地区 URL。
+//   - 排除：未注明来源的历史结果、Claude API/网页（Region 取自落地国或边缘 loc）、
+//     B站限定区（如 HK/MO/TW 为片单限定区而非访问国）、UK/XX/AN/LAX 等非严格 ISO 码。
+func (r Result) csvViewerRegion() string {
+	switch r.RegionSource {
+	case "tiktok_app_context", "tiktok_sigi_context",
+		"openai_compliance", "chatgpt_trace",
+		"gemini_page",
+		"netflix_request_country", "netflix_country_name",
+		"netflix_originating_url", "netflix_final_url", "netflix_redirect":
+	default:
+		return ""
+	}
+	raw := strings.ToUpper(strings.TrimSpace(r.Region))
+	if validISOAlpha2(raw) {
+		return raw
+	}
+	return alpha3ToAlpha2(raw)
 }
 
 // Outcome 把检测结果归类为解锁 / 明确限制 / 已获取 / 跳过 / 网络错误 / 未知，
@@ -125,10 +160,16 @@ func normalizeUncertainReason(r Result) string {
 	switch r.Reason {
 	case "timeout":
 		return "timeout"
-	case "challenge", "bot_detected", "forbidden_ambiguous", "api_forbidden_ambiguous", "rate_limited", "challenge_or_forbidden":
+	case "challenge", "bot_detected", "forbidden_ambiguous", "api_forbidden_ambiguous", "rate_limited", "challenge_or_forbidden", "soft_block_shell":
 		return "challenge"
 	case "request_error", "http_error", "foreign_redirect":
 		return "request_error"
+	case "insufficient_evidence", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
+		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
+		"static_region", "static_region_inconclusive", "missing_country":
+		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
+		// 等描述词被误判成风控。
+		return "insufficient_evidence"
 	}
 	if r.Err != nil {
 		if errors.Is(r.Err, errIPIntelUnavailable) {

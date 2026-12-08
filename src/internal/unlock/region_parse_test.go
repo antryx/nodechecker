@@ -54,3 +54,55 @@ func TestFormatCellSymbolOnly(t *testing.T) {
 		t.Errorf("RawValue 应原样输出: %q", got)
 	}
 }
+
+// CSV 解锁地区只附在「平台自身响应确认访问者国家」的严格 ISO-2/精确 ISO-3 上；
+// 锁定、未知、RawValue、落地国回填（如 Claude API）与限定片单区均不冒充访问者地区。
+func TestFormatCellWithRegionProvenance(t *testing.T) {
+	cases := []struct {
+		name string
+		res  Result
+		want string
+	}{
+		{"tiktok rehydration", Result{Status: StatusUnlocked, Region: "AT", RegionSource: "tiktok_app_context"}, "√ AT"},
+		{"tiktok lowercase normalized", Result{Status: StatusUnlocked, Region: "nl", RegionSource: "tiktok_sigi_context"}, "√ NL"},
+		{"chatgpt compliance", Result{Status: StatusUnlocked, Region: "US", RegionSource: "openai_compliance"}, "√ US"},
+		{"chatgpt trace fallback", Result{Status: StatusUnlocked, Region: "DE", RegionSource: "chatgpt_trace"}, "√ DE"},
+		{"chatgpt noted", Result{Status: StatusUnlocked, Region: "JP", RegionSource: "openai_compliance", Note: "地区支持"}, "√(地区支持) JP"},
+		{"chatgpt unverified noted", Result{Status: StatusUnlocked, Region: "GB", RegionSource: "openai_compliance", Note: "风控未验证"}, "√(风控未验证) GB"},
+		{"gemini iso3 exact", Result{Status: StatusUnlocked, Region: "USA", RegionSource: "gemini_page"}, "√ US"},
+		{"gemini hkg", Result{Status: StatusUnlocked, Region: "HKG", RegionSource: "gemini_page"}, "√ HK"},
+		{"netflix request country", Result{Status: StatusUnlocked, Region: "DE", RegionSource: "netflix_request_country"}, "√ DE"},
+		{"netflix originals noted", Result{Status: StatusUnlocked, Region: "IT", RegionSource: "netflix_originating_url", Note: "仅自制"}, "√(仅自制) IT"},
+		{"netflix no region", Result{Status: StatusUnlocked, Note: "仅自制"}, "√(仅自制)"},
+		{"no source stays symbol", Result{Status: StatusUnlocked, Region: "US"}, "√"},
+		{"claude api landing country not viewer evidence", Result{Status: StatusUnlocked, Region: "IT", RegionSource: "anthropic_api", Note: "风控未验证"}, "√(风控未验证)"},
+		{"bilibili catalog region not country", Result{Status: StatusUnlocked, Region: "HK/MO/TW"}, "√"},
+		{"bilibili tw without source", Result{Status: StatusUnlocked, Region: "TW"}, "√"},
+		{"tiktok rejects UK alias", Result{Status: StatusUnlocked, Region: "UK", RegionSource: "tiktok_app_context"}, "√"},
+		{"tiktok rejects XX", Result{Status: StatusUnlocked, Region: "XX", RegionSource: "tiktok_app_context"}, "√"},
+		{"tiktok rejects AN", Result{Status: StatusUnlocked, Region: "AN", RegionSource: "tiktok_app_context"}, "√"},
+		{"tiktok rejects LAX", Result{Status: StatusUnlocked, Region: "LAX", RegionSource: "tiktok_app_context"}, "√"},
+		{"tiktok rejects pop code", Result{Status: StatusUnlocked, Region: "US-EastRed", RegionSource: "tiktok_app_context"}, "√"},
+		{"locked never shows region", Result{Status: StatusLocked, Region: "HK", RegionSource: "tiktok_app_context"}, "×"},
+		{"error never shows region", Result{Status: StatusError, Region: "CN", RegionSource: "tiktok_app_context", Reason: "suspect_region"}, "-"},
+		{"raw value untouched", Result{Status: StatusUnlocked, Region: "US", RegionSource: "tiktok_app_context", RawValue: "原生 IP"}, "原生 IP"},
+		{"custom symbols", Result{Status: StatusUnlocked, Region: "TW", RegionSource: "tiktok_app_context"}, "√ TW"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.res.FormatCellWithRegion("√", "×", true); got != tc.want {
+				t.Errorf("FormatCellWithRegion(%+v) = %q, want %q", tc.res, got, tc.want)
+			}
+			// 关闭开关必须与 FormatCell 完全一致。
+			if got, want := tc.res.FormatCellWithRegion("√", "×", false), tc.res.FormatCell("√", "×"); got != want {
+				t.Errorf("showRegion=false got %q want %q", got, want)
+			}
+		})
+	}
+	if got := (Result{Status: StatusUnlocked, Region: "US", RegionSource: "tiktok_app_context"}).FormatCellWithRegion("✓", "✗", true); got != "✓ US" {
+		t.Errorf("custom unlocked symbol got %q", got)
+	}
+	if got := (Result{Status: StatusLocked, Region: "CN", RegionSource: "tiktok_app_context"}).FormatCellWithRegion("✓", "✗", true); got != "✗" {
+		t.Errorf("custom locked symbol got %q", got)
+	}
+}

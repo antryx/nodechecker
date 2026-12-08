@@ -142,16 +142,19 @@ func TestClaudeChallengeUnknownAndBlocked(t *testing.T) {
 
 func TestTikTokEvidenceAndChallenge(t *testing.T) {
 	cases := []struct {
-		name string
-		code int
-		body string
-		want Status
+		name       string
+		code       int
+		body       string
+		want       Status
+		wantReason string
 	}{
-		{"explore region", 200, `{"region":"US"}`, StatusUnlocked},
-		{"no region", 200, `<html>no region</html>`, StatusError},
-		{"challenge region", 200, `Just a moment cf_chl {"region":"US"}`, StatusError},
-		{"forbidden", 403, "Forbidden", StatusError},
-		{"policy region", 200, `{"region":"HK"}`, StatusError},
+		{"bare json region is not structured evidence", 200, `{"region":"US"}`, StatusError, "insufficient_evidence"},
+		{"no region", 200, `<html>no region</html>`, StatusError, "insufficient_evidence"},
+		{"challenge region", 200, `<html><head><title>Just a moment...</title></head><body>cf_chl {"region":"US"}</body></html>`, StatusError, "challenge"},
+		{"forbidden", 403, "Forbidden", StatusError, "forbidden_ambiguous"},
+		{"bare json HK", 200, `{"region":"HK"}`, StatusError, "insufficient_evidence"},
+		{"structured content US", 200, `<html><head><title>Explore | TikTok</title></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.app-context":{"region":"US","botType":"others"},"webapp.explore":{"itemList":[{"id":"1"}]}}}</script></body></html>`, StatusUnlocked, "tiktok_region_ok"},
+		{"app-context only soft shell", 200, `<html><head><title>TikTok</title></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.app-context":{"region":"US","botType":"others"}}}</script></body></html>`, StatusError, "soft_block_shell"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,8 +163,8 @@ func TestTikTokEvidenceAndChallenge(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			r := detectTikTok(ctx, e)
-			if r.Status != tc.want {
-				t.Fatalf("got %+v want %v", r, tc.want)
+			if r.Status != tc.want || r.Reason != tc.wantReason {
+				t.Fatalf("got status=%v reason=%q (%+v), want %v/%q", r.Status, r.Reason, r, tc.want, tc.wantReason)
 			}
 		})
 	}
@@ -184,7 +187,7 @@ func TestTikTokLoginRedirectUnknown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r := detectTikTok(ctx, &SharedEnv{BaseTransport: tr})
-	if r.Status != StatusError {
+	if r.Status != StatusError || r.Reason != "login_wall" {
 		t.Fatalf("login redirect got %+v", r)
 	}
 }

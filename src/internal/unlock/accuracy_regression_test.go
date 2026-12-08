@@ -363,6 +363,10 @@ func TestUncertainCategoryNormalization(t *testing.T) {
 		{Result{Status: StatusError, Reason: "http_error"}, "请求失败"},
 		{Result{Status: StatusError, Err: errors.New("TLS handshake timeout")}, "超时"},
 		{Result{Status: StatusError, Err: errors.New("read: connection reset by peer")}, "请求失败"},
+		{Result{Status: StatusError, Reason: "soft_block_shell", Err: errors.New("TikTok 仅下发 app-context 空壳")}, "风控"},
+		{Result{Status: StatusError, Reason: "login_wall", Err: errors.New("TikTok 匿名访问进入 /login，缺少可验证内容")}, "证据不足"},
+		{Result{Status: StatusError, Reason: "suspect_region", Err: errors.New("TikTok 自识别地区 HK 在停用名单，缺少独立印证")}, "证据不足"},
+		{Result{Status: StatusError, Reason: "insufficient_evidence", Err: errors.New("页面缺少可验证的水合状态")}, "证据不足"},
 	} {
 		if got := tc.res.UncertainCategory(); got != tc.want {
 			t.Errorf("UncertainCategory(%+v) = %q, want %q", tc.res, got, tc.want)

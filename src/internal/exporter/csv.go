@@ -150,7 +150,7 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 				row = append(row, "-") // 未检测到结果不是锁区
 				continue
 			}
-			row = append(row, safeCSVText(res.FormatCell(cfg.Output.UnlockedSymbol, cfg.Output.LockedSymbol)))
+			row = append(row, safeCSVText(res.FormatCellWithRegion(cfg.Output.UnlockedSymbol, cfg.Output.LockedSymbol, cfg.Output.ShowUnlockRegion)))
 		}
 		if cfg.Output.IncludeStatusColumn {
 			if rep.Alive {

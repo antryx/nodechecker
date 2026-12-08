@@ -400,3 +400,126 @@ func TestAliveStatusSummarizesUncertainUnlocks(t *testing.T) {
 		t.Errorf("cell semantics changed: youtube=%q netflix=%q", rows[1][ytIdx], rows[1][nfIdx])
 	}
 }
+
+func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
+	platforms := []string{"ip_native", "chatgpt_web", "chatgpt_android", "gemini", "claude", "youtube", "tiktok", "netflix", "bilibili_tw"}
+	reports := []tester.NodeReport{
+		{
+			Index: 1, Name: "de-evidenced", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 3.2,
+			Unlocks: map[string]unlock.Result{
+				"ip_native":       {Status: unlock.StatusUnlocked, RawValue: "原生 IP"},
+				"chatgpt_web":     {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance"},
+				"chatgpt_android": {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance", Note: "地区支持"},
+				"gemini":          {Status: unlock.StatusUnlocked, Region: "DEU", RegionSource: "gemini_page"},
+				"claude":          {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "anthropic_api", Note: "风控未验证"},
+				"youtube":         {Status: unlock.StatusUnlocked, Region: "DE"},
+				"tiktok":          {Status: unlock.StatusUnlocked, Region: "AT", RegionSource: "tiktok_app_context"},
+				"netflix":         {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "netflix_request_country", Note: "仅自制"},
+				"bilibili_tw":     {Status: unlock.StatusLocked},
+			},
+		},
+		{
+			Index: 2, Name: "it-mixed", Type: "vless", Alive: true, Region: "IT", BandwidthMBps: 1.1,
+			Unlocks: map[string]unlock.Result{
+				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "IT", RegionSource: "openai_compliance", Note: "风控未验证"},
+				"gemini":      {Status: unlock.StatusError, Reason: "bot_detected"},
+				"tiktok":      {Status: unlock.StatusLocked, Region: "CN", RegionSource: "tiktok_app_context"},
+				"netflix":     {Status: unlock.StatusUnlocked, Note: "仅自制"},
+				"bilibili_tw": {Status: unlock.StatusError, Reason: "insufficient_evidence"},
+			},
+		},
+		{
+			Index: 3, Name: "dead-node", Type: "ss", Alive: false, Region: "-", ErrorMsg: "dial failed",
+			Unlocks: map[string]unlock.Result{
+				"tiktok": {Status: unlock.StatusUnlocked, Region: "US", RegionSource: "tiktok_app_context"},
+			},
+		},
+	}
+
+	readRows := func(t *testing.T, path string) [][]string {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(b), "\xEF\xBB\xBF"))).ReadAll()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Unlock.Enabled = true
+	cfg.Unlock.Platforms = platforms
+	withRegion := filepath.Join(t.TempDir(), "with_region.csv")
+	cfg.Output.CSVFile = withRegion
+	if _, err := WriteCSVToPath(cfg, reports, withRegion); err != nil {
+		t.Fatal(err)
+	}
+	rowsOn := readRows(t, withRegion)
+
+	symbolOnly := filepath.Join(t.TempDir(), "symbol_only.csv")
+	cfg.Output.ShowUnlockRegion = false
+	cfg.Output.CSVFile = symbolOnly
+	if _, err := WriteCSVToPath(cfg, reports, symbolOnly); err != nil {
+		t.Fatal(err)
+	}
+	rowsOff := readRows(t, symbolOnly)
+
+	wantOn := map[string][3]string{
+		"ip_native":       {"原生 IP", "-", "-"},
+		"chatgpt_web":     {"√ DE", "√(风控未验证) IT", "-"},
+		"chatgpt_android": {"√(地区支持) DE", "-", "-"},
+		"gemini":          {"√ DE", "-", "-"},
+		"claude":          {"√(风控未验证)", "-", "-"},
+		"youtube":         {"√", "-", "-"},
+		"tiktok":          {"√ AT", "×", "-"},
+		"netflix":         {"√(仅自制) DE", "√(仅自制)", "-"},
+		"bilibili_tw":     {"×", "-", "-"},
+	}
+	wantOff := map[string][3]string{
+		"ip_native":       {"原生 IP", "-", "-"},
+		"chatgpt_web":     {"√", "√(风控未验证)", "-"},
+		"chatgpt_android": {"√(地区支持)", "-", "-"},
+		"gemini":          {"√", "-", "-"},
+		"claude":          {"√(风控未验证)", "-", "-"},
+		"youtube":         {"√", "-", "-"},
+		"tiktok":          {"√", "×", "-"},
+		"netflix":         {"√(仅自制)", "√(仅自制)", "-"},
+		"bilibili_tw":     {"×", "-", "-"},
+	}
+	header := map[string]string{
+		"ip_native": "核心归属", "chatgpt_web": "ChatGPT网页", "chatgpt_android": "ChatGPT安卓",
+		"gemini": "Gemini", "claude": "Claude", "youtube": "YouTube", "tiktok": "TikTok",
+		"netflix": "Netflix", "bilibili_tw": "B站台湾",
+	}
+	statusIdx := slices.Index(rowsOn[0], "状态备注")
+	if statusIdx < 0 {
+		t.Fatalf("missing 状态备注: %v", rowsOn[0])
+	}
+	for id, want := range wantOn {
+		col := slices.Index(rowsOn[0], header[id])
+		if col < 0 {
+			t.Fatalf("missing column %s (%s): %v", id, header[id], rowsOn[0])
+		}
+		offWant := wantOff[id]
+		for r := range 3 {
+			if got := rowsOn[r+1][col]; got != want[r] {
+				t.Errorf("show_unlock_region=true %s row%d = %q, want %q", id, r+1, got, want[r])
+			}
+			if got := rowsOff[r+1][col]; got != offWant[r] {
+				t.Errorf("show_unlock_region=false %s row%d = %q, want %q", id, r+1, got, offWant[r])
+			}
+		}
+	}
+	// 地区展示不得改变存活/状态备注判定。
+	for r := 1; r < len(rowsOn); r++ {
+		if rowsOn[r][statusIdx] != rowsOff[r][statusIdx] {
+			t.Errorf("row%d status note changed by region display: on=%q off=%q", r, rowsOn[r][statusIdx], rowsOff[r][statusIdx])
+		}
+	}
+	if !strings.Contains(rowsOn[2][statusIdx], "风控1") || !strings.Contains(rowsOn[2][statusIdx], "证据不足1") {
+		t.Errorf("it-mixed status note = %q", rowsOn[2][statusIdx])
+	}
+}

@@ -171,7 +171,7 @@ unlock:
 
     # --- 流媒体与综合平台 ---
     - "youtube"          # YouTube (页面证据不足时为 -；无会员时标记 √(无会员))
-    - "tiktok"           # TikTok
+    - "tiktok"           # TikTok：水合 app-context 访问地区+内容 scope 为 √；同站阻断或受限区获独立印证为 ×；登录墙/空壳/验证为 -
     - "netflix"           # Netflix
     - "bilibili_hkmctw"  # B站港澳台
     - "bilibili_tw"      # B站台湾
@@ -247,3 +247,7 @@ output:
   # 解锁成功与失败符号
   unlocked_symbol: "√"
   locked_symbol: "×"
+  # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"、"√(仅自制) DE"、"√(地区支持) JP"）。
+  # 仅展示 TikTok / ChatGPT / Gemini / Netflix 等平台自身响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
+  # 设为 false 可恢复只输出 √ / √(备注) / × / -。
+  show_unlock_region: true
