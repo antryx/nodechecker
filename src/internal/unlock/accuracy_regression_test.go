@@ -224,6 +224,7 @@ func TestAccuracyForeignRedirects(t *testing.T) {
 		{"Claude", detectClaude, "<title>Claude</title><form>Sign in</form>"},
 		{"Gemini", detectGemini, `[45631641,null,true,null,null,null,"XgpeRd"]`},
 		{"YouTube", detectYouTube, `<title>YouTube Premium</title>ytInitialData "INNERTUBE_CONTEXT_GL":"US"`},
+		{"Spotify", detectSpotify, `<title>Spotify Premium</title>{"status":1,"country":"US"}`},
 		{"Netflix", detectNetflix, `<meta property="og:title" content="title">70143836 81280792`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

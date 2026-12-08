@@ -223,11 +223,29 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeSpotify := func() {
+					switch {
+					case r.Host == "spclient.wg.spotify.com":
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"status":1,"country":"US"}`)
+					case r.Host == "accounts.spotify.com":
+						_, _ = io.WriteString(w, `<meta id="bootstrap-data" sp-bootstrap-data='{"geoLocationCountryCode":"US"}'>`)
+					case r.URL.Path == "/premium/":
+						w.Header().Set("Location", "https://www.spotify.com/us/premium")
+						w.WriteHeader(http.StatusFound)
+					default:
+						_, _ = io.WriteString(w, `<html><head><title>Spotify Premium</title></head><body></body></html>`)
+					}
+				}
+				if name == "Spotify" && r.Host == "www.spotify.com" && r.URL.Path != "/premium/" {
+					// 仅首跳之后的同站第二跳立即返回，避免第二跳再睡 10.5s；首跳与 API/Accounts 均受慢路径与 ctx 控制。
+					writeSpotify()
+					return
+				}
 				select {
 				case <-time.After(10500 * time.Millisecond):
 					if name == "Spotify" {
-						w.Header().Set("Location", "https://www.spotify.com/us/premium")
-						w.WriteHeader(http.StatusFound)
+						writeSpotify()
 					} else {
 						w.WriteHeader(http.StatusOK)
 					}
@@ -261,7 +279,7 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 
 func TestAuditAmbiguousHTTPStatusIsNotLocked(t *testing.T) {
 	for _, detect := range []func(context.Context, *SharedEnv) Result{
-		detectBilibiliHKMCTW, detectYouTube,
+		detectBilibiliHKMCTW, detectYouTube, detectSpotify,
 	} {
 		env, close := localEnv(t, 429, "rate limited")
 		got := detect(context.Background(), env)

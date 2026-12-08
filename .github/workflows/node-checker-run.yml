@@ -248,8 +248,8 @@ jobs:
               parts += ["```", ""]
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
-          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini", "tiktok", "youtube"}
-          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "tiktok_region_ok", "login_wall", "soft_block_shell", "truncated_state", "invalid_state", "empty_scope", "youtube_premium_ok", "youtube_no_premium", "youtube_premium_unverified", "country_unverified"}
+          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini", "tiktok", "youtube", "spotify"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "tiktok_region_ok", "login_wall", "soft_block_shell", "truncated_state", "invalid_state", "empty_scope", "youtube_premium_ok", "youtube_no_premium", "youtube_premium_unverified", "country_unverified", "spotify_signup_ok", "spotify_signup_unverified", "spotify_web_anomaly"}
           allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
@@ -476,6 +476,97 @@ jobs:
           if yt_struct:
               parts += ["### YouTube /premium 与 sw 结构分布（身份/code 报价 主区 m.d 次级 cn sw状态 sw区 prem字节档 sw字节档）", "", "```text"]
               parts += [f"{' '.join(k)}: {c}" for k, c in sorted(yt_struct.items())]
+              parts += ["```", ""]
+
+          # Spotify 三源只读诊断：仅固定枚举、note/source 白名单、ISO-2 与有界业务码/跳数；
+          # 绝不发布原始 JSON、errors 文案、Cookie 原值、deviceId/token/flowCtx 或跳转 query。
+          sp_reasons = {
+              "spotify_signup_ok", "spotify_signup_unverified", "spotify_web_anomaly",
+              "region_blocked", "suspect_region", "region_conflict", "region_ambiguous",
+              "invalid_region", "no_region", "insufficient_evidence", "challenge",
+              "forbidden_ambiguous", "rate_limited", "http_error", "foreign_redirect",
+              "request_error", "timeout", "-",
+          }
+          sp_notes = {"-", "注册未核实", "网页异常"}
+          sp_sources = {
+              "-", "spotify_signup_api", "spotify_signup_api+accounts", "spotify_signup_api+web",
+              "spotify_signup_api+accounts+web", "spotify_accounts+api", "spotify_web_market+api",
+              "spotify_web_market+accounts", "spotify_web_market",
+          }
+          sp_reg_state = r"ok|ambig|nonstd|invalid|-"
+          sp_web_codes = r"recaptcha|login_redirect|challenge|rate_limited|forbidden|http_error|foreign_redirect|loop|neterr|timeout|none"
+          sp_api_codes = r"launched|not_launched|validated|status_other|key_or_auth|invalid_json|challenge|rate_limited|forbidden|http_error|foreign_redirect|neterr|timeout|none"
+          sp_acc_codes = r"ok|invalid|no_geo|challenge|rate_limited|forbidden|http_error|foreign_redirect|neterr|timeout|skip|none"
+          sp_web_full_re = re.compile(
+              r"^web:(ok|why_not_available)/(full|partial|none)/([A-Z]{2}|-)\."
+              r"(both|route|cookie|ambig|conflict|nonstd|invalid|-)/"
+              r"r:([A-Z]{2}|-)\.(" + sp_reg_state + r")/"
+              r"c:([A-Z]{2}|-)\.(" + sp_reg_state + r")\.b([01])\.h(\d)\.(" + gem_buckets + r")$"
+          )
+          sp_web_short_re = re.compile(r"^web:(" + sp_web_codes + r")\.h(\d)\.(" + gem_buckets + r")$")
+          sp_api_re = re.compile(
+              r"^api:(" + sp_api_codes + r")\.([A-Z]{2}|-|invalid)\.l([tf-])\.s(\d{1,4}|-)\.(" + gem_buckets + r")$"
+          )
+          sp_acc_re = re.compile(r"^acc:(" + sp_acc_codes + r")\.([A-Z]{2}|-)\.(" + gem_buckets + r")$")
+          sp_rows = collections.Counter()
+          sp_struct = collections.Counter()
+          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
+              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              landing = data.get("landing_country") or "-"
+              if not re.fullmatch(r"[A-Z]{2}|-", landing):
+                  landing = "-"
+              for item in data.get("unlock", []):
+                  if item.get("platform") != "spotify":
+                      continue
+                  outcome = item.get("outcome", "unknown")
+                  if outcome not in allowed_outcomes:
+                      outcome = "unknown"
+                  reason = item.get("reason") or "-"
+                  if reason not in sp_reasons:
+                      reason = "other"
+                  note = item.get("note") or "-"
+                  if note not in sp_notes:
+                      note = "other"
+                  src = item.get("region_source") or "-"
+                  if src not in sp_sources:
+                      src = "other" if src != "-" else "-"
+                  region = item.get("page_region") or item.get("region") or "-"
+                  if not re.fullmatch(r"[A-Z]{2}|-", region):
+                      region = "-"
+                  wsum, asum, csum = "-", "-", "-"
+                  mblock = re.search(r"\[([^\[\]]*)\]\s*$", item.get("evidence", ""))
+                  if mblock:
+                      for tok in mblock.group(1).split():
+                          mf = sp_web_full_re.fullmatch(tok)
+                          if mf:
+                              code, ident, wcc, wsrc, rcc, rst, ccc, cst, bc, hops, bb = mf.groups()
+                              wsum = f"{code}/{ident}.{wsrc}.b{bc}"
+                              sp_struct[("web", code, ident, wcc, wsrc, f"r:{rcc}.{rst}", f"c:{ccc}.{cst}", f"b{bc}.h{hops}", bb)] += 1
+                              continue
+                          ms = sp_web_short_re.fullmatch(tok)
+                          if ms:
+                              wsum = f"{ms.group(1)}.h{ms.group(2)}"
+                              sp_struct[("web", ms.group(1), "-", "-", "-", "-", "-", f"h{ms.group(2)}", ms.group(3))] += 1
+                              continue
+                          ma = sp_api_re.fullmatch(tok)
+                          if ma:
+                              code, acc_cc, lf, ast, bb = ma.groups()
+                              asum = f"{code}.{acc_cc}.l{lf}.s{ast}"
+                              sp_struct[("api", code, acc_cc, f"l{lf}", f"s{ast}", "-", "-", "-", bb)] += 1
+                              continue
+                          mc = sp_acc_re.fullmatch(tok)
+                          if mc:
+                              code, gcc, bb = mc.groups()
+                              csum = f"{code}.{gcc}"
+                              sp_struct[("acc", code, gcc, "-", "-", "-", "-", "-", bb)] += 1
+                  sp_rows[(outcome, note, reason, landing, region, src, wsum, asum, csum)] += 1
+          if sp_rows:
+              parts += ["### Spotify 三源判定分布（outcome note reason 落地 访问国 source web摘要 api摘要 acc摘要）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(sp_rows.items())]
+              parts += ["```", ""]
+          if sp_struct:
+              parts += ["### Spotify 探针结构分布（probe code 地区 附加1 附加2 附加3 附加4 附加5 字节档）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(sp_struct.items())]
               parts += ["```", ""]
 
           timing = pathlib.Path("comparison-timing.txt")

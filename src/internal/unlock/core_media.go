@@ -19,10 +19,7 @@ import (
 	"github.com/goccy/go-json"
 )
 
-var (
-	reNetflixReqCountry = regexp.MustCompile(`"requestCountry"\s*:\s*\{[^}]*"id"\s*:\s*"([A-Za-z]{2})"`)
-	reSpotifyCountry    = regexp.MustCompile(`"country"\s*:\s*"([A-Z]{2})"`)
-)
+var reNetflixReqCountry = regexp.MustCompile(`"requestCountry"\s*:\s*\{[^}]*"id"\s*:\s*"([A-Za-z]{2})"`)
 
 func init() {
 	Register(PlatformDef{
@@ -875,81 +872,4 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 		return fmtLockedReason("unsupported_location", "Disney+ 会话报告不在支持地区")
 	}
 	return fmtUnlocked(strings.ToUpper(response.Extensions.SDK.Session.Location.Country))
-}
-
-// detectYouTube 使用 YouTube 页面信号检测可用性及 Premium 会员区域。
-var reSpotifyLocPath = regexp.MustCompile(`spotify\.com/([a-z]{2})(?:-[a-z]+)?/(?:premium|signup)`)
-
-// detectSpotify 检测 Spotify 订阅服务区域与可用性（优先解析 /premium/ 302 边缘市场路由与 sp_m Cookie）
-func detectSpotify(ctx context.Context, env *SharedEnv) Result {
-	noRedirCli := &http.Client{
-		Transport: env.BaseTransport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.spotify.com/premium/", nil)
-	if err == nil {
-		req.Header.Set("User-Agent", defaultDesktopUA)
-		if resp, doErr := noRedirCli.Do(req); doErr == nil {
-			loc := strings.ToLower(resp.Header.Get("Location"))
-			cookies := resp.Cookies()
-			_ = resp.Body.Close()
-
-			if strings.Contains(loc, "why-not-available") || strings.Contains(loc, "unavailable") {
-				return fmtLocked()
-			}
-			if resp.StatusCode >= 400 {
-				return fmtErr(fmt.Errorf("Spotify HTTP %d，无法确认可用性", resp.StatusCode))
-			}
-			for _, c := range cookies {
-				if c.Name == "sp_m" && len(c.Value) == 2 {
-					market := strings.ToUpper(c.Value)
-					if market == "CN" || market == "RU" || market == "INT" {
-						return fmtLocked()
-					}
-					return fmtUnlocked(market)
-				}
-			}
-			if m := reSpotifyLocPath.FindStringSubmatch(loc); len(m) > 1 {
-				market := strings.ToUpper(m[1])
-				if market != "CN" && market != "RU" && market != "IN" {
-					return fmtUnlocked(market)
-				}
-				if market == "IN" {
-					return fmtUnlocked("IN")
-				}
-				return fmtLocked()
-			}
-		} else {
-			return fmtErr(doErr)
-		}
-	}
-
-	cli := env.NewClient(5)
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://www.spotify.com/premium/", nil, nil, 128*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	lowerURL := strings.ToLower(finalURL)
-	if strings.Contains(lowerURL, "why-not-available") {
-		return fmtLocked()
-	}
-	if code >= 400 {
-		return fmtErr(fmt.Errorf("Spotify HTTP %d，无法确认可用性", code))
-	}
-	if m := reSpotifyLocPath.FindStringSubmatch(lowerURL); len(m) > 1 {
-		c := strings.ToUpper(m[1])
-		if c != "CN" && c != "RU" {
-			return fmtUnlocked(c)
-		}
-	}
-	if m := reSpotifyCountry.FindSubmatch(body); len(m) > 1 {
-		c := string(m[1])
-		if c != "CN" && c != "RU" {
-			return fmtUnlocked(c)
-		}
-	}
-	return fmtErr(fmt.Errorf("Spotify 页面缺少有效地区证据"))
 }
