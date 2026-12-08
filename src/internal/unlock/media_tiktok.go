@@ -808,10 +808,13 @@ func tikTokUncertainChoice(pages [2]tikTokPageOutcome) (reason, summary string, 
 	}
 	if p, ok := find("timeout", "neterr"); ok {
 		cause := p.err
-		if cause == nil && p.code == "timeout" {
-			cause = context.DeadlineExceeded
+		if p.code == "timeout" {
+			if cause == nil {
+				cause = context.DeadlineExceeded
+			}
+			return "timeout", "TikTok 请求超时", cause
 		}
-		return "request_error", "TikTok 请求传输失败或超时", cause
+		return "request_error", "TikTok 请求传输失败", cause
 	}
 	if p, ok := find("http_error"); ok {
 		return "http_error", fmt.Sprintf("TikTok HTTP %d，无法判断地区限制", p.status), nil

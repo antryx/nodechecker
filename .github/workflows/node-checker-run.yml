@@ -248,8 +248,8 @@ jobs:
               parts += ["```", ""]
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
-          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini", "tiktok"}
-          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "tiktok_region_ok", "login_wall", "soft_block_shell", "truncated_state", "invalid_state", "empty_scope"}
+          focus = {"claude", "bilibili_hkmctw", "bilibili_tw", "bahamut", "gemini", "tiktok", "youtube"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "tiktok_region_ok", "login_wall", "soft_block_shell", "truncated_state", "invalid_state", "empty_scope", "youtube_premium_ok", "youtube_no_premium", "youtube_premium_unverified", "country_unverified"}
           allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
@@ -388,6 +388,94 @@ jobs:
           if tt_struct:
               parts += ["### TikTok 页内结构分布（page state scope code 地区 数据scope数 bot 字节档）", "", "```text"]
               parts += [f"{' '.join(k)}: {c}" for k, c in sorted(tt_struct.items())]
+              parts += ["```", ""]
+
+          # YouTube /premium 与 sw.js_data 结构分布：仅固定枚举、ISO-2、note/source 白名单与有界计数，
+          # 绝不发布原始 HTML、重定向 query、客户端 IP 或 GFE/JA3 串。
+          yt_reasons = {
+              "youtube_premium_ok", "youtube_no_premium", "youtube_premium_unverified",
+              "region_blocked", "suspect_region", "region_conflict", "region_ambiguous",
+              "country_unverified", "no_region", "invalid_region", "insufficient_evidence",
+              "bot_detected", "challenge", "forbidden_ambiguous", "rate_limited",
+              "consent_redirect", "signin_redirect", "foreign_redirect", "http_error",
+              "request_error", "timeout", "-",
+          }
+          yt_notes = {"-", "无会员", "会员未核实"}
+          yt_sources = {
+              "-", "youtube_premium", "youtube_premium+sw", "youtube_premium+gpol",
+              "youtube_premium_secondary+sw", "youtube_premium_secondary+gpol",
+              "youtube_sw+gpol", "youtube_premium+sw+gpol",
+              "youtube_google_cn_redirect", "youtube_google_cn_redirect+sw",
+              "youtube_google_cn_redirect+gpol",
+          }
+          yt_codes = (
+              "bot_detected|consent_redirect|signin_redirect|challenge|forbidden|rate_limited|"
+              "http_error|foreign_redirect|neterr|timeout|google_cn"
+          )
+          yt_full_re = re.compile(
+              r"^prem:(full|partial|none)/(yes|no_prem|unverified|none)/([A-Z]{2}|-)\."
+              r"m(\d)\.d(\d)\.([A-Z]{2}|-|ambig|invalid)\.cn([01])\.(" + gem_buckets + r")$"
+          )
+          yt_short_re = re.compile(r"^prem:(" + yt_codes + r")\.(" + gem_buckets + r")$")
+          yt_sw_re = re.compile(
+              r"^sw:(ok|ambig|invalid|html|oversize|empty|http|neterr|skip)\.([A-Z]{2}|-)\.(" + gem_buckets + r")$"
+          )
+          yt_cross_re = re.compile(r"^cross:land=([A-Z]{2}|-)\.gpol=([A-Z]{2}|ambig|err|skip)\.d(\d)$")
+          yt_rows = collections.Counter()
+          yt_struct = collections.Counter()
+          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
+              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              landing = data.get("landing_country") or "-"
+              if not re.fullmatch(r"[A-Z]{2}|-", landing):
+                  landing = "-"
+              for item in data.get("unlock", []):
+                  if item.get("platform") != "youtube":
+                      continue
+                  outcome = item.get("outcome", "unknown")
+                  if outcome not in allowed_outcomes:
+                      outcome = "unknown"
+                  reason = item.get("reason") or "-"
+                  if reason not in yt_reasons:
+                      reason = "other"
+                  note = item.get("note") or "-"
+                  if note not in yt_notes:
+                      note = "other"
+                  src = item.get("region_source") or "-"
+                  if src not in yt_sources:
+                      src = "other" if src != "-" else "-"
+                  region = item.get("page_region") or item.get("region") or "-"
+                  if not re.fullmatch(r"[A-Z]{2}|-", region):
+                      region = "-"
+                  gpol = "-"
+                  sw_state, sw_reg = "-", "-"
+                  mblock = re.search(r"\[([^\[\]]*)\]\s*$", item.get("evidence", ""))
+                  if mblock:
+                      for tok in mblock.group(1).split():
+                          mf = yt_full_re.fullmatch(tok)
+                          if mf:
+                              ident, offer, preg, mc, md, sec, cn, bb = mf.groups()
+                              yt_struct[(ident, offer, preg, f"m{mc}.d{md}", sec, f"cn{cn}", sw_state, sw_reg, bb, "-")] += 1
+                              continue
+                          ms = yt_short_re.fullmatch(tok)
+                          if ms:
+                              yt_struct[("code:" + ms.group(1), "-", "-", "-", "-", "-", sw_state, sw_reg, ms.group(2), "-")] += 1
+                              continue
+                          mw = yt_sw_re.fullmatch(tok)
+                          if mw:
+                              sw_state, sw_reg, sw_bb = mw.groups()
+                              yt_struct[("sw", "-", "-", "-", "-", "-", sw_state, sw_reg, "-", sw_bb)] += 1
+                              continue
+                          mx = yt_cross_re.fullmatch(tok)
+                          if mx:
+                              gpol = mx.group(2)
+                  yt_rows[(outcome, note, reason, landing, region, gpol, sw_state, sw_reg, src)] += 1
+          if yt_rows:
+              parts += ["### YouTube 判定与跨源分布（outcome note reason 落地 候选区 Google自识别 sw状态 sw区 source）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(yt_rows.items())]
+              parts += ["```", ""]
+          if yt_struct:
+              parts += ["### YouTube /premium 与 sw 结构分布（身份/code 报价 主区 m.d 次级 cn sw状态 sw区 prem字节档 sw字节档）", "", "```text"]
+              parts += [f"{' '.join(k)}: {c}" for k, c in sorted(yt_struct.items())]
               parts += ["```", ""]
 
           timing = pathlib.Path("comparison-timing.txt")

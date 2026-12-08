@@ -82,7 +82,8 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 
 // csvViewerRegion 仅接受「平台响应直接给出访问者国家」的来源，并归一为严格 ISO-2：
 //   - 接受：TikTok app-context / SIGI AppContext、OpenAI 合规接口与 ChatGPT 服务边缘、
-//     Gemini 页面政策地区（ISO-3 精确转 ISO-2）、Netflix 页面请求国家或同源地区 URL。
+//     Gemini 页面政策地区（ISO-3 精确转 ISO-2）、Netflix 页面请求国家或同源地区 URL、
+//     YouTube /premium 主地区或经 Google 平台自识别（sw.js_data / policies）印证的地区。
 //   - 排除：未注明来源的历史结果、Claude API/网页（Region 取自落地国或边缘 loc）、
 //     B站限定区（如 HK/MO/TW 为片单限定区而非访问国）、UK/XX/AN/LAX 等非严格 ISO 码。
 func (r Result) csvViewerRegion() string {
@@ -91,7 +92,10 @@ func (r Result) csvViewerRegion() string {
 		"openai_compliance", "chatgpt_trace",
 		"gemini_page",
 		"netflix_request_country", "netflix_country_name",
-		"netflix_originating_url", "netflix_final_url", "netflix_redirect":
+		"netflix_originating_url", "netflix_final_url", "netflix_redirect",
+		"youtube_premium", "youtube_premium+sw", "youtube_premium+gpol", "youtube_premium+sw+gpol",
+		"youtube_premium_secondary+sw", "youtube_premium_secondary+gpol",
+		"youtube_sw+gpol":
 	default:
 		return ""
 	}
@@ -166,7 +170,8 @@ func normalizeUncertainReason(r Result) string {
 		return "request_error"
 	case "insufficient_evidence", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
-		"static_region", "static_region_inconclusive", "missing_country":
+		"static_region", "static_region_inconclusive", "missing_country",
+		"consent_redirect", "signin_redirect", "country_unverified":
 		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
 		// 等描述词被误判成风控。
 		return "insufficient_evidence"

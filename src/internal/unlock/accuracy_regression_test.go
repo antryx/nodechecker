@@ -191,7 +191,7 @@ func TestAccuracyYouTubeBoundaries(t *testing.T) {
 		{"marketing only", `Try it free`, StatusError, ""},
 		{"region only", `"INNERTUBE_CONTEXT_GL":"US"`, StatusError, ""},
 		{"error with region", `error "INNERTUBE_CONTEXT_GL":"US"`, StatusError, ""},
-		{"premium page", `ytInitialData YouTube Premium "INNERTUBE_CONTEXT_GL":"US"`, StatusUnlocked, ""},
+		{"premium page", `<title>YouTube Premium</title><script>var ytInitialData = {};</script><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"US"});</script>`, StatusUnlocked, ""},
 		{"not available premium page", `ytInitialData YouTube Premium is not available in your country "INNERTUBE_CONTEXT_GL":"US"`, StatusUnlocked, "无会员"},
 		{"CN alone", `ytInitialData YouTube Premium "INNERTUBE_CONTEXT_GL":"CN"`, StatusError, ""},
 		{"challenge", `Just a moment ytInitialData YouTube Premium`, StatusError, ""},
@@ -223,7 +223,7 @@ func TestAccuracyForeignRedirects(t *testing.T) {
 	}{
 		{"Claude", detectClaude, "<title>Claude</title><form>Sign in</form>"},
 		{"Gemini", detectGemini, `[45631641,null,true,null,null,null,"XgpeRd"]`},
-		{"YouTube", detectYouTube, `ytInitialData YouTube Premium "INNERTUBE_CONTEXT_GL":"US"`},
+		{"YouTube", detectYouTube, `<title>YouTube Premium</title>ytInitialData "INNERTUBE_CONTEXT_GL":"US"`},
 		{"Netflix", detectNetflix, `<meta property="og:title" content="title">70143836 81280792`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
