@@ -153,6 +153,7 @@ type OutputConfig struct {
 	IncludeStatusColumn bool   `yaml:"include_status_column"` // 是否在末尾输出“状态/备注”列（便于排查握手/解析错误）
 	UnlockedSymbol      string `yaml:"unlocked_symbol"`       // 解锁成功前缀符号（默认 "√"）
 	LockedSymbol        string `yaml:"locked_symbol"`         // 未解锁/不可用符号（默认 "×"）
+	ShowUnlockRegion    bool   `yaml:"show_unlock_region"`    // 解锁成功时附平台访问者证据支持的 ISO-2 地区（如 "√ US"、"√(仅自制) DE"；无独立来源时不附）
 
 	// SplitBySource 每个来源独立导出；旧配置 false 已弃用并会被忽略
 	SplitBySource bool `yaml:"split_by_source"`
@@ -264,6 +265,7 @@ func DefaultConfig() *Config {
 			IncludeStatusColumn: true,
 			UnlockedSymbol:      "√",
 			LockedSymbol:        "×",
+			ShowUnlockRegion:    true,
 			SplitBySource:       true,
 			SplitSubdir:         "",
 		},

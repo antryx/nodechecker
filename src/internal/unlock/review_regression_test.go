@@ -72,22 +72,23 @@ func TestNetflixLateErrorAndTruncation(t *testing.T) {
 		want          Status
 		note          string
 	}{
-		{"late non-original error and available second", strings.Repeat("x", 377107) + "Oh no!", `<meta property="og:title" content="title">70143836 81280792`, 200, StatusUnlocked, ""},
+		{"late non-original error and available second", strings.Repeat("x", 377107) + "Oh no!", netflixTestTitleHTML("__ID__"), 200, StatusUnlocked, ""},
 		{"late errors on both", strings.Repeat("x", 377107) + "Oh no!", strings.Repeat("x", 400000) + "Oh no!", 200, StatusError, ""},
 		{"truncated unknown", strings.Repeat("x", 2*1024*1024+1), "unknown", 200, StatusError, ""},
 		{"empty body unknown", "", "unknown", 200, StatusError, ""},
-		{"http 429 unknown", "rate limited", `<meta property="og:title" content="title">70143836 81280792`, 429, StatusError, ""},
-		{"normal available", `<meta property="og:title" content="title">70143836 81280792`, `<meta property="og:title" content="title">70143836 81280792`, 200, StatusUnlocked, ""},
+		{"http 429 unknown", "rate limited", netflixTestTitleHTML("__ID__"), 429, StatusError, ""},
+		{"normal available", netflixTestTitleHTML("__ID__"), netflixTestTitleHTML("__ID__"), 200, StatusUnlocked, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tc.status)
-				if strings.HasSuffix(r.URL.Path, "70143836") {
-					_, _ = io.WriteString(w, tc.first)
-				} else {
-					_, _ = io.WriteString(w, tc.second)
+				id := strings.TrimPrefix(r.URL.Path, "/title/")
+				tpl := tc.second
+				if id == "70143836" {
+					tpl = tc.first
 				}
+				_, _ = io.WriteString(w, strings.ReplaceAll(tpl, "__ID__", id))
 			}))
 			defer srv.Close()
 			tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -141,16 +142,19 @@ func TestClaudeChallengeUnknownAndBlocked(t *testing.T) {
 
 func TestTikTokEvidenceAndChallenge(t *testing.T) {
 	cases := []struct {
-		name string
-		code int
-		body string
-		want Status
+		name       string
+		code       int
+		body       string
+		want       Status
+		wantReason string
 	}{
-		{"explore region", 200, `{"region":"US"}`, StatusUnlocked},
-		{"no region", 200, `<html>no region</html>`, StatusError},
-		{"challenge region", 200, `Just a moment cf_chl {"region":"US"}`, StatusError},
-		{"forbidden", 403, "Forbidden", StatusError},
-		{"policy region", 200, `{"region":"HK"}`, StatusError},
+		{"bare json region is not structured evidence", 200, `{"region":"US"}`, StatusError, "insufficient_evidence"},
+		{"no region", 200, `<html>no region</html>`, StatusError, "insufficient_evidence"},
+		{"challenge region", 200, `<html><head><title>Just a moment...</title></head><body>cf_chl {"region":"US"}</body></html>`, StatusError, "challenge"},
+		{"forbidden", 403, "Forbidden", StatusError, "forbidden_ambiguous"},
+		{"bare json HK", 200, `{"region":"HK"}`, StatusError, "insufficient_evidence"},
+		{"structured content US", 200, `<html><head><title>Explore | TikTok</title></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.app-context":{"region":"US","botType":"others"},"webapp.explore":{"itemList":[{"id":"1"}]}}}</script></body></html>`, StatusUnlocked, "tiktok_region_ok"},
+		{"app-context only soft shell", 200, `<html><head><title>TikTok</title></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.app-context":{"region":"US","botType":"others"}}}</script></body></html>`, StatusError, "soft_block_shell"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -159,8 +163,8 @@ func TestTikTokEvidenceAndChallenge(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			r := detectTikTok(ctx, e)
-			if r.Status != tc.want {
-				t.Fatalf("got %+v want %v", r, tc.want)
+			if r.Status != tc.want || r.Reason != tc.wantReason {
+				t.Fatalf("got status=%v reason=%q (%+v), want %v/%q", r.Status, r.Reason, r, tc.want, tc.wantReason)
 			}
 		})
 	}
@@ -183,7 +187,7 @@ func TestTikTokLoginRedirectUnknown(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r := detectTikTok(ctx, &SharedEnv{BaseTransport: tr})
-	if r.Status != StatusError {
+	if r.Status != StatusError || r.Reason != "login_wall" {
 		t.Fatalf("login redirect got %+v", r)
 	}
 }
@@ -215,15 +219,54 @@ func TestChatGPTWebRequiresRestrictionEvidence(t *testing.T) {
 }
 
 func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
-	for name, fn := range map[string]func(context.Context, *SharedEnv) Result{"Gemini": detectGemini, "Spotify": detectSpotify} {
+	for name, fn := range map[string]func(context.Context, *SharedEnv) Result{
+		"Gemini": detectGemini, "Spotify": detectSpotify,
+		"BilibiliHK": detectBilibiliHKMCTW, "BilibiliTW": detectBilibiliTW,
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeSpotify := func() {
+					switch {
+					case r.Host == "spclient.wg.spotify.com":
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"status":1,"country":"US"}`)
+					case r.Host == "accounts.spotify.com":
+						_, _ = io.WriteString(w, `<meta id="bootstrap-data" sp-bootstrap-data='{"geoLocationCountryCode":"US"}'>`)
+					case r.URL.Path == "/premium/":
+						w.Header().Set("Location", "https://www.spotify.com/us/premium")
+						w.WriteHeader(http.StatusFound)
+					default:
+						_, _ = io.WriteString(w, `<html><head><title>Spotify Premium</title></head><body></body></html>`)
+					}
+				}
+				if name == "Spotify" && r.Host == "www.spotify.com" && r.URL.Path != "/premium/" {
+					// 仅首跳之后的同站第二跳立即返回，避免第二跳再睡 10.5s；首跳与 API/Accounts 均受慢路径与 ctx 控制。
+					writeSpotify()
+					return
+				}
+				if name == "BilibiliHK" || name == "BilibiliTW" {
+					// 首波主 ep 的 season / spi / zone 走可取消 10.5s 慢路径；播放页、playurl 与后续波样本即时返回，
+					// 既验证短 ctx 取消与无内层硬超时，又避免多波串行各睡 10.5s 超出 13s 外层预算。
+					slow := r.URL.Path == "/x/frontend/finger/spi" || r.URL.Path == "/x/web-interface/zone" ||
+						(r.URL.Path == "/pgc/view/web/season" && (r.URL.Query().Get("ep_id") == "183799" || r.URL.Query().Get("ep_id") == "268176"))
+					if slow {
+						select {
+						case <-time.After(10500 * time.Millisecond):
+							w.Header().Set("Content-Type", "application/json")
+							_, _ = io.WriteString(w, `{"code":-404,"message":"啥都木有"}`)
+						case <-r.Context().Done():
+						}
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"code":-404,"message":"啥都木有"}`)
+					return
+				}
 				select {
 				case <-time.After(10500 * time.Millisecond):
 					if name == "Spotify" {
-						w.Header().Set("Location", "https://www.spotify.com/us/premium")
-						w.WriteHeader(http.StatusFound)
+						writeSpotify()
 					} else {
 						w.WriteHeader(http.StatusOK)
 					}
@@ -257,7 +300,7 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 
 func TestAuditAmbiguousHTTPStatusIsNotLocked(t *testing.T) {
 	for _, detect := range []func(context.Context, *SharedEnv) Result{
-		detectBilibiliHKMCTW, detectYouTube,
+		detectBilibiliHKMCTW, detectYouTube, detectSpotify,
 	} {
 		env, close := localEnv(t, 429, "rate limited")
 		got := detect(context.Background(), env)

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -45,8 +46,15 @@ type Result struct {
 	Err          error
 }
 
-// FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(自制)"）
+// FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(仅自制)"），不带地区。
 func (r Result) FormatCell(unlockedSym, lockedSym string) string {
+	return r.FormatCellWithRegion(unlockedSym, lockedSym, false)
+}
+
+// FormatCellWithRegion 在 showRegion 为 true 时，对「解锁且地区来自平台访问者证据」的结果
+// 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(仅自制) DE"、"√(地区支持) JP"）。
+// × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
+func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion bool) string {
 	if r.RawValue != "" {
 		return r.RawValue
 	}
@@ -63,7 +71,53 @@ func (r Result) FormatCell(unlockedSym, lockedSym string) string {
 		sb.WriteString(r.Note)
 		sb.WriteByte(')')
 	}
+	if showRegion {
+		if cc := r.csvViewerRegion(); cc != "" {
+			sb.WriteByte(' ')
+			sb.WriteString(cc)
+		}
+	}
 	return sb.String()
+}
+
+// csvViewerRegion 仅接受「平台响应直接给出访问者国家」的来源，并归一为严格 ISO-2：
+//   - 接受：TikTok app-context / SIGI AppContext、OpenAI 合规接口与 ChatGPT 服务边缘、
+//     Gemini 页面政策地区（ISO-3 精确转 ISO-2）、Netflix 页面请求国家或同源地区 URL、
+//     YouTube /premium 主地区或经 Google 平台自识别（sw.js_data / policies）印证的地区、
+//     Spotify 只读注册校验国家、Accounts geoLocationCountryCode 或受印证的匿名网页市场、
+//     B站限定番剧已解锁且同节点 x/web-interface/zone 自识别落入对应 HK/MO/TW 范围、
+//     Disney+ BAM 匿名设备会话自报国家（含同次签发的匿名授权）。
+//   - 排除：未注明来源的历史结果、Claude API/网页（Region 取自落地国或边缘 loc）、
+//     无 zone 印证的 B站片单标签（HK/MO/TW 为片单限定区而非访问国）、UK/XX/AN/LAX 等非严格 ISO 码。
+func (r Result) csvViewerRegion() string {
+	if r.RegionSource == "bilibili_pgc+zone" {
+		cc := strings.ToUpper(strings.TrimSpace(r.Region))
+		if cc == "HK" || cc == "MO" || cc == "TW" {
+			return cc
+		}
+		return ""
+	}
+	switch r.RegionSource {
+	case "tiktok_app_context", "tiktok_sigi_context",
+		"openai_compliance", "chatgpt_trace",
+		"gemini_page",
+		"netflix_request_country", "netflix_country_name",
+		"netflix_originating_url", "netflix_final_url", "netflix_redirect",
+		"youtube_premium", "youtube_premium+sw", "youtube_premium+gpol", "youtube_premium+sw+gpol",
+		"youtube_premium_secondary+sw", "youtube_premium_secondary+gpol",
+		"youtube_sw+gpol",
+		"spotify_signup_api", "spotify_signup_api+accounts", "spotify_signup_api+web",
+		"spotify_signup_api+accounts+web", "spotify_accounts+api", "spotify_web_market+api",
+		"spotify_web_market+accounts", "spotify_web_market",
+		"disney_bam_session", "disney_bam_session+pub", "disney_bam_session+web", "disney_bam_session+pub+web":
+	default:
+		return ""
+	}
+	raw := strings.ToUpper(strings.TrimSpace(r.Region))
+	if validISOAlpha2(raw) {
+		return raw
+	}
+	return alpha3ToAlpha2(raw)
 }
 
 // Outcome 把检测结果归类为解锁 / 明确限制 / 已获取 / 跳过 / 网络错误 / 未知，
@@ -124,10 +178,18 @@ func normalizeUncertainReason(r Result) string {
 	switch r.Reason {
 	case "timeout":
 		return "timeout"
-	case "challenge", "bot_detected", "forbidden_ambiguous", "api_forbidden_ambiguous", "rate_limited", "challenge_or_forbidden":
+	case "challenge", "bot_detected", "forbidden_ambiguous", "api_forbidden_ambiguous", "rate_limited", "challenge_or_forbidden", "soft_block_shell":
 		return "challenge"
 	case "request_error", "http_error", "foreign_redirect":
 		return "request_error"
+	case "insufficient_evidence", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
+		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
+		"static_region", "static_region_inconclusive", "missing_country",
+		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
+		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon":
+		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
+		// 等描述词被误判成风控。
+		return "insufficient_evidence"
 	}
 	if r.Err != nil {
 		if errors.Is(r.Err, errIPIntelUnavailable) {
@@ -309,8 +371,11 @@ type SharedEnv struct {
 	// IPHTTPSURL 免费 HTTPS 伴生查询端点（"off" 关闭；为空回退到 ipinfo.io 默认）
 	IPHTTPSURL string
 
-	googleOnce    sync.Once
-	googleCountry string
+	googleMu       sync.Mutex
+	googlePending  chan struct{}
+	googleCountry  string
+	googleAlpha3   string
+	googleDistinct int
 
 	ipProfileMu      sync.Mutex
 	ipProfilePending chan struct{}
@@ -322,6 +387,23 @@ type SharedEnv struct {
 	chatGPTMu      sync.Mutex
 	chatGPTPending chan struct{}
 	chatGPTLoc     string
+
+	chatGPTRegionMu      sync.Mutex
+	chatGPTRegionPending chan struct{}
+	chatGPTRegionDone    bool
+	chatGPTRegionData    chatGPTRegionEvidence
+
+	chatGPTWebMu      sync.Mutex
+	chatGPTWebPending chan struct{}
+	chatGPTWebDone    bool
+	chatGPTWebData    chatGPTWebEvidence
+
+	biliZoneMu      sync.Mutex
+	biliZonePending chan struct{}
+	biliZoneDone    bool
+	biliZoneCode    string
+	biliZoneCC      string
+	biliZoneBucket  string
 }
 
 // NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。
@@ -352,31 +434,125 @@ func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
 	}
 }
 
-var reGooglePoliciesAlpha3 = regexp.MustCompile(`\d,\d,200,"([A-Z]{3})"`)
+var reGooglePoliciesAlpha3 = regexp.MustCompile(`\d,\d,200,\\?"([A-Z]{3})\\?"`)
 
-// GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 YouTube / Gemini 共享）
+type googleGeoEvidence struct {
+	alpha2   string
+	alpha3   string
+	matches  int
+	distinct int
+}
+
+// GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 YouTube / Gemini 共享）。
 func (e *SharedEnv) GetGoogleCountry(ctx context.Context) string {
-	e.googleOnce.Do(func() {
-		cli := e.NewClient(5)
-		_, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://policies.google.com/terms?hl=en-US", nil, nil, 512*1024)
-		if err != nil {
-			return
+	ev, _ := e.getGoogleCountryEvidence(ctx)
+	return ev.alpha2
+}
+
+// getGoogleCountryEvidence 单飞读取 policies.google.com 的 OneGoogle 国家字段。
+// 与 sync.Once 不同：传输失败、缺少有效字段或出现多个不同有效国家码时不缓存，
+// 避免一次抖动让该节点后续所有重试与其他平台永久失去 Google 自识别国家。
+// 出现多个不同有效 ISO-3 时不盲取第一个（防止静态表/多组件数据被当作出口国家）。
+func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvidence, error) {
+	for {
+		e.googleMu.Lock()
+		if e.googleCountry != "" {
+			ev := googleGeoEvidence{alpha2: e.googleCountry, alpha3: e.googleAlpha3, distinct: e.googleDistinct}
+			e.googleMu.Unlock()
+			return ev, nil
 		}
-		if m := reGooglePoliciesAlpha3.FindSubmatch(body); len(m) > 1 {
-			e.googleCountry = alpha3ToAlpha2(string(m[1]))
+		if pending := e.googlePending; pending != nil {
+			e.googleMu.Unlock()
+			select {
+			case <-pending:
+				continue
+			case <-ctx.Done():
+				return googleGeoEvidence{}, ctx.Err()
+			}
 		}
-	})
-	return e.googleCountry
+		pending := make(chan struct{})
+		e.googlePending = pending
+		e.googleMu.Unlock()
+
+		cli := e.NewClient(3)
+		code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://policies.google.com/terms?hl=en-US", nil, nil, 512*1024)
+		ev := googleGeoEvidence{}
+		var geoErr error
+		switch {
+		case err != nil:
+			geoErr = err
+		case code != http.StatusOK:
+			geoErr = fmt.Errorf("Google policies HTTP %d", code)
+		default:
+			if u, parseErr := url.Parse(finalURL); parseErr != nil {
+				geoErr = fmt.Errorf("Google policies 最终地址无效")
+			} else if host := strings.ToLower(u.Hostname()); host != "policies.google.com" {
+				geoErr = fmt.Errorf("Google policies 跳转到非预期主机")
+			}
+			if geoErr == nil {
+				seen := make(map[string]bool, 2)
+				first := ""
+				for _, m := range reGooglePoliciesAlpha3.FindAllSubmatch(body, -1) {
+					a3 := string(m[1])
+					if _, ok := exactISOAlpha3(a3); !ok {
+						continue
+					}
+					ev.matches++
+					if !seen[a3] {
+						seen[a3] = true
+						if first == "" {
+							first = a3
+						}
+					}
+				}
+				ev.distinct = len(seen)
+				switch {
+				case ev.distinct == 1:
+					c, _ := exactISOAlpha3(first)
+					ev.alpha3, ev.alpha2 = first, c.Alpha2()
+				case ev.distinct > 1:
+					geoErr = fmt.Errorf("Google policies 国家字段存在 %d 个不同有效代码", ev.distinct)
+				default:
+					geoErr = fmt.Errorf("Google policies 缺少有效国家字段")
+				}
+			}
+		}
+		if ctx.Err() != nil {
+			ev.alpha2, ev.alpha3 = "", ""
+			if geoErr == nil {
+				geoErr = ctx.Err()
+			}
+		}
+
+		e.googleMu.Lock()
+		if ev.alpha2 != "" {
+			e.googleCountry = ev.alpha2
+			e.googleAlpha3 = ev.alpha3
+			e.googleDistinct = ev.distinct
+		}
+		e.googlePending = nil
+		close(pending)
+		e.googleMu.Unlock()
+		return ev, geoErr
+	}
 }
 
 // GetChatGPTTraceLoc 获取访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码
 func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
+	loc, _ := e.getChatGPTTrace(ctx)
+	return loc
+}
+
+// getChatGPTTrace 额外返回失败原因：合规接口只给 Cookie 配置、必须依赖 trace 取国家时，
+// 拨号重置/超时应按网络错误重试与归类，不能被吞成「证据不足」。
+// 仅缓存成功且有效的国家码；失败或占位码（如 XX）留给后续调用重试。
+func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
 	for {
 		e.chatGPTMu.Lock()
 		if e.chatGPTLoc != "" {
 			loc := e.chatGPTLoc
 			e.chatGPTMu.Unlock()
-			return loc
+			return loc, nil
 		}
 		if pending := e.chatGPTPending; pending != nil {
 			e.chatGPTMu.Unlock()
@@ -384,17 +560,36 @@ func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
 			case <-pending:
 				continue
 			case <-ctx.Done():
-				return ""
+				return "", ctx.Err()
 			}
 		}
 		pending := make(chan struct{})
 		e.chatGPTPending = pending
 		e.chatGPTMu.Unlock()
+
 		cli := e.NewClient(3)
-		loc := fetchCFTraceLoc(ctx, cli, "https://chatgpt.com/cdn-cgi/trace")
-		if ctx.Err() != nil || !validOpenAIRegion(loc) {
-			loc = ""
+		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://chatgpt.com/cdn-cgi/trace", nil, nil, 16*1024)
+		loc := ""
+		var traceErr error
+		switch {
+		case err != nil:
+			traceErr = err
+		case code != http.StatusOK:
+			traceErr = fmt.Errorf("ChatGPT 服务边缘 trace HTTP %d", code)
+		default:
+			loc = parseCFTraceLoc(body)
+			if !validOpenAIRegion(loc) {
+				// 200 但缺少 loc 或为占位码（XX / T1）：属于确实无有效国家证据，不是传输失败。
+				loc = ""
+			}
 		}
+		if ctx.Err() != nil {
+			loc = ""
+			if traceErr == nil {
+				traceErr = ctx.Err()
+			}
+		}
+
 		e.chatGPTMu.Lock()
 		if loc != "" {
 			e.chatGPTLoc = loc
@@ -402,7 +597,7 @@ func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
 		e.chatGPTPending = nil
 		close(pending)
 		e.chatGPTMu.Unlock()
-		return loc
+		return loc, traceErr
 	}
 }
 
@@ -610,6 +805,10 @@ func fetchCFTraceLoc(ctx context.Context, client *http.Client, traceURL string) 
 	if err != nil || code != http.StatusOK {
 		return ""
 	}
+	return parseCFTraceLoc(body)
+}
+
+func parseCFTraceLoc(body []byte) string {
 	for _, line := range strings.Split(string(body), "\n") {
 		if loc, ok := strings.CutPrefix(strings.TrimSpace(line), "loc="); ok && loc != "" {
 			return strings.ToUpper(strings.TrimSpace(loc))
@@ -618,13 +817,58 @@ func fetchCFTraceLoc(ctx context.Context, client *http.Client, traceURL string) 
 	return ""
 }
 
-func alpha3ToAlpha2(a3 string) string {
-	a3 = strings.ToUpper(strings.TrimSpace(a3))
-	c := countries.ByName(a3)
-	if c == countries.Unknown {
-		return a3
+// validISOAlpha2 要求代码精确等于 ISO 3166-1 alpha-2，排除 ByName 模糊别名
+// （如 UK→GB、JA→JM、XX→None）与历史/非国家码（AN）。
+func validISOAlpha2(cc string) bool {
+	cc = strings.ToUpper(strings.TrimSpace(cc))
+	if len(cc) != 2 || cc[0] < 'A' || cc[0] > 'Z' || cc[1] < 'A' || cc[1] > 'Z' || cc == "AN" || cc == "XX" {
+		return false
 	}
-	return c.Alpha2()
+	c := countries.ByName(cc)
+	return c != countries.Unknown && c.Alpha2() == cc
+}
+
+func exactISOAlpha3(a3 string) (countries.CountryCode, bool) {
+	a3 = strings.ToUpper(strings.TrimSpace(a3))
+	if len(a3) != 3 || a3[0] < 'A' || a3[0] > 'Z' || a3[1] < 'A' || a3[1] > 'Z' || a3[2] < 'A' || a3[2] > 'Z' {
+		return countries.Unknown, false
+	}
+	c := countries.ByName(a3)
+	if c == countries.Unknown || c.Alpha3() != a3 || c.Alpha2() == "XX" {
+		return countries.Unknown, false
+	}
+	return c, true
+}
+
+func alpha3ToAlpha2(a3 string) string {
+	if c, ok := exactISOAlpha3(a3); ok {
+		return c.Alpha2()
+	}
+	return ""
+}
+
+// sizeBucket 安全诊断用的读取/偏移字节档（固定枚举，不暴露原始长度或正文）。
+func sizeBucket(n int) string {
+	switch {
+	case n < 0:
+		return "none"
+	case n < 64*1024:
+		return "lt64k"
+	case n < 128*1024:
+		return "lt128k"
+	case n < 256*1024:
+		return "lt256k"
+	case n < 512*1024:
+		return "lt512k"
+	case n < 768*1024:
+		return "lt768k"
+	case n < 1024*1024:
+		return "lt1m"
+	case n < 2*1024*1024:
+		return "lt2m"
+	default:
+		return "ge2m"
+	}
 }
 
 func fmtUnlocked(region string) Result {

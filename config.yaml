@@ -152,7 +152,8 @@ unlock:
   # 免费 HTTPS 伴生源（ipinfo.io，匿名约 5 万次/月，无需 key）；与 ip-api 并发双查互相印证。
   # 介意明文 HTTP 时无需付费：HTTPS 源默认已开启；设为 "off" 可关闭；也支持 {ip} 占位符镜像。
   # ip_https_url: "https://ipinfo.io/json"
-  # 旧配置 netflix_distinguish_originals 已弃用：页面探针无法可靠证明“仅自制”。
+  # 旧配置 netflix_distinguish_originals 已弃用：检测器并发核对多部授权片与自有片，
+  # 仅当授权片池均明确不可用且自有片成立时标 √(仅自制)；仍受区域片单差异影响，不等于实际播放验证。
 
   # 按顺序启用并输出到 CSV 表头的检测平台 ID（想测哪些就保留/取消注释哪些）：
   platforms:
@@ -162,15 +163,15 @@ unlock:
     - "ip_badges"         # IP标签：无 / 住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / 代理 / Tor / 高危滥用 / -（风险源未确认时不报「无」）
 
     # --- AI 平台 ---
-    - "chatgpt_web"       # ChatGPT网页
-    - "chatgpt_android"   # ChatGPT安卓
-    - "chatgpt_ios"       # ChatGPT_iOS
+    - "chatgpt_web"       # ChatGPT网页：合规+边缘地区一致且匿名会话通过为 √；网页被403/验证/限流为 -(风控)；会话未核实为 √(风控未验证)
+    - "chatgpt_android"   # ChatGPT安卓：状态接口正常且地区有效为 √(地区支持)，未验证登录与设备完整性；明确地区/IP限制为 ×
+    - "chatgpt_ios"       # ChatGPT_iOS：同安卓，健康+有效地区为 √(地区支持)；状态不明/验证/地区缺失或冲突为 -
     - "gemini"            # Gemini
     - "claude"           # Claude
 
     # --- 流媒体与综合平台 ---
     - "youtube"          # YouTube (页面证据不足时为 -；无会员时标记 √(无会员))
-    - "tiktok"           # TikTok
+    - "tiktok"           # TikTok：水合 app-context 访问地区+内容 scope 为 √；同站阻断或受限区获独立印证为 ×；登录墙/空壳/验证为 -
     - "netflix"           # Netflix
     - "bilibili_hkmctw"  # B站港澳台
     - "bilibili_tw"      # B站台湾
@@ -246,3 +247,7 @@ output:
   # 解锁成功与失败符号
   unlocked_symbol: "√"
   locked_symbol: "×"
+  # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"、"√(仅自制) DE"、"√(地区支持) JP"）。
+  # 仅展示 TikTok / ChatGPT / Gemini / Netflix 等平台自身响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
+  # 设为 false 可恢复只输出 √ / √(备注) / × / -。
+  show_unlock_region: true
