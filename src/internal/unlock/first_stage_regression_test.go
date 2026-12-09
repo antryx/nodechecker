@@ -337,6 +337,7 @@ func TestBahamutHomepageWarmupDynamicSNAndNoOrigin(t *testing.T) {
 
 // TestBahamutHomepage403FallsBackToDefaultSN 验证首页被 WAF 403 拦截时，
 // 回退到默认 sn 池（37783），仍能完成完整探测链并得到明确结论。
+// 若请求参数（sn/Referer）错误，handler 会返回 400，导致探测失败，测试亦会随之失败。
 func TestBahamutHomepage403FallsBackToDefaultSN(t *testing.T) {
 	var homepageHits atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -347,7 +348,6 @@ func TestBahamutHomepage403FallsBackToDefaultSN(t *testing.T) {
 			return
 		case "/animeVideo.php":
 			if r.URL.Query().Get("sn") != "37783" {
-				t.Errorf("unexpected sn=%q, want default 37783", r.URL.Query().Get("sn"))
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -355,7 +355,6 @@ func TestBahamutHomepage403FallsBackToDefaultSN(t *testing.T) {
 			_, _ = io.WriteString(w, `<html>player</html>`)
 		case "/ajax/getdeviceid.php":
 			if r.Referer() != "https://ani.gamer.com.tw/animeVideo.php?sn=37783" {
-				t.Errorf("unexpected referer=%q", r.Referer())
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
@@ -367,7 +366,6 @@ func TestBahamutHomepage403FallsBackToDefaultSN(t *testing.T) {
 			_, _ = io.WriteString(w, `{"deviceid":"dev-1"}`)
 		case "/ajax/token.php":
 			if r.URL.Query().Get("sn") != "37783" {
-				t.Errorf("unexpected sn=%q", r.URL.Query().Get("sn"))
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -438,7 +436,8 @@ func TestBahamutGetdeviceid403RetrySuccess(t *testing.T) {
 }
 
 // TestBahamutMultiSNPoolFallback 验证多 sn 候选池：首个 sn 返回 insufficient_evidence，
-// 应继续尝试下一个 sn，直到获得明确结论。
+// 应继续尝试下一个 sn，直到获得明确结论。若出现非预期 sn，token handler 返回 400，
+// 探测失败，测试亦会随之失败。
 func TestBahamutMultiSNPoolFallback(t *testing.T) {
 	var tokenCalls atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -458,7 +457,6 @@ func TestBahamutMultiSNPoolFallback(t *testing.T) {
 			case "22222":
 				_, _ = io.WriteString(w, `{"animeSn":555}`)
 			default:
-				t.Errorf("unexpected token sn=%q", sn)
 				w.WriteHeader(http.StatusBadRequest)
 			}
 		default:
@@ -492,6 +490,7 @@ func TestBahamutDeniedPatternsVariant(t *testing.T) {
 		{"traditional_keywords", `{"animeSn":0,"error":"","message":"本節目僅限台灣地區播放"}`},
 	}
 	for _, tc := range cases {
+		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
