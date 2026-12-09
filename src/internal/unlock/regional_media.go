@@ -66,6 +66,66 @@ func regionalRequest(ctx context.Context, client *http.Client, method, targetURL
 // 巴哈姆特动画疯 (ani.gamer.com.tw)
 var reBahamutSN = regexp.MustCompile(`animeVideo\.php\?sn=(\d{3,})`)
 
+// bahamutSNDefaults 首页不可访问或未提取到 sn 时的备选池。这些是公开动画集数 ID，
+// 非节点入口、订阅或凭证信息。
+var bahamutSNDefaults = []string{"37783", "41234", "39301", "37782", "37784"}
+
+// bahamutAdIDs token.php 的 adID 候选，避免单一固定值导致全部拒绝。
+var bahamutAdIDs = []string{"89422", "89423", "89421"}
+
+// bahamutMaxSNCandidates 首页提取到的 sn 最多保留几个作为候选。
+const bahamutMaxSNCandidates = 5
+
+// bahamutDeniedPatterns 地区拒绝文案模式，覆盖繁体/简体/英文变体，避免把
+// 非繁体拒绝误判为「证据不足」。× 判定仍须命中明确地区拒绝文案。
+var bahamutDeniedPatterns = []string{
+	"很抱歉！本節目因授權因素無法在您的所在地區播放。",
+	"本節目僅限台灣地區播放",
+	"僅限台灣",
+	"只限台灣",
+	"限台灣地區",
+	"本动画仅限台湾地区播放",
+	"only available in Taiwan",
+	"Taiwan only",
+}
+
+// bahamutRegionDenied 判断 token 返回文案是否包含明确的地区拒绝证据。
+func bahamutRegionDenied(combined string) bool {
+	lower := strings.ToLower(combined)
+	for _, pat := range bahamutDeniedPatterns {
+		if strings.Contains(lower, strings.ToLower(pat)) {
+			return true
+		}
+	}
+	// 保留原有的关键词组合兜底：出现「授權」且伴随地区相关词。
+	if strings.Contains(lower, "授權") &&
+		(strings.Contains(lower, "所在地區") || strings.Contains(lower, "地區") || strings.Contains(lower, "區域")) {
+		return true
+	}
+	return false
+}
+
+// isRetryableBahamutError 判断错误是否值得重试：WAF 403、速率限制、网络瞬时故障。
+func isRetryableBahamutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var respErr *regionalResponseError
+	if errors.As(err, &respErr) {
+		switch respErr.reason {
+		case "forbidden_ambiguous", "rate_limited", "challenge", "http_error":
+			return true
+		}
+	}
+	msg := strings.ToLower(err.Error())
+	for _, tok := range []string{"403", "forbidden", "429", "too many requests", "connection reset", "eof", "timeout", "deadline exceeded"} {
+		if strings.Contains(msg, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewBrowserClient(5)
 	jar, err := cookiejar.New(nil)
