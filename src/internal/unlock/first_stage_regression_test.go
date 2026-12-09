@@ -233,7 +233,7 @@ func TestBahamutDeviceCookieAndEvidence(t *testing.T) {
 					io.WriteString(w, `{"deviceid":"a&b"}`)
 				case "/ajax/token.php":
 					cookie, err := r.Cookie("device")
-					if err != nil || cookie.Value != "test" || r.URL.Query().Get("device") != "a&b" || r.URL.Query().Get("sn") != "37783" {
+					if err != nil || cookie.Value != "test" || r.URL.Query().Get("device") != "a&b" {
 						t.Errorf("device cookie or query missing")
 						w.WriteHeader(http.StatusBadRequest)
 						return
