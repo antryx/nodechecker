@@ -46,7 +46,7 @@ func SetupMihomo(dnsServers []string, enableIPv6 bool) {
 	if resolvers.Resolver != nil {
 		resolver.DefaultResolver = resolvers.Resolver
 		resolver.SystemResolver = resolvers.Resolver
-		if resolvers.ProxyResolver != nil && resolvers.ProxyResolver.Invalid() {
+		if resolvers.ProxyResolver != nil && !resolvers.ProxyResolver.Invalid() {
 			resolver.ProxyServerHostResolver = resolvers.ProxyResolver
 		} else {
 			resolver.ProxyServerHostResolver = resolvers.Resolver
@@ -60,10 +60,18 @@ type Client struct {
 	Transport *http.Transport
 	BytesRead atomic.Uint64
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	bucket *ratelimit.Bucket
-	conns  sync.Map // map[*countingConn]struct{}
+	ctx            context.Context
+	cancel         context.CancelFunc
+	bucket         *ratelimit.Bucket
+	throttleActive atomic.Bool
+	conns          sync.Map // map[*countingConn]struct{}
+}
+
+// SetThrottle 控制是否对当前客户端的数据读取应用全局限速桶（仅测速阶段开启）
+func (c *Client) SetThrottle(on bool) {
+	if c != nil {
+		c.throttleActive.Store(on)
+	}
 }
 
 // New 根据标准化后的 Mihomo 节点 map 创建独立代理客户端
@@ -147,9 +155,11 @@ func (c *Client) dialContext(reqCtx context.Context, addr string) (net.Conn, err
 	}
 
 	cc := &countingConn{
-		Conn:        rawConn,
-		readCounter: &c.BytesRead,
-		bucket:      c.bucket,
+		Conn:           rawConn,
+		ctx:            c.ctx,
+		readCounter:    &c.BytesRead,
+		bucket:         c.bucket,
+		throttleActive: &c.throttleActive,
 	}
 	cc.onClose = func() { c.conns.Delete(cc) }
 	c.conns.Store(cc, struct{}{})
@@ -202,18 +212,34 @@ func (c *Client) Close() {
 
 type countingConn struct {
 	net.Conn
-	readCounter *atomic.Uint64
-	bucket      *ratelimit.Bucket
-	onClose     func()
-	closeOnce   sync.Once
+	ctx            context.Context
+	readCounter    *atomic.Uint64
+	bucket         *ratelimit.Bucket
+	throttleActive *atomic.Bool
+	onClose        func()
+	closeOnce      sync.Once
 }
 
 func (cc *countingConn) Read(b []byte) (int, error) {
 	n, err := cc.Conn.Read(b)
 	if n > 0 {
 		cc.readCounter.Add(uint64(n))
-		if cc.bucket != nil {
-			cc.bucket.Wait(int64(n))
+		if cc.bucket != nil && cc.throttleActive != nil && cc.throttleActive.Load() {
+			if wait := cc.bucket.Take(int64(n)); wait > 0 {
+				if cc.ctx != nil {
+					t := time.NewTimer(wait)
+					select {
+					case <-t.C:
+					case <-cc.ctx.Done():
+						t.Stop()
+						if err == nil {
+							err = cc.ctx.Err()
+						}
+					}
+				} else {
+					time.Sleep(wait)
+				}
+			}
 		}
 	}
 	return n, err

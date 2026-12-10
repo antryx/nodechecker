@@ -104,7 +104,7 @@ func (r Result) csvViewerRegion() string {
 		"netflix_request_country", "netflix_country_name",
 		"netflix_originating_url", "netflix_final_url", "netflix_redirect",
 		"youtube_premium", "youtube_premium+sw", "youtube_premium+gpol", "youtube_premium+sw+gpol",
-		"youtube_premium_secondary+sw", "youtube_premium_secondary+gpol",
+		"youtube_premium_secondary+sw", "youtube_premium_secondary+gpol", "youtube_premium_secondary+sw+gpol",
 		"youtube_sw+gpol",
 		"spotify_signup_api", "spotify_signup_api+accounts", "spotify_signup_api+web",
 		"spotify_signup_api+accounts+web", "spotify_accounts+api", "spotify_web_market+api",

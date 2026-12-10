@@ -266,6 +266,16 @@ var reUnsafeFileChars = strings.NewReplacer(
 	"/", "_", "\\", "_", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_", " ", "_",
 )
 
+func sanitizeTraceFileName(s string) string {
+	s = reUnsafeFileChars.Replace(s)
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return '_'
+		}
+		return r
+	}, s)
+}
+
 // WriteNodeTrace 把单节点执行链路写入 node-traces/ 目录（文件名带全局节点序号；多来源时不等于单份 CSV 的行号）
 func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	if !s.Enabled() || tr == nil {
@@ -278,7 +288,7 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	name := fmt.Sprintf("%03d_%s", tr.Index, reUnsafeFileChars.Replace(clipRunes(redact.Text(tr.Name), 40)))
+	name := fmt.Sprintf("%03d_%s", tr.Index, sanitizeTraceFileName(clipRunes(redact.Text(tr.Name), 40)))
 	// 仅脱敏副本，避免修改并发使用的原始诊断对象。
 	clean := *tr
 	clean.Name, clean.Type, clean.Server, clean.Source = redact.Text(tr.Name), redact.Text(tr.Type), redact.Text(tr.Server), redact.Source(tr.Source)

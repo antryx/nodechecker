@@ -112,7 +112,7 @@ func (b *Bar) Logf(format string, args ...any) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	fmt.Fprint(b.w, clearLn)
+	b.clearLineLocked()
 	fmt.Fprint(b.w, line)
 	b.width = 0
 	b.renderLocked(true)
@@ -140,7 +140,7 @@ func (b *Bar) Finish() {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	fmt.Fprint(b.w, clearLn)
+	b.clearLineLocked()
 	b.renderLocked(true)
 	fmt.Fprint(b.w, "\n")
 }
@@ -151,8 +151,8 @@ func (b *Bar) Abort() {
 		return
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.finished {
+		b.mu.Unlock()
 		return
 	}
 	b.finished = true
@@ -161,7 +161,24 @@ func (b *Bar) Abort() {
 	default:
 		close(b.stopCh)
 	}
-	fmt.Fprint(b.w, clearLn)
+	b.mu.Unlock()
+	b.wg.Wait()
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.clearLineLocked()
+}
+
+func (b *Bar) clearLineLocked() {
+	if b.color {
+		fmt.Fprint(b.w, clearLn)
+		return
+	}
+	if b.width > 0 {
+		fmt.Fprint(b.w, "\r", strings.Repeat(" ", b.width), "\r")
+	} else {
+		fmt.Fprint(b.w, "\r")
+	}
 }
 
 // render 定时刷新
@@ -177,11 +194,16 @@ func (b *Bar) render(final bool) {
 func (b *Bar) renderLocked(final bool) {
 	line := b.compose(final)
 	pad := ""
-	if b.width > len([]rune(stripANSI(line))) {
-		pad = strings.Repeat(" ", b.width-len([]rune(stripANSI(line))))
+	visWidth := len([]rune(stripANSI(line)))
+	if b.width > visWidth {
+		pad = strings.Repeat(" ", b.width-visWidth)
 	}
-	fmt.Fprint(b.w, clearLn, line, pad)
-	b.width = len([]rune(stripANSI(line)))
+	if b.color {
+		fmt.Fprint(b.w, clearLn, line, pad)
+	} else {
+		fmt.Fprint(b.w, "\r", line, pad)
+	}
+	b.width = visWidth
 }
 
 func (b *Bar) compose(final bool) string {

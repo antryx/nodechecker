@@ -724,3 +724,29 @@ func TestM3WHOISSingleflightSurvivesFirstCallerCancel(t *testing.T) {
 		t.Fatalf("WHOIS hits = %d, want 1", got)
 	}
 }
+
+func TestCheckIsBogonExtendedAndLargeRIPEStatResponse(t *testing.T) {
+	for _, tc := range []struct {
+		ip   string
+		want bool
+	}{
+		{"100.64.0.1", true},
+		{"198.18.0.1", true},
+		{"::ffff:127.0.0.1", true},
+		{"8.8.8.8", false},
+	} {
+		if got := checkIsBogon(tc.ip); got != tc.want {
+			t.Errorf("checkIsBogon(%q) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+
+	padding := strings.Repeat("x", 75*1024)
+	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":{"pad":"`+padding+`","records":[[{"key":"inetnum","value":"198.51.100.0 - 198.51.100.255"},{"key":"country","value":"US"},{"key":"netname","value":"LARGE-US"}]]}}`)
+	}))
+	cli := &http.Client{Transport: tr}
+	if c, n, _ := queryRIPEStatWHOIS(context.Background(), cli, "198.51.100.1"); c != "US" || n != "LARGE-US" {
+		t.Fatalf("large WHOIS response >64KB failed: got (%q, %q)", c, n)
+	}
+}
