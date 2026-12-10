@@ -1075,29 +1075,17 @@ func FallbackExtractV2Ray(data []byte) []map[string]any {
 		return nil
 	}
 	var out []map[string]any
-	var rawLinks []string
 	for _, link := range matches {
 		link = strings.TrimRight(link, ".,;)]}>\"'")
-		fixed := FixupProxyLink(link)
-		if parsed, ok := ParseCustomShareLink(fixed); ok {
-			if NormalizeNode(parsed) {
-				out = append(out, parsed)
-			}
+		scheme, _, ok := strings.Cut(link, "://")
+		if !ok {
 			continue
 		}
-		parsed, err := ConvertsV2RayExtra([]byte(fixed))
-		if err != nil {
-			continue
-		}
-		for _, p := range parsed {
-			if NormalizeNode(p) {
-				out = append(out, p)
+		for _, entry := range parseSingleURIOrderPreserving(link, strings.ToLower(scheme), "") {
+			if entry.ParseError == "" && entry.RawConfig != nil {
+				out = append(out, entry.RawConfig)
 			}
 		}
-		rawLinks = append(rawLinks, fixed)
-	}
-	if len(out) > 0 && len(rawLinks) > 0 {
-		patchMihomoNodesFromLinks(out, rawLinks)
 	}
 	return out
 }

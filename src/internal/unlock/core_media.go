@@ -85,12 +85,12 @@ var netflixOwnedPool = []netflixTitleSpec{
 // netflixTitleProbe 单标题探针结果。status 仅取 200（可用证据成立）/ 404（明确目录不可用）
 // / 403（Netflix 地区或代理阻断标记）/ 0（未知或传输失败）；code 为固定安全诊断枚举。
 type netflixTitleProbe struct {
-	spec         netflixTitleSpec
-	status       int
-	code         string
-	region       string
-	regionSource string
-	strong       bool
+	spec             netflixTitleSpec
+	status           int
+	code             string
+	region           string
+	regionSource     string
+	strong           bool
 	bytesBucket      string
 	markerBucket     string
 	canceledInFlight bool
