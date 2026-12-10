@@ -786,9 +786,15 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 		go func() {
 			qctx, cancel := context.WithTimeout(sharedCtx, 7*time.Second)
 			defer cancel()
-			entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, cli, ip)
-			if entry.country == "" && entry.netname == "" && entry.descr == "" && qctx.Err() == nil && isProdProxyClient(cli) {
-				entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, directWHOISClient, ip)
+			if isProdProxyClient(cli) {
+				pctx, pcancel := context.WithTimeout(qctx, 3500*time.Millisecond)
+				entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(pctx, cli, ip)
+				pcancel()
+				if entry.country == "" && entry.netname == "" && entry.descr == "" && qctx.Err() == nil {
+					entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, directWHOISClient, ip)
+				}
+			} else {
+				entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, cli, ip)
 			}
 			entry.ok = entry.country != "" || entry.netname != "" || entry.descr != ""
 			if !entry.ok {
