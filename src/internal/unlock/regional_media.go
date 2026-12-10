@@ -106,7 +106,8 @@ func bahamutRegionDenied(combined string) bool {
 	return false
 }
 
-// isRetryableBahamutError 判断错误是否值得重试：WAF 403、速率限制、网络瞬时故障。
+// isRetryableBahamutError 判断错误是否值得短暂重试：仅限瞬时网络故障或 5xx 服务端抖动；
+// WAF 403 / 429 / Cloudflare 验证页重试只会空耗 10s 单平台预算并触发外层整轮超时重试。
 func isRetryableBahamutError(err error) bool {
 	if err == nil {
 		return false
@@ -114,17 +115,27 @@ func isRetryableBahamutError(err error) bool {
 	var respErr *regionalResponseError
 	if errors.As(err, &respErr) {
 		switch respErr.reason {
-		case "forbidden_ambiguous", "rate_limited", "challenge", "http_error":
+		case "forbidden_ambiguous", "rate_limited", "challenge":
+			return false
+		case "http_error":
 			return true
 		}
 	}
 	msg := strings.ToLower(err.Error())
-	for _, tok := range []string{"403", "forbidden", "429", "too many requests", "connection reset", "eof", "timeout", "deadline exceeded"} {
+	for _, tok := range []string{"connection reset", "eof", "broken pipe", "502", "503", "504"} {
 		if strings.Contains(msg, tok) {
 			return true
 		}
 	}
 	return false
+}
+
+func hasRemainingBudget(ctx context.Context, need time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	deadline, ok := ctx.Deadline()
+	return !ok || time.Until(deadline) > need
 }
 
 func detectBahamut(ctx context.Context, env *SharedEnv) Result {
@@ -180,8 +191,9 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 	}
 
 	// === 第 2 阶段：对每个 sn 候选，尝试完整探测链 ===
-	// 任一 sn 返回明确结论（√/×）即直接返回；全部失败则返回最后一次错误。
-	var lastErr error
+	// 任一 sn 返回明确结论（√/×）或明确风控/限流拦截即直接返回，避免无意义耗尽整轮预算。
+	var lastRes Result
+	forbiddenCount := 0
 	for _, sn := range snCandidates {
 		select {
 		case <-ctx.Done():
@@ -194,14 +206,29 @@ func detectBahamut(ctx context.Context, env *SharedEnv) Result {
 		case StatusUnlocked, StatusLocked:
 			return res
 		case StatusError:
-			lastErr = res.Err
-			continue
+			lastRes = res
+			if res.Reason == "challenge" || res.Reason == "rate_limited" {
+				return res
+			}
+			if res.Reason == "forbidden_ambiguous" {
+				forbiddenCount++
+				if forbiddenCount >= 2 {
+					return res
+				}
+			}
+			if !hasRemainingBudget(ctx, 1200*time.Millisecond) {
+				return res
+			}
 		}
 	}
 
-	if lastErr != nil {
-		return Result{Status: StatusError, Reason: "insufficient_evidence",
-			Err: fmt.Errorf("巴哈姆特全部 sn 候选均未获得明确结论，最后错误: %w", lastErr)}
+	if lastRes.Err != nil {
+		reason := lastRes.Reason
+		if reason == "" {
+			reason = "insufficient_evidence"
+		}
+		return Result{Status: StatusError, Reason: reason,
+			Err: fmt.Errorf("巴哈姆特全部 sn 候选均未获得明确结论，最后错误: %w", lastRes.Err)}
 	}
 	return Result{Status: StatusError, Reason: "insufficient_evidence", Err: errors.New("巴哈姆特无可用 sn 候选")}
 }
@@ -247,20 +274,23 @@ func tryBahamutSN(ctx context.Context, cli *http.Client, sn string, secHeaders m
 		"Sec-Fetch-Site":     "same-origin",
 	}
 
-	// --- getdeviceid：403/WAF/网络瞬时故障可重试，最多 3 次，带退避 ---
+	// --- getdeviceid：仅对瞬时网络/5xx 故障做 1 次短退避重试，避免吃光尝试预算 ---
 	var devBody []byte
 	var devErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 2; attempt++ {
 		select {
 		case <-ctx.Done():
 			return Result{Status: StatusError, Reason: "request_error", Err: ctx.Err()}
 		default:
 		}
 		if attempt > 0 {
+			if !hasRemainingBudget(ctx, 1200*time.Millisecond) {
+				break
+			}
 			select {
 			case <-ctx.Done():
 				return Result{Status: StatusError, Reason: "request_error", Err: ctx.Err()}
-			case <-time.After(time.Duration(attempt*3) * time.Second):
+			case <-time.After(300 * time.Millisecond):
 			}
 		}
 		_, body, _, err := regionalRequest(ctx, cli, http.MethodGet, "https://ani.gamer.com.tw/ajax/getdeviceid.php", headers, nil, 16*1024)
@@ -290,12 +320,13 @@ func tryBahamutSN(ctx context.Context, cli *http.Client, sn string, secHeaders m
 			Err: fmt.Errorf("巴哈姆特 getdeviceid (sn=%s) 响应缺少设备 ID", sn)}
 	}
 
-	// --- token：adID 轮换，每个 adID 最多 2 次，403/WAF/网络瞬时故障可重试 ---
+	// --- token：adID 轮换；遇到 WAF 403 / 429 / 验证页立即停止，不重复无谓请求 ---
 	var tokBody []byte
 	var tokErr error
 	for _, adID := range bahamutAdIDs {
 		tokURL := fmt.Sprintf("https://ani.gamer.com.tw/ajax/token.php?adID=%s&sn=%s&device=%s",
 			adID, url.QueryEscape(sn), url.QueryEscape(dev.DeviceID))
+		stopAdLoop := false
 		for attempt := 0; attempt < 2; attempt++ {
 			select {
 			case <-ctx.Done():
@@ -303,10 +334,13 @@ func tryBahamutSN(ctx context.Context, cli *http.Client, sn string, secHeaders m
 			default:
 			}
 			if attempt > 0 {
+				if !hasRemainingBudget(ctx, time.Second) {
+					break
+				}
 				select {
 				case <-ctx.Done():
 					return Result{Status: StatusError, Reason: "request_error", Err: ctx.Err()}
-				case <-time.After(2 * time.Second):
+				case <-time.After(250 * time.Millisecond):
 				}
 			}
 			_, body, _, err := regionalRequest(ctx, cli, http.MethodGet, tokURL, headers, nil, 16*1024)
@@ -317,10 +351,14 @@ func tryBahamutSN(ctx context.Context, cli *http.Client, sn string, secHeaders m
 			}
 			tokErr = err
 			if !isRetryableBahamutError(err) {
+				var respErr *regionalResponseError
+				if errors.As(err, &respErr) && (respErr.reason == "challenge" || respErr.reason == "rate_limited" || respErr.reason == "forbidden_ambiguous") {
+					stopAdLoop = true
+				}
 				break
 			}
 		}
-		if tokErr == nil {
+		if tokErr == nil || stopAdLoop {
 			break
 		}
 	}

@@ -336,7 +336,7 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	}
 
 	// 0. 检查整段 ssd:// (ShadowsocksD) 订阅格式
-	if bytes.HasPrefix(bytes.ToLower(data), []byte("ssd://")) && !bytes.Contains(data, []byte("\n")) {
+	if len(data) >= 6 && strings.EqualFold(string(data[:6]), "ssd://") && !bytes.Contains(data, []byte("\n")) {
 		if ssdNodes := parseSSDURI(string(data), source); len(ssdNodes) > 0 {
 			return ssdNodes, nil
 		}
@@ -1075,9 +1075,17 @@ func FallbackExtractV2Ray(data []byte) []map[string]any {
 		return nil
 	}
 	var out []map[string]any
+	var rawLinks []string
 	for _, link := range matches {
 		link = strings.TrimRight(link, ".,;)]}>\"'")
-		parsed, err := convert.ConvertsV2Ray([]byte(link))
+		fixed := FixupProxyLink(link)
+		if parsed, ok := ParseCustomShareLink(fixed); ok {
+			if NormalizeNode(parsed) {
+				out = append(out, parsed)
+			}
+			continue
+		}
+		parsed, err := ConvertsV2RayExtra([]byte(fixed))
 		if err != nil {
 			continue
 		}
@@ -1086,6 +1094,10 @@ func FallbackExtractV2Ray(data []byte) []map[string]any {
 				out = append(out, p)
 			}
 		}
+		rawLinks = append(rawLinks, fixed)
+	}
+	if len(out) > 0 && len(rawLinks) > 0 {
+		patchMihomoNodesFromLinks(out, rawLinks)
 	}
 	return out
 }

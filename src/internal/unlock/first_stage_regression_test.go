@@ -334,3 +334,34 @@ func TestBahamutHomepageWarmupDynamicSNAndNoOrigin(t *testing.T) {
 		t.Fatalf("got %+v, want StatusLocked for Taiwan-only message", got)
 	}
 }
+
+func TestBahamutChallengeFailsFastWithoutSleepingTimeout(t *testing.T) {
+	var ajaxHits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ajax/getdeviceid.php" {
+			ajaxHits.Add(1)
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "<html><title>Just a moment...</title></html>")
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr.DialContext = redirectToLocalServer(srv)
+	defer tr.CloseIdleConnections()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	got := detectBahamut(ctx, &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
+	elapsed := time.Since(start)
+	if got.Status != StatusError || got.Reason != "challenge" {
+		t.Fatalf("got %+v, want StatusError/challenge", got)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("bahamut challenge took too long (%v), expected fail-fast", elapsed)
+	}
+	if hits := ajaxHits.Load(); hits != 1 {
+		t.Fatalf("expected single getdeviceid hit on challenge, got %d", hits)
+	}
+}

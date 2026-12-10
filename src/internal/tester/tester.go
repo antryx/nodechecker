@@ -201,10 +201,15 @@ func newNodeBudget(total time.Duration) *nodeBudget {
 	return &nodeBudget{remaining: total}
 }
 
-// context 派生「当前阶段」使用的 ctx；预算关闭时退化为普通可取消 ctx，行为与未引入预算前完全一致。
+// context 派生「当前阶段」使用的 ctx；预算关闭时退化为普通可取消 ctx；剩余预算 <= 0 时返回已取消的 ctx。
 func (b *nodeBudget) context(parent context.Context) (context.Context, context.CancelFunc) {
-	if b.disabled || b.remaining <= 0 {
+	if b.disabled {
 		return context.WithCancel(parent)
+	}
+	if b.remaining <= 0 {
+		c, cancel := context.WithCancel(parent)
+		cancel()
+		return c, cancel
 	}
 	return context.WithTimeout(parent, b.remaining)
 }
@@ -320,7 +325,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
 			return rep
 		}
-		if budget.markTruncated(&rep, "延迟采样", tr, latStart) {
+		if (rep.Alive || rep.FailureKind == "budget") && budget.markTruncated(&rep, "延迟采样", tr, latStart) {
 			return rep
 		}
 	}
@@ -339,7 +344,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	}
 	budget.settle(time.Since(geoStart))
 	addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
-	if budget.markTruncated(&rep, "落地识别", tr, geoStart) {
+	if rep.Alive && budget.markTruncated(&rep, "落地识别", tr, geoStart) {
 		return rep
 	}
 
@@ -389,8 +394,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				case "skipped":
 					statusText = "未检测"
 				}
-				traceMu.Lock()
-				tr.Unlock = append(tr.Unlock, debuglog.UnlockTraceLine{
+				line := debuglog.UnlockTraceLine{
 					Platform:     res.PlatformID,
 					Column:       res.ColumnName,
 					Status:       statusText,
@@ -403,7 +407,21 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 					Note:         res.Note,
 					Error:        errMsg,
 					ElapsedMs:    float64(elapsed.Microseconds()) / 1000,
-				})
+				}
+				traceMu.Lock()
+				replaced := false
+				for i := range tr.Unlock {
+					if tr.Unlock[i].Platform == res.PlatformID {
+						if !isWeakUnlockResult(res) || tr.Unlock[i].Outcome == "unknown" || tr.Unlock[i].Outcome == "network_error" || tr.Unlock[i].Outcome == "skipped" {
+							tr.Unlock[i] = line
+						}
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					tr.Unlock = append(tr.Unlock, line)
+				}
 				traceMu.Unlock()
 			},
 		)
@@ -413,7 +431,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		if budget.exhausted() {
 			cutUnlockResults(rep.Unlocks)
 		}
-		if budget.markTruncated(&rep, "解锁检测", tr, unlockStart) {
+		if rep.Alive && budget.markTruncated(&rep, "解锁检测", tr, unlockStart) {
 			return rep
 		}
 	}
@@ -432,6 +450,8 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				queued = time.Since(speedStart)
 				speedCtx, cancelSpeed := budget.context(ctx)
 				defer cancelSpeed()
+				pClient.SetThrottle(true)
+				defer pClient.SetThrottle(false)
 				rep.BandwidthMBps = r.measureDownloadSpeed(speedCtx, pClient)
 			}()
 		case <-ctx.Done():
@@ -445,7 +465,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			addStage(tr, "阶段4 下载带宽测速", speedStart, rep.BandwidthMBps > 0, fmt.Sprintf("%.2f MB/s", rep.BandwidthMBps))
 			// 已经算出带宽数值就不算截断（下载被预算掐断但已拿到足够字节，数值仍有效）
 			if rep.BandwidthMBps <= 0 {
-				if !budget.markTruncated(&rep, "带宽测速", tr, speedStart) && rep.Alive {
+				if (!rep.Alive || !budget.markTruncated(&rep, "带宽测速", tr, speedStart)) && rep.Alive {
 					rep.SpeedFailed = true
 				}
 			}

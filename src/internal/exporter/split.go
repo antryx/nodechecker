@@ -200,7 +200,7 @@ func PrintSplitSummary(res *SplitResult) {
 	for i, f := range res.Files {
 		switch {
 		case f.Err != nil:
-			fmt.Printf("  %d) %s → 写入失败: %v\n", i+1, redact.Text(f.Label), f.Err)
+			fmt.Printf("  %d) %s → 写入失败: %s\n", i+1, redact.Text(f.Label), redact.Text(f.Err.Error()))
 		case f.Rows == 0:
 			fmt.Printf("  %d) %s → %s\n", i+1, redact.Text(f.Label), redact.Text(f.Skipped))
 		default:

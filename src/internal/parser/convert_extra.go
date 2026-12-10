@@ -353,7 +353,7 @@ func patchMihomoNodesFromLinks(nodes []map[string]any, links []string) {
 			scheme = "hysteria"
 		}
 		port := u.Port()
-		if port == "" && (scheme == "hysteria2" || scheme == "anytls") {
+		if port == "" && (scheme == "hysteria2" || scheme == "anytls" || scheme == "vless" || scheme == "trojan" || scheme == "tuic") {
 			port = "443"
 		}
 		var cred, encodedCred string

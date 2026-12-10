@@ -85,11 +85,13 @@ type IPProfile struct {
 }
 
 type cachedIPProfile struct {
-	once    sync.Once
+	done    chan struct{}
 	profile *IPProfile
 }
 
 var ipProfileCache sync.Map // key: "ip|country" -> *cachedIPProfile
+
+var directWHOISClient = &http.Client{Timeout: 6 * time.Second}
 
 // cachedWHOIS 按路由前缀（IPv4 /24、IPv6 /48）合并 RIPEstat WHOIS 查询：
 // RIR 登记国/网段持有机构是被测网段的客观属性，不随取路出口变化；
@@ -319,35 +321,58 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		}
 
 		var prof *IPProfile
+		timedOut := false
 		cacheKey := e.LandingIP + "|" + e.LandingCountry
 		if e.LandingIP != "" {
-			actual, _ := ipProfileCache.LoadOrStore(cacheKey, &cachedIPProfile{})
+			actual, loaded := ipProfileCache.LoadOrStore(cacheKey, &cachedIPProfile{done: make(chan struct{})})
 			entry := actual.(*cachedIPProfile)
-			entry.once.Do(func() {
-				entry.profile = e.buildIPProfile(fetchCtx)
-			})
-			if entry.profile != nil {
-				p := entry.profile
-				hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.FraudScore >= 0
-				// 必须有真实的归属判定依据（登记国 / 广播标记 / CDN / 公共 DNS）才长期留存。
-				// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
-				hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
-					p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS ||
-					publicDNSIPs[p.IP] || cdnASNs[p.ASN] != ""
-				if !hasAnySource || !hasAttrEvidence {
-					// 超时或缺少归属依据的半残画像不长期留存，同出口后续节点在限流窗口恢复后可重新拿到真值。
-					ipProfileCache.CompareAndDelete(cacheKey, entry)
+			if !loaded {
+				go func() {
+					shared := e.RootCtx
+					if shared == nil {
+						shared = context.Background()
+					}
+					qctx, cancel := context.WithTimeout(shared, 9*time.Second)
+					defer cancel()
+					entry.profile = e.buildIPProfile(qctx)
+					if entry.profile == nil {
+						ipProfileCache.CompareAndDelete(cacheKey, entry)
+					} else {
+						p := entry.profile
+						hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.FraudScore >= 0
+						// 必须有真实的归属判定依据（登记国 / 广播标记 / CDN / 公共 DNS）才长期留存。
+						// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
+						hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
+							p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS ||
+							publicDNSIPs[p.IP] || cdnASNs[p.ASN] != ""
+						if !hasAnySource || !hasAttrEvidence {
+							// 超时或缺少归属依据的半残画像不长期留存，同出口后续节点在限流窗口恢复后可重新拿到真值。
+							ipProfileCache.CompareAndDelete(cacheKey, entry)
+						}
+					}
+					close(entry.done)
+				}()
+			}
+			select {
+			case <-entry.done:
+				if fetchCtx.Err() != nil {
+					timedOut = true
+				} else {
+					prof = entry.profile
 				}
-				prof = entry.profile
+			case <-fetchCtx.Done():
+				timedOut = true
 			}
 		}
-		if prof == nil {
+		if timedOut {
+			prof = emptyProfile()
+		} else if prof == nil {
 			prof = e.buildIPProfile(fetchCtx)
 		}
 
 		e.ipProfileMu.Lock()
 		// 仅当至少一个数据源返回有效结果时才缓存到本节点实例；全失败时留空以便 detectWithRetry 重试。
-		if prof != nil && prof.Attribution != "" && prof.Attribution != "-" {
+		if !timedOut && prof != nil && prof.Attribution != "" && prof.Attribution != "-" {
 			e.ipProfileData = prof
 		}
 		e.ipProfilePending = nil
@@ -377,7 +402,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		FraudScore:     -1,
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, 14*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 9*time.Second)
 	defer cancel()
 	cli := e.NewClient(3)
 
@@ -732,8 +757,16 @@ func whoisPrefixKey(ip string) string {
 	return netip.PrefixFrom(addr, bits).Masked().String()
 }
 
+func isProdProxyClient(cli *http.Client) bool {
+	if cli == nil || cli.Transport == nil {
+		return false
+	}
+	tr, ok := cli.Transport.(*http.Transport)
+	return ok && tr.TLSClientConfig == nil && tr.DialContext != nil
+}
+
 // cachedQueryRIPEStatWHOIS 对同一 /24（IPv6 /48）做单飞查询并仅缓存成功结果。
-// waitCtx 只决定当前调用者等多久；实际查询绑定 sharedCtx（整轮 RootCtx）+ 8s 上限，
+// waitCtx 只决定当前调用者等多久；实际查询绑定 sharedCtx（整轮 RootCtx）+ 7s 上限，
 // 避免首个调用者的单平台 10s 超时把同网段其他兄弟节点正在等待的共享查询一起取消。
 // 失败结果立即逐出以便后续节点重试。
 func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
@@ -751,9 +784,12 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 			sharedCtx = context.Background()
 		}
 		go func() {
-			qctx, cancel := context.WithTimeout(sharedCtx, 8*time.Second)
+			qctx, cancel := context.WithTimeout(sharedCtx, 7*time.Second)
 			defer cancel()
 			entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, cli, ip)
+			if entry.country == "" && entry.netname == "" && entry.descr == "" && qctx.Err() == nil && isProdProxyClient(cli) {
+				entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, directWHOISClient, ip)
+			}
 			entry.ok = entry.country != "" || entry.netname != "" || entry.descr != ""
 			if !entry.ok {
 				ripeWHOISCache.CompareAndDelete(key, entry)
@@ -801,7 +837,7 @@ func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (count
 	u := "https://stat.ripe.net/data/whois/data.json?resource=" + url.QueryEscape(ip)
 	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, u, map[string]string{
 		"Accept": "application/json",
-	}, nil, 64*1024)
+	}, nil, 512*1024)
 	if err != nil || code != http.StatusOK {
 		return "", "", ""
 	}
@@ -1080,12 +1116,20 @@ func significantWords(s string) []string {
 	return out
 }
 
+var (
+	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
+	benchmarkPrefix = netip.MustParsePrefix("198.18.0.0/15")
+	reservedV4      = netip.MustParsePrefix("240.0.0.0/4")
+)
+
 func checkIsBogon(ipStr string) bool {
 	addr, err := netip.ParseAddr(strings.TrimSpace(ipStr))
 	if err != nil {
 		return false
 	}
-	return addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsMulticast() || addr.IsUnspecified()
+	addr = addr.Unmap()
+	return !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		cgnatPrefix.Contains(addr) || benchmarkPrefix.Contains(addr) || reservedV4.Contains(addr)
 }
 
 func containsAnyToken(haystack string, tokens []string) bool {

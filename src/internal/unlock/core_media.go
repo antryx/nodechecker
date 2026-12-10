@@ -91,9 +91,10 @@ type netflixTitleProbe struct {
 	region       string
 	regionSource string
 	strong       bool
-	bytesBucket  string
-	markerBucket string
-	err          error
+	bytesBucket      string
+	markerBucket     string
+	canceledInFlight bool
+	err              error
 }
 
 func (p netflixTitleProbe) definiteNegative() bool {
@@ -283,9 +284,9 @@ func probeNetflixWave(ctx context.Context, env *SharedEnv, pool []netflixTitleSp
 		case item := <-ch:
 			remaining--
 			// 兄弟探针已命中触发 wave cancel（父 ctx 仍存活）时，被中止的在途请求是 skipped，
-			// 不能记成 neterr/read_error，否则既污染诊断又可能误导重试与原因归类。
+			// 不能记成 neterr/read_error/empty，否则既污染诊断又可能误导重试与原因归类。
 			if waveCtx.Err() != nil && ctx.Err() == nil && item.p.status == 0 &&
-				(item.p.code == "neterr" || item.p.code == "read_error" || item.p.code == "skipped") {
+				(item.p.code == "neterr" || item.p.code == "read_error" || item.p.code == "skipped" || item.p.canceledInFlight) {
 				item.p.code = "skipped"
 				item.p.err = nil
 			}
@@ -713,6 +714,7 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
+				p.canceledInFlight = ctx.Err() != nil
 				code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, true)
 				return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
 			}

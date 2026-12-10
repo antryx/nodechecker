@@ -263,3 +263,13 @@ func TestConcurrentRunsDoNotReuseLogDirectory(t *testing.T) {
 		t.Fatalf("collision suffix: %s", second.RunDir())
 	}
 }
+
+func TestWriteNodeTraceSanitizesControlChars(t *testing.T) {
+	s, err := Init(Options{Enabled: true, Dir: t.TempDir(), CaptureNodeError: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteNodeTrace(&NodeTrace{Index: 1, Name: "bad\x00name\r\n\t"}); err != nil {
+		t.Fatalf("WriteNodeTrace with control chars failed: %v", err)
+	}
+}
