@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"net"
 	"net/url"
 	"strings"
 )
@@ -13,20 +12,25 @@ import (
 //   - 其余一律 https——订阅 URL 普遍带 token，默认 http 会让凭据明文过链路；
 //     确实只有 http 的站点请在配置里显式写 http://。
 func EnsureScheme(s string) string {
-	s = strings.TrimSpace(s)
+	// 常见路径（已带协议头）零分配返回：订阅与 provider 地址都会经过这里。
 	if strings.Contains(s, "://") {
+		return strings.TrimSpace(s)
+	}
+	if s = strings.TrimSpace(s); strings.Contains(s, "://") {
 		return s
 	}
 
+	// 只切出 host 段（到 / ? # 或第一个冒号为止），避免 net.SplitHostPort 的分配。
 	host := s
 	if i := strings.IndexAny(host, "/?#"); i >= 0 {
 		host = host[:i]
-	} // 去掉 :端口 再判断，避免 localhost:8080 与 127.0.0.1 的写法差异
+	}
 	hostPort := host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+	if i := strings.LastIndexByte(host, ':'); i > 0 && !strings.Contains(host[i:], "]") {
+		host = host[:i]
 	}
 	host = strings.Trim(host, "[]")
+	// 本机地址保持 http（本地面板 / 自建订阅），其余一律 https。
 	if strings.EqualFold(host, "localhost") || host == "::1" ||
 		strings.HasPrefix(strings.TrimPrefix(hostPort, "["), "127.") {
 		return "http://" + s

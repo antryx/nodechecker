@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"fmt"
 	"os"
 	"testing"
 )
@@ -55,5 +56,30 @@ func BenchmarkMixedProxiesAndLinks(b *testing.B) {
 func BenchmarkEnsureScheme(b *testing.B) {
 	for range b.N {
 		_ = EnsureScheme("example.com/sub?token=abc")
+	}
+}
+
+// BenchmarkMixedProxiesAndLinksScaling 验证 B6 修复没有引入平方级退化：
+// 链接数翻倍时，耗时应当近似线性增长（而非 4 倍）。
+func BenchmarkMixedProxiesAndLinksScaling(b *testing.B) {
+	for _, n := range []int{50, 100, 200, 400} {
+		var raw []byte
+		for range n {
+			raw = append(raw, []byte("vless://00000000-0000-0000-0000-000000000000@127.0.0.1:1#n\n")...)
+		}
+		raw = append(raw, []byte("proxies:\n  - name: a\n    type: ss\n    server: 1.2.3.4\n    port: 1\n    cipher: aes-256-gcm\n    password: x\n")...)
+		for range n {
+			raw = append(raw, []byte("trojan://pw@127.0.0.1:2#m\n")...)
+		}
+		b.Run(fmt.Sprintf("links=%d", n), func(b *testing.B) {
+			b.SetBytes(int64(len(raw)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				if entries, err := ParseContentOrderPreserving(raw, "scale", false, nil); err != nil || len(entries) < 2*n+1 {
+					b.Fatalf("entries=%d err=%v", len(entries), err)
+				}
+			}
+		})
 	}
 }
