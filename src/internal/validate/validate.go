@@ -483,12 +483,6 @@ func checkOutput(res *Result, cfg *config.Config) {
 			"该配置项已弃用（设为 true 也会被忽略）",
 			"终端汇总简表与带宽 Top 摘要已移除，结果只写 CSV；建议从配置文件中删除该行")
 	}
-	if o.SplitWriteMerged {
-		res.add(LevelWarn, "output.split_write_merged",
-			"该配置项已弃用（设为 true 也会被忽略）",
-			"拆分导出不再生成合并总报表（一个订阅一份 CSV）；建议从配置文件中删除该行")
-	}
-
 	if of := strings.TrimSpace(o.CSVFile); of == "" {
 		res.add(LevelError, field, "输出文件名为空", "填写如 result.csv 或 result_{time}.csv")
 	} else {

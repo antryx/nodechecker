@@ -160,11 +160,8 @@ type OutputConfig struct {
 	// SplitSubdir 拆分导出时的子目录名（为空表示与总报表同目录）
 	SplitSubdir string `yaml:"split_subdir"`
 
-	// ── 以下两项已废弃，仅为兼容旧配置文件保留（读取时被忽略，-validate 会给弃用提示）──
-	// PrintTable 旧版「终端汇总简表」开关，功能已移除
+	// PrintTable 旧版「终端汇总简表」开关，功能已移除（旧配置字段仅为兼容保留）
 	PrintTable bool `yaml:"print_table"`
-	// SplitWriteMerged 旧版「拆分时额外写合并总报表」开关，功能已移除
-	SplitWriteMerged bool `yaml:"split_write_merged"`
 }
 
 // DefaultConfig 返回默认配置
