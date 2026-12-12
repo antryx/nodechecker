@@ -176,7 +176,7 @@ func WriteSplitBySource(
 	// 真写盘错误必须失败；「来源为空 / 拉取失败」是可预期的降级：
 	// 只要还有别的来源成功导出，就不该把整轮结果标记为失败（旧行为会让一份机场挂掉连带 9 份正常 CSV 变成退出码 1）。
 	if res.WriteFailures > 0 {
-		return res, fmt.Errorf("%d 份 CSV 写入失败（详见上方输出；旧 CSV 不代表本次结果）", res.WriteFailures)
+		return res, fmt.Errorf("%d 个来源未能导出（CSV 写入失败；详见上方输出；旧 CSV 不代表本次结果）", res.WriteFailures)
 	}
 	if res.TotalFiles == 0 && res.EmptySources > 0 {
 		return res, fmt.Errorf("%d 个来源均未解析到节点，没有可导出的 CSV", res.EmptySources)

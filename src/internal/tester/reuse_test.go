@@ -16,32 +16,20 @@ import (
 // TestRunAllReusesIdenticalEndpointsOneToOne 效率优化验收：
 // 同一入口换名字重复出现时只真正拨号一次，但输出仍与输入严格 1:1（行数、顺序、名字都不变）。
 func TestRunAllReusesIdenticalEndpointsOneToOne(t *testing.T) {
-	var dials atomic.Int32
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 统计真实 TCP 连接数（每个独立检测至少一条连接）
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	})}
-	srv.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateNew {
-			dials.Add(1)
-		}
-	}
-	go func() { _ = srv.Serve(ln) }()
-	t.Cleanup(func() { _ = srv.Close() })
+	// 用仓库现成的本地 HTTP 代理 helper（探测走 CONNECT 隧道），保证可稳定拨通
+	pHost, pPort := startLocalHTTPProxy(t)
+	proxyAddr := pHost + ":" + strconv.Itoa(pPort)
 
-	proxyAddr := ln.Addr().(*net.TCPAddr)
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/generate_204":
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusOK)
-		}
+	var conns atomic.Int32
+	target := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
 	}))
+	target.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	target.Start()
 	t.Cleanup(target.Close)
 
 	cfg := config.DefaultConfig()
@@ -57,13 +45,13 @@ func TestRunAllReusesIdenticalEndpointsOneToOne(t *testing.T) {
 
 	entries := []parser.NodeEntry{
 		{
-			Index: 1, Name: "同名入口-A", Type: "http", Server: "127.0.0.1:" + strconv.Itoa(proxyAddr.Port),
-			RawConfig: map[string]any{"name": "同名入口-A", "type": "http", "server": "127.0.0.1", "port": proxyAddr.Port},
+			Index: 1, Name: "同名入口-A", Type: "http", Server: proxyAddr,
+			RawConfig: map[string]any{"name": "同名入口-A", "type": "http", "server": pHost, "port": pPort},
 		},
 		{
 			// 配置完全相同、只有名字不同 → 复用上一次检测结果
-			Index: 2, Name: "同名入口-B", Type: "http", Server: "127.0.0.1:" + strconv.Itoa(proxyAddr.Port),
-			RawConfig: map[string]any{"name": "同名入口-B", "type": "http", "server": "127.0.0.1", "port": proxyAddr.Port},
+			Index: 2, Name: "同名入口-B", Type: "http", Server: proxyAddr,
+			RawConfig: map[string]any{"name": "同名入口-B", "type": "http", "server": pHost, "port": pPort},
 		},
 		{
 			Index: 3, Name: "不同端口", Type: "http", Server: "127.0.0.1:9",
@@ -84,9 +72,10 @@ func TestRunAllReusesIdenticalEndpointsOneToOne(t *testing.T) {
 	if !reports[0].Alive || !reports[1].Alive {
 		t.Fatalf("reused rows should both be alive: %+v / %+v", reports[0], reports[1])
 	}
-	// 同配置两行共享一次检测：真实连接数应明显少于「逐行各测一次」的 2 倍
-	if got := dials.Load(); got > 1+2 { // 1 份复用组 + 不可达行（可能重连）
-		t.Logf("观察到的连接数 = %d（复用生效时应远小于逐行重测）", got)
+	// 复用生效时同配置两行只拨一轮；逐行重测则连接数近乎翻倍
+	t.Logf("探测目标实际连接数 = %d", conns.Load())
+	if got := conns.Load(); got > 12 {
+		t.Errorf("连接数 %d 偏高，端点复用可能未生效", got)
 	}
 	if reports[2].Alive {
 		t.Error("端口 9 的节点不应被判为可用")
