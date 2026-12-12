@@ -106,7 +106,7 @@ func TestNormalizeEmptyListsAreNonNil(t *testing.T) {
 	}
 }
 
-func TestShowUnlockRegionDefaultAndLegacyConfig(t *testing.T) {
+func TestShowUnlockRegionDefaultAndConfigValues(t *testing.T) {
 	if !DefaultConfig().Output.ShowUnlockRegion {
 		t.Fatal("ShowUnlockRegion 默认应为 true")
 	}
@@ -115,7 +115,7 @@ func TestShowUnlockRegionDefaultAndLegacyConfig(t *testing.T) {
 		content string
 		want    bool
 	}{
-		{"legacy config without key keeps default", "output:\n  unlocked_symbol: '√'\n", true},
+		{"no key keeps default", "output:\n  unlocked_symbol: '√'\n", true},
 		{"explicit true", "output:\n  show_unlock_region: true\n", true},
 		{"explicit false restores symbol only", "output:\n  show_unlock_region: false\n", false},
 	} {

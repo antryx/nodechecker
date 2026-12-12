@@ -52,11 +52,6 @@ type RetryConfig struct {
 	RetryDead      bool `yaml:"retry_dead"`       // 握手失败的节点重测一次（多半是瞬时抖动）
 	RetryZeroSpeed bool `yaml:"retry_zero_speed"` // 延迟正常但带宽测成 0.00 的节点重测一次
 	MaxAttempts    int  `yaml:"max_attempts"`     // 单个节点总尝试次数上限（含首次，建议 2）
-
-	// 已弃用：保留字段仅为兼容旧版本 config.yaml，避免 -validate 报「未知配置项」阻断用户。
-	// 该参数从未被检测逻辑读取（重测结果始终取带宽最大值），因此配置它不会有任何效果。
-	// 新配置请直接删除本行。
-	SpeedRetryDeltaM float64 `yaml:"speed_retry_delta"`
 }
 
 // CrashLogConfig 崩溃日志配置
@@ -82,10 +77,6 @@ type InputsConfig struct {
 	SubTimeoutSec   int      `yaml:"sub_timeout_sec"`  // 拉取订阅超时时间（秒）
 	SubProxy        string   `yaml:"sub_proxy"`        // 拉取远程订阅时使用的前置代理（如 http://127.0.0.1:7890，留空直连）
 	ExpandProviders bool     `yaml:"expand_providers"` // 若 Clash 配置含 proxy-providers 远程订阅，是否自动展开拉取
-	// Deduplicate 已弃用：去重会破坏「输入 N 个节点 → 输出 N 行」的严格 1:1 约定，
-	// 且旧实现存在跨来源去重时复用底层数组导致数据错乱的隐患。
-	// 字段仅为兼容旧版 config.yaml 而保留（避免 -validate 的 KnownFields 报错），配置值会被忽略。
-	Deduplicate bool `yaml:"deduplicate"`
 
 	// SourceNames 为每个订阅链接 / 本地文件起一个易读别名，用于控制台展示与拆分导出时的文件名
 	// 例如: {"https://sub.example.com/link?token=xx": "机场A", "nodes.txt": "自建"}
@@ -131,7 +122,6 @@ type UnlockConfig struct {
 	Concurrent                  int      `yaml:"concurrent"`                    // 单个节点内部同时并发检测的平台数
 	TimeoutSec                  int      `yaml:"timeout_sec"`                   // 单个平台检测超时时间（秒）
 	Retries                     int      `yaml:"retries"`                       // 网络瞬时抖动重试次数
-	NetflixDistinguishOriginals bool     `yaml:"netflix_distinguish_originals"` // 已弃用：无法可靠确认仅自制剧
 	Platforms                   []string `yaml:"platforms"`                     // 按顺序启用并输出到 CSV 的平台 ID 列表
 	// IPApiURL IP 情报端点（ip-api.com 协议兼容）。免费版 ip-api.com 仅支持明文 HTTP（HTTPS 需付费 Pro），
 	// 介意中间人可见/篡改时，改为 https://pro.ip-api.com/json/?key=你的KEY&fields=... 或兼容镜像。
@@ -155,13 +145,8 @@ type OutputConfig struct {
 	LockedSymbol        string `yaml:"locked_symbol"`         // 未解锁/不可用符号（默认 "×"）
 	ShowUnlockRegion    bool   `yaml:"show_unlock_region"`    // 解锁成功时附平台访问者证据支持的 ISO-2 地区（如 "√ US"、"√(仅自制) DE"；无独立来源时不附）
 
-	// SplitBySource 每个来源独立导出；旧配置 false 已弃用并会被忽略
-	SplitBySource bool `yaml:"split_by_source"`
-	// SplitSubdir 拆分导出时的子目录名（为空表示与总报表同目录）
+	// SplitSubdir 拆分导出时的子目录名（为空表示与报表同目录）
 	SplitSubdir string `yaml:"split_subdir"`
-
-	// PrintTable 旧版「终端汇总简表」开关，功能已移除（旧配置字段仅为兼容保留）
-	PrintTable bool `yaml:"print_table"`
 }
 
 // DefaultConfig 返回默认配置
@@ -175,7 +160,6 @@ func DefaultConfig() *Config {
 			SubTimeoutSec:   25,
 			SubProxy:        "",
 			ExpandProviders: true,
-			Deduplicate:     false,
 			SourceNames:     map[string]string{},
 		},
 		Network: NetworkConfig{
@@ -219,7 +203,6 @@ func DefaultConfig() *Config {
 			Concurrent:                  8,
 			TimeoutSec:                  10,
 			Retries:                     2,
-			NetflixDistinguishOriginals: false,
 			Platforms: []string{
 				"ip_native", "ip_usage", "ip_badges",
 				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
@@ -263,7 +246,6 @@ func DefaultConfig() *Config {
 			UnlockedSymbol:      "√",
 			LockedSymbol:        "×",
 			ShowUnlockRegion:    true,
-			SplitBySource:       true,
 			SplitSubdir:         "",
 		},
 	}
