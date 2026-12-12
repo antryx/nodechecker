@@ -632,14 +632,14 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 		}
 		seenRun[def.ID] = struct{}{}
 		wg.Add(1)
-		goSafe(func() {
+		goSafe(func() { // 捕获 def（不是循环变量 d），每个平台各自独立
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				res := Result{PlatformID: d.ID, ColumnName: d.ColumnName, Status: StatusSkipped, Err: ctx.Err()}
+				res := Result{PlatformID: def.ID, ColumnName: def.ColumnName, Status: StatusSkipped, Err: ctx.Err()}
 				mu.Lock()
-				results[d.ID] = res
+				results[def.ID] = res
 				mu.Unlock()
 				if trace != nil {
 					trace(res, 0)
@@ -649,13 +649,13 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			defer func() { <-sem }()
 
 			started := time.Now()
-			res := detectSafely(ctx, d, env, time.Duration(timeoutSec)*time.Second, retries)
+			res := detectSafely(ctx, def, env, time.Duration(timeoutSec)*time.Second, retries)
 			elapsed := time.Since(started)
-			res.PlatformID = d.ID
-			res.ColumnName = d.ColumnName
+			res.PlatformID = def.ID
+			res.ColumnName = def.ColumnName
 
 			mu.Lock()
-			results[d.ID] = res
+			results[def.ID] = res
 			mu.Unlock()
 
 			if trace != nil {
