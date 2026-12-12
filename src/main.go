@@ -29,21 +29,21 @@ import (
 const AppVersion = "v1.12.2 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
-	files         []string
-	subs          string
-	output        string
-	concurrent    int
-	nodeTimeout   int // 单节点总预算秒数；-1 表示未在命令行指定
-	noSpeed       bool
-	noUnlock      bool
-	allPlatforms  bool
-	noRetry       bool
-	crashLog      bool
-	debug         bool
-	noProgress    bool
-	noColor       bool
-	noPreflight   bool
-	platforms     string
+	files        []string
+	subs         string
+	output       string
+	concurrent   int
+	nodeTimeout  int // 单节点总预算秒数；-1 表示未在命令行指定
+	noSpeed      bool
+	noUnlock     bool
+	allPlatforms bool
+	noRetry      bool
+	crashLog     bool
+	debug        bool
+	noProgress   bool
+	noColor      bool
+	noPreflight  bool
+	platforms    string
 }
 
 // nodeBudgetText 把 network.node_timeout_sec 渲染为启动参数行里的可读文本
@@ -110,21 +110,21 @@ func main() {
 
 	resolvedCfgPath := resolveConfigPath(cfgPath)
 	overrides := cliOverrides{
-		files:         cliFiles,
-		subs:          cliSubs,
-		output:        cliOut,
-		concurrent:    cliConcurrent,
-		nodeTimeout:   cliNodeTimeout,
-		noSpeed:       noSpeed,
-		noUnlock:      noUnlock,
-		allPlatforms:  allPlatforms,
+		files:        cliFiles,
+		subs:         cliSubs,
+		output:       cliOut,
+		concurrent:   cliConcurrent,
+		nodeTimeout:  cliNodeTimeout,
+		noSpeed:      noSpeed,
+		noUnlock:     noUnlock,
+		allPlatforms: allPlatforms,
 		noRetry:      noRetry,
 		crashLog:     crashLog,
 		noPreflight:  noPreflight,
-		platforms:     cliPlatforms,
-		debug:         debugMode,
-		noProgress:    noProgress,
-		noColor:       noColor,
+		platforms:    cliPlatforms,
+		debug:        debugMode,
+		noProgress:   noProgress,
+		noColor:      noColor,
 	}
 
 	// 即使配置文件无法加载，也要先登记命令行订阅中的凭据用于错误脱敏。

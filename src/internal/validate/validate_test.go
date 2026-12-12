@@ -202,23 +202,23 @@ func TestValidateMissingFile(t *testing.T) {
 
 func TestRemovedConfigFieldsAreRejected(t *testing.T) {
 	cases := map[string]string{
-		"inputs.deduplicate":                    `inputs:
+		"inputs.deduplicate": `inputs:
   deduplicate: true
 `,
-		"advanced.retry.speed_retry_delta":      `advanced:
+		"advanced.retry.speed_retry_delta": `advanced:
   retry:
     speed_retry_delta: 2
 `,
-		"unlock.netflix_distinguish_originals":  `unlock:
+		"unlock.netflix_distinguish_originals": `unlock:
   netflix_distinguish_originals: true
 `,
-		"output.print_table":                    `output:
+		"output.print_table": `output:
   print_table: true
 `,
-		"output.split_by_source":                `output:
+		"output.split_by_source": `output:
   split_by_source: false
 `,
-		"output.split_write_merged":             `output:
+		"output.split_write_merged": `output:
   split_write_merged: true
 `,
 	}

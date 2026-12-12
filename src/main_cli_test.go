@@ -27,13 +27,13 @@ func TestApplyCLIOverrides(t *testing.T) {
 	}
 
 	applyCLIOverrides(cfg, cliOverrides{
-		files:         []string{"extra-a.yaml, extra-b.yaml", commaPath},
-		subs:          " https://cli.example/one, ,https://cli.example/two ",
-		output:        "cli.csv",
-		concurrent:    24,
-		noSpeed:       true,
-		allPlatforms:  true,
-		noUnlock:      true, // Explicit skip remains higher priority than -all-platforms.
+		files:        []string{"extra-a.yaml, extra-b.yaml", commaPath},
+		subs:         " https://cli.example/one, ,https://cli.example/two ",
+		output:       "cli.csv",
+		concurrent:   24,
+		noSpeed:      true,
+		allPlatforms: true,
+		noUnlock:     true, // Explicit skip remains higher priority than -all-platforms.
 		noPreflight:  true,
 		noRetry:      true,
 		crashLog:     true,

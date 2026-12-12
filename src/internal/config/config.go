@@ -117,12 +117,12 @@ type SpeedTestConfig struct {
 
 // UnlockConfig 媒体与 AI 解锁检测配置
 type UnlockConfig struct {
-	Enabled                     bool     `yaml:"enabled"`                       // 是否启用媒体/AI解锁检测
-	EnableAllPlatforms          bool     `yaml:"enable_all_platforms"`          // 是否一键开启内置全部检测平台（数量随版本增长，可用 -list-platforms 查看当前清单）
-	Concurrent                  int      `yaml:"concurrent"`                    // 单个节点内部同时并发检测的平台数
-	TimeoutSec                  int      `yaml:"timeout_sec"`                   // 单个平台检测超时时间（秒）
-	Retries                     int      `yaml:"retries"`                       // 网络瞬时抖动重试次数
-	Platforms                   []string `yaml:"platforms"`                     // 按顺序启用并输出到 CSV 的平台 ID 列表
+	Enabled            bool     `yaml:"enabled"`              // 是否启用媒体/AI解锁检测
+	EnableAllPlatforms bool     `yaml:"enable_all_platforms"` // 是否一键开启内置全部检测平台（数量随版本增长，可用 -list-platforms 查看当前清单）
+	Concurrent         int      `yaml:"concurrent"`           // 单个节点内部同时并发检测的平台数
+	TimeoutSec         int      `yaml:"timeout_sec"`          // 单个平台检测超时时间（秒）
+	Retries            int      `yaml:"retries"`              // 网络瞬时抖动重试次数
+	Platforms          []string `yaml:"platforms"`            // 按顺序启用并输出到 CSV 的平台 ID 列表
 	// IPApiURL IP 情报端点（ip-api.com 协议兼容）。免费版 ip-api.com 仅支持明文 HTTP（HTTPS 需付费 Pro），
 	// 介意中间人可见/篡改时，改为 https://pro.ip-api.com/json/?key=你的KEY&fields=... 或兼容镜像。
 	// 端点返回的 JSON 必须包含 status/countryCode/isp/org/as/reverse/mobile/proxy/hosting/query 字段。
@@ -198,11 +198,11 @@ func DefaultConfig() *Config {
 			SkipIfDead:          true,
 		},
 		Unlock: UnlockConfig{
-			Enabled:                     true,
-			EnableAllPlatforms:          false,
-			Concurrent:                  8,
-			TimeoutSec:                  10,
-			Retries:                     2,
+			Enabled:            true,
+			EnableAllPlatforms: false,
+			Concurrent:         8,
+			TimeoutSec:         10,
+			Retries:            2,
 			Platforms: []string{
 				"ip_native", "ip_usage", "ip_badges",
 				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
