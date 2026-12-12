@@ -99,13 +99,19 @@ def read_issue(number):
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["test", "fuzz", "bench", "sh", "build"])
-    ap.add_argument("args", nargs=argparse.REMAINDER)
+    ap = argparse.ArgumentParser(
+        description="在 GitHub Actions 上执行命令并把结果读回沙箱",
+        epilog="注意：命令本身要放在 -- 之后，否则会被当成 remote.py 的参数。",
+    )
     ap.add_argument("--artifact", action="append", default=[])
     ap.add_argument("--timeout-min", default="20")
     ap.add_argument("--keep-issue", action="store_true", help="保留结果 issue 便于排查")
+    ap.add_argument("mode", choices=["test", "fuzz", "bench", "sh", "build"])
+    ap.add_argument("args", nargs=argparse.REMAINDER)
     ns = ap.parse_args()
+    # 允许命令里出现 --artifact 之类字样而不被本脚本吞掉
+    if ns.args and ns.args[0] == "--":
+        ns.args = ns.args[1:]
 
     if ns.mode == "sh":
         inner = " ".join(ns.args).strip()
