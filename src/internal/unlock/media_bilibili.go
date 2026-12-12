@@ -460,11 +460,9 @@ func biliGet(ctx context.Context, cli *http.Client, target string, headers map[s
 		case http.StatusNotFound:
 			out.code = "http_404"
 		default:
-			if resp.StatusCode >= 400 {
-				out.code = "http_error"
-			} else {
-				out.code = "http_error"
-			}
+			// 3xx 到这一步代表重定向未被跟随（Location 缺失/非法），1xx/2xx 也是异常状态；
+			// 统一归 http_error，由裁决层给出「接口返回异常 HTTP 状态」。
+			out.code = "http_error"
 		}
 		return out
 	}
@@ -967,10 +965,12 @@ func probeBiliSeason(ctx context.Context, cli *http.Client, spec biliSeedSpec, r
 		return p
 	}
 	if env.Result == nil || env.Result.SeasonID <= 0 {
+		p.code = "invalid_json"
+		// 与 parseBiliPlayJSON 口径一致：响应被读满上限截断时额外挂 io.ErrUnexpectedEOF，
+		// 让裁决层把它归入「传输失败/响应截断」而不是「真坏 JSON」，
+		// 也才能走 isTransientNetError 的解锁项级重试（截断常见于限速掐断）。
 		if res.truncated {
-			p.code = "invalid_json"
-		} else {
-			p.code = "invalid_json"
+			p.err = io.ErrUnexpectedEOF
 		}
 		return p
 	}

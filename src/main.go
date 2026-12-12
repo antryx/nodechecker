@@ -387,6 +387,7 @@ func main() {
 	if splitErr != nil {
 		exporter.PrintSplitSummary(splitRes)
 		closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+		// 文案与真实原因对齐：写盘失败 / 全部来源都没有节点，才是整轮失败
 		fmt.Fprintf(os.Stderr, "\n[错误] 按订阅源拆分导出失败: %v\n", splitErr)
 		os.Exit(1)
 	}

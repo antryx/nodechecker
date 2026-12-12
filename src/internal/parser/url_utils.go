@@ -1,26 +1,38 @@
 package parser
 
 import (
+	"net"
 	"net/url"
 	"strings"
 )
 
+// EnsureScheme 为缺协议头的订阅地址补全 scheme。
+//
+// 语义必须与 -validate 保持一致（validate.checkInputs 也用 https:// 补齐后检查）：
+//   - 本机地址（127.0.0.1 / localhost / [::1]）保持 http，方便本地面板与自建订阅；
+//   - 其余一律 https——订阅 URL 普遍带 token，默认 http 会让凭据明文过链路；
+//     确实只有 http 的站点请在配置里显式写 http://。
 func EnsureScheme(s string) string {
 	s = strings.TrimSpace(s)
 	if strings.Contains(s, "://") {
 		return s
 	}
 
-	if strings.HasPrefix(s, "127.0.0.1") || strings.HasPrefix(s, "localhost") {
+	host := s
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	} // 去掉 :端口 再判断，避免 localhost:8080 与 127.0.0.1 的写法差异
+	hostPort := host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") || host == "::1" ||
+		strings.HasPrefix(strings.TrimPrefix(hostPort, "["), "127.") {
 		return "http://" + s
 	}
 
-	// Github 默认 HTTPS
-	if strings.HasPrefix(s, "raw.githubusercontent.com/") || strings.HasPrefix(s, "github.com/") {
-		return "https://" + s
-	}
-
-	return "http://" + s
+	return "https://" + s
 }
 
 // CleanURL 清洗 URL，移除首尾空白及尾部常见的误复制标点符号

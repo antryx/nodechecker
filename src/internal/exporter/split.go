@@ -28,6 +28,10 @@ type SplitResult struct {
 	Files      []SplitFile
 	OutputDir  string // 拆分文件所在目录
 	TotalFiles int
+	// 以下两个计数用于区分「导出链路坏了」与「个别来源本来就没有节点」：
+	// 前者是真错误（退出码非零），后者只提示、不否定其余来源的成功结果。
+	WriteFailures int // CSV 写盘失败 / 输出路径冲突
+	EmptySources  int // 来源拉取或解析失败、没有节点可导出
 }
 
 // WriteSplitBySource 按订阅源把结果拆成多份 CSV：每个订阅链接 / 本地文件各一份，
@@ -161,14 +165,21 @@ func WriteSplitBySource(
 		res.Files = append(res.Files, f)
 	}
 
-	failed := 0
 	for _, f := range res.Files {
-		if f.Err != nil || f.Skipped != "" {
-			failed++
+		switch {
+		case f.Err != nil:
+			res.WriteFailures++
+		case f.Skipped != "":
+			res.EmptySources++
 		}
 	}
-	if failed > 0 {
-		return res, fmt.Errorf("%d 个来源未能导出（详见上方输出；旧 CSV 不代表本次结果）", failed)
+	// 真写盘错误必须失败；「来源为空 / 拉取失败」是可预期的降级：
+	// 只要还有别的来源成功导出，就不该把整轮结果标记为失败（旧行为会让一份机场挂掉连带 9 份正常 CSV 变成退出码 1）。
+	if res.WriteFailures > 0 {
+		return res, fmt.Errorf("%d 份 CSV 写入失败（详见上方输出；旧 CSV 不代表本次结果）", res.WriteFailures)
+	}
+	if res.TotalFiles == 0 && res.EmptySources > 0 {
+		return res, fmt.Errorf("%d 个来源均未解析到节点，没有可导出的 CSV", res.EmptySources)
 	}
 	return res, nil
 }
@@ -197,6 +208,9 @@ func PrintSplitSummary(res *SplitResult) {
 		return
 	}
 	fmt.Printf("[完成] %d 份 CSV → %s\n", res.TotalFiles, res.OutputDir)
+	if res.EmptySources > 0 && res.TotalFiles > 0 {
+		fmt.Printf("[提示] 另有 %d 个来源没有可用节点，已跳过（其余来源结果不受影响）\n", res.EmptySources)
+	}
 	for i, f := range res.Files {
 		switch {
 		case f.Err != nil:

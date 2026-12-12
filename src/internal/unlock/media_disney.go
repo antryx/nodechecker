@@ -390,9 +390,8 @@ func classifyDisneyErrAtom(code, desc, msg string) string {
 		c == "validation-error" || c == "graphql-parse-failed" || c == "graphql-validation-failed" || strings.HasPrefix(c, "invalid-") {
 		return "bad_request"
 	}
-	if c == "" && d == "" && m == "" {
-		return "other"
-	}
+	// 到这里说明既不是位置拒绝、限流，也不是可归类的鉴权/请求错误；
+	// 空值与未知值都落到 other（rank 1），由上层用 worseDisneyErr 取最严重者。
 	return "other"
 }
 
@@ -1350,9 +1349,9 @@ func probeDisneyWeb(ctx context.Context, cli *http.Client) disneyWebProbe {
 		if res.truncated && len(res.body) == maxDisneyWebBody {
 			// 首页前 512 KiB 通常已含 head/bootstrap；截断只记诊断，不把残缺文案当强证据。
 			parseDisneyWebBody(res.body, &p)
-			if p.strongUnavailable() || p.regionCC != "" {
-				p.visibleDeny = p.visibleDeny && !res.truncated
-			}
+			// 正文已被读满上限截断：残缺文案不足以支撑「可见拒绝」这一强证据，
+			// 显式清零（而不是写一个恒为 false 的表达式），保留 unavailPath 等结构性证据。
+			p.visibleDeny = false
 		} else {
 			parseDisneyWebBody(res.body, &p)
 		}
