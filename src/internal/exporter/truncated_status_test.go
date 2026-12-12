@@ -11,8 +11,8 @@ import (
 	"github.com/antryx/nodechecker/internal/tester"
 )
 
-// 预算截断的节点状态列：仍是「正常」，但必须注明超出单节点总预算及未完成的阶段
-func TestStatusColumnExplainsBudgetTruncation(t *testing.T) {
+// 预算截断等诊断信息不写入 CSV 状态备注列。
+func TestCSVOmitsStatusNotesForTruncatedRows(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "budget.csv")
 	cfg.Unlock.Enabled = false
@@ -35,23 +35,16 @@ func TestStatusColumnExplainsBudgetTruncation(t *testing.T) {
 	if err != nil || len(rows) != 4 {
 		t.Fatalf("csv parse failed: rows=%d err=%v", len(rows), err)
 	}
-	statusIdx := -1
-	for i, h := range rows[0] {
+	for _, h := range rows[0] {
 		if h == "状态备注" {
-			statusIdx = i
+			t.Fatalf("CSV must not include the status notes column: %v", rows[0])
 		}
 	}
-	if statusIdx < 0 {
-		t.Fatalf("status column missing: %v", rows[0])
-	}
-	want := []string{
-		"正常",
-		"正常（超出单节点总预算：带宽测速未完成）",
-		"正常（超出单节点总预算：后续阶段未完成）",
-	}
-	for i, w := range want {
-		if got := rows[i+1][statusIdx]; got != w {
-			t.Errorf("row %d status = %q, want %q", i+1, got, w)
+	for _, row := range rows[1:] {
+		for _, cell := range row {
+			if strings.Contains(cell, "超出单节点总预算") || strings.Contains(cell, "正常（") {
+				t.Errorf("CSV leaked status diagnostics: %q", cell)
+			}
 		}
 	}
 }

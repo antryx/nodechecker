@@ -1,9 +1,7 @@
 package exporter
 
 import (
-	"context"
 	"encoding/csv"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -210,10 +208,13 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	}
 
 	headers, row := rows[0], rows[1]
+	if slices.Contains(headers, "状态备注") {
+		t.Fatalf("CSV must not include the status notes column: %v", headers)
+	}
 	metaCols := map[string]bool{
 		"节点": true, "协议": true, "入口地址": true, "带宽(MB/s)": true,
 		"TTFB(ms)": true, "P95(ms)": true, "地区": true, "落地IP": true,
-		"核心归属": true, "接入用途": true, "IP标签": true, "状态备注": true,
+		"核心归属": true, "接入用途": true, "IP标签": true,
 	}
 	checked := 0
 	for i, h := range headers {
@@ -301,106 +302,6 @@ func TestWriteCSVDeduplicatesPlatformAliases(t *testing.T) {
 	}
 }
 
-func TestCSVStatusDistinguishesZeroBandwidthFailure(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "status.csv")
-	cfg.Output.IncludeStatusColumn = true
-	cfg.Unlock.Enabled = false
-
-	reports := []tester.NodeReport{
-		{Index: 1, Name: "normal", Type: "ss", Alive: true, Region: "US", BandwidthMBps: 5.0},
-		{Index: 2, Name: "zero-speed", Type: "ss", Alive: true, Region: "NL", BandwidthMBps: 0, SpeedFailed: true},
-		{Index: 3, Name: "truncated", Type: "ss", Alive: true, Region: "JP", BandwidthMBps: 0, Truncated: true, TruncatedStage: "带宽测速", SpeedFailed: true},
-	}
-	p, err := WriteCSVToPath(cfg, reports, cfg.Output.CSVFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(b), "\xEF\xBB\xBF"))).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	statusIdx := slices.Index(rows[0], "状态备注")
-	if statusIdx < 0 {
-		t.Fatalf("missing 状态备注 column: %v", rows[0])
-	}
-	if rows[1][statusIdx] != "正常" {
-		t.Errorf("normal status = %q", rows[1][statusIdx])
-	}
-	if rows[2][statusIdx] != "正常（测速失败/带宽为0）" {
-		t.Errorf("zero-speed status = %q", rows[2][statusIdx])
-	}
-	if rows[3][statusIdx] != "正常（超出单节点总预算：带宽测速未完成）" {
-		t.Errorf("truncated status = %q", rows[3][statusIdx])
-	}
-}
-
-func TestAliveStatusSummarizesUncertainUnlocks(t *testing.T) {
-	cfg := config.DefaultConfig()
-	outPath := filepath.Join(t.TempDir(), "uncertain.csv")
-	cfg.Output.CSVFile = outPath
-	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "ip_badges", "netflix", "youtube", "gemini", "tiktok", "bahamut"}
-
-	// 模拟 DE VLESS-14：大部分平台未确认，ip_usage=未知、ip_badges=-
-	unlocks := map[string]unlock.Result{
-		"netflix":   {Status: unlock.StatusUnlocked, Region: "DE"},
-		"youtube":   {Status: unlock.StatusError, Reason: "timeout", Err: context.DeadlineExceeded},
-		"gemini":    {Status: unlock.StatusError, Reason: "bot_detected"},
-		"tiktok":    {Status: unlock.StatusError, Err: errors.New("dial: connection reset by peer")},
-		"bahamut":   {Status: unlock.StatusError, Reason: "insufficient_evidence"},
-		"ip_native": {Status: unlock.StatusError, RawValue: "原生 IP"},
-		"ip_usage":  {Status: unlock.StatusError, RawValue: "未知"},
-		"ip_badges": {Status: unlock.StatusError, RawValue: "-"},
-	}
-	reports := []tester.NodeReport{
-		{Index: 1, Name: "mostly-unknown", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 0.08, Unlocks: unlocks},
-		{Index: 2, Name: "all-confirmed", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 5.0, Unlocks: map[string]unlock.Result{
-			"netflix":   {Status: unlock.StatusLocked},
-			"youtube":   {Status: unlock.StatusUnlocked, Region: "DE"},
-			"gemini":    {Status: unlock.StatusUnlocked},
-			"tiktok":    {Status: unlock.StatusLocked},
-			"bahamut":   {Status: unlock.StatusLocked},
-			"ip_native": {Status: unlock.StatusUnlocked, RawValue: "原生 IP"},
-			"ip_usage":  {Status: unlock.StatusUnlocked, RawValue: "住宅 IP"},
-			"ip_badges": {Status: unlock.StatusUnlocked, RawValue: "无"},
-		}},
-	}
-	p, err := WriteCSVToPath(cfg, reports, outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(b), "\xEF\xBB\xBF"))).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	idx := slices.Index(rows[0], "状态备注")
-	if idx < 0 {
-		t.Fatalf("missing 状态备注: %v", rows[0])
-	}
-	want1 := "正常（解锁未确认 4/5：超时1 风控1 请求失败1 证据不足1；IP情报未确认）"
-	if rows[1][idx] != want1 {
-		t.Errorf("mostly-unknown status = %q, want %q", rows[1][idx], want1)
-	}
-	if rows[2][idx] != "正常" {
-		t.Errorf("all-confirmed status = %q, want 正常", rows[2][idx])
-	}
-	// 单元格本身 √/×/- 语义不变
-	ytIdx := slices.Index(rows[0], "YouTube")
-	nfIdx := slices.Index(rows[0], "Netflix")
-	if rows[1][ytIdx] != "-" || rows[1][nfIdx] != "√ DE" && rows[1][nfIdx] != "√DE" && !strings.HasPrefix(rows[1][nfIdx], "√") {
-		t.Errorf("cell semantics changed: youtube=%q netflix=%q", rows[1][ytIdx], rows[1][nfIdx])
-	}
-}
-
 func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 	platforms := []string{"ip_native", "chatgpt_web", "chatgpt_android", "gemini", "claude", "youtube", "tiktok", "netflix", "bilibili_tw"}
 	reports := []tester.NodeReport{
@@ -469,34 +370,33 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 
 	wantOn := map[string][3]string{
 		"ip_native":       {"原生 IP", "-", "-"},
-		"chatgpt_web":     {"√ DE", "√(风控未验证) IT", "-"},
-		"chatgpt_android": {"√(地区支持) DE", "-", "-"},
+		"chatgpt_web":     {"√ DE", "√ IT", "-"},
+		"chatgpt_android": {"√ DE", "-", "-"},
 		"gemini":          {"√ DE", "-", "-"},
-		"claude":          {"√(风控未验证)", "-", "-"},
+		"claude":          {"√", "-", "-"},
 		"youtube":         {"√", "-", "-"},
 		"tiktok":          {"√ AT", "×", "-"},
-		"netflix":         {"√(仅自制) DE", "√(仅自制)", "-"},
+		"netflix":         {"√ DE", "√", "-"},
 		"bilibili_tw":     {"×", "-", "-"},
 	}
 	wantOff := map[string][3]string{
 		"ip_native":       {"原生 IP", "-", "-"},
-		"chatgpt_web":     {"√", "√(风控未验证)", "-"},
-		"chatgpt_android": {"√(地区支持)", "-", "-"},
+		"chatgpt_web":     {"√", "√", "-"},
+		"chatgpt_android": {"√", "-", "-"},
 		"gemini":          {"√", "-", "-"},
-		"claude":          {"√(风控未验证)", "-", "-"},
+		"claude":          {"√", "-", "-"},
 		"youtube":         {"√", "-", "-"},
 		"tiktok":          {"√", "×", "-"},
-		"netflix":         {"√(仅自制)", "√(仅自制)", "-"},
+		"netflix":         {"√", "√", "-"},
 		"bilibili_tw":     {"×", "-", "-"},
 	}
 	header := map[string]string{
 		"ip_native": "核心归属", "chatgpt_web": "ChatGPT网页", "chatgpt_android": "ChatGPT安卓",
-		"gemini": "Gemini", "claude": "Claude", "youtube": "YouTube", "tiktok": "TikTok",
+		"gemini": "Gemini", "claude": "Claude", "youtube": "YouTube Premium", "tiktok": "TikTok",
 		"netflix": "Netflix", "bilibili_tw": "B站台湾",
 	}
-	statusIdx := slices.Index(rowsOn[0], "状态备注")
-	if statusIdx < 0 {
-		t.Fatalf("missing 状态备注: %v", rowsOn[0])
+	if slices.Contains(rowsOn[0], "状态备注") {
+		t.Fatalf("CSV must not include the status notes column: %v", rowsOn[0])
 	}
 	for id, want := range wantOn {
 		col := slices.Index(rowsOn[0], header[id])
@@ -513,13 +413,5 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 			}
 		}
 	}
-	// 地区展示不得改变存活/状态备注判定。
-	for r := 1; r < len(rowsOn); r++ {
-		if rowsOn[r][statusIdx] != rowsOff[r][statusIdx] {
-			t.Errorf("row%d status note changed by region display: on=%q off=%q", r, rowsOn[r][statusIdx], rowsOff[r][statusIdx])
-		}
-	}
-	if !strings.Contains(rowsOn[2][statusIdx], "风控1") || !strings.Contains(rowsOn[2][statusIdx], "证据不足1") {
-		t.Errorf("it-mixed status note = %q", rowsOn[2][statusIdx])
-	}
+
 }

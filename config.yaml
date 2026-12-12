@@ -128,7 +128,7 @@ speedtest:
   skip_if_dead: true
 
 # ------------------------------------------------------------------------------
-# 5. 流媒体、AI 解锁与 IP 情报检测配置（默认启用 16 项检测器）
+# 5. 流媒体、AI 解锁与 IP 情报检测配置（默认启用 15 项检测器）
 # 可运行 `node-checker -list-platforms` 查看完整内置平台清单
 # ------------------------------------------------------------------------------
 unlock:
@@ -156,19 +156,18 @@ unlock:
     - "ip_badges"       # 风险标签：代理 / Tor / 托管 / 高危滥用等
 
     # --- AI 平台 ---
-    - "chatgpt_web"       # ChatGPT网页：合规+边缘地区一致且匿名会话通过为 √；网页被403/验证/限流为 -(风控)；会话未核实为 √(风控未验证)
-    - "chatgpt_android"   # ChatGPT安卓：状态接口正常且地区有效为 √(地区支持)，未验证登录与设备完整性；明确地区/IP限制为 ×
-    - "chatgpt_ios"       # ChatGPT_iOS：同安卓，健康+有效地区为 √(地区支持)；状态不明/验证/地区缺失或冲突为 -
+    - "chatgpt_web"       # ChatGPT网页：合规+边缘地区一致且匿名会话通过为 √；网页被403/验证/限流为 -(风控)；会话探测未完成但基础访问可达仍为 √
+    - "chatgpt_android"   # ChatGPT安卓：状态接口正常且地区有效为 √（可附地区码；不检查登录与设备完整性）；明确地区/IP限制为 ×
+    - "chatgpt_ios"       # ChatGPT_iOS：同安卓，健康+有效地区为 √；状态不明/验证/地区缺失或冲突为 -
     - "gemini"            # Gemini
     - "claude"           # Claude
 
     # --- 流媒体与综合平台 ---
-    - "youtube"          # YouTube (页面证据不足时为 -；无会员时标记 √(无会员))
+    - "youtube"          # YouTube Premium (页面证据不足时为 -；无会员时标记 √(无会员))
     - "tiktok"           # TikTok：水合 app-context 访问地区+内容 scope 为 √；同站阻断或受限区获独立印证为 ×；登录墙/空壳/验证为 -
     - "netflix"           # Netflix
     - "bilibili_hkmctw"  # B站港澳台
     - "bilibili_tw"      # B站台湾
-    - "spotify"          # Spotify
     - "disney"            # Disney+
     - "bahamut"          # 巴哈姆特动画疯
 
@@ -225,8 +224,6 @@ output:
   include_server_column: false
   # 是否输出节点“落地IP”列
   include_ip_column: false
-  # 是否在最右侧附加“状态备注”列（用于排查握手错误原因）
-  include_status_column: true
 
   # —— 多订阅批量测速时的导出方式 ——
   # 每个订阅链接 / 本地文件始终单独导出一份 CSV，不生成合并总表。
@@ -238,7 +235,7 @@ output:
   # 解锁成功与失败符号
   unlocked_symbol: "√"
   locked_symbol: "×"
-  # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"、"√(仅自制) DE"、"√(地区支持) JP"）。
+  # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"）。
   # 仅展示 TikTok / ChatGPT / Gemini / Netflix 等平台自身响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
   # 设为 false 可恢复只输出 √ / √(备注) / × / -。
   show_unlock_region: true

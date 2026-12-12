@@ -140,10 +140,9 @@ type OutputConfig struct {
 	IncludeTypeColumn   bool   `yaml:"include_type_column"`   // 是否输出“类型”列（如 vless, anytls, hysteria2, ss）
 	IncludeServerColumn bool   `yaml:"include_server_column"` // 是否输出“入口地址”列（server:port）
 	IncludeIPColumn     bool   `yaml:"include_ip_column"`     // 是否输出“落地IP”列
-	IncludeStatusColumn bool   `yaml:"include_status_column"` // 是否在末尾输出“状态/备注”列（便于排查握手/解析错误）
 	UnlockedSymbol      string `yaml:"unlocked_symbol"`       // 解锁成功前缀符号（默认 "√"）
 	LockedSymbol        string `yaml:"locked_symbol"`         // 未解锁/不可用符号（默认 "×"）
-	ShowUnlockRegion    bool   `yaml:"show_unlock_region"`    // 解锁成功时附平台访问者证据支持的 ISO-2 地区（如 "√ US"、"√(仅自制) DE"；无独立来源时不附）
+	ShowUnlockRegion    bool   `yaml:"show_unlock_region"`    // 解锁成功时附平台访问者证据支持的 ISO-2 地区（如 "√ US"；无独立来源时不附）
 
 	// SplitSubdir 拆分导出时的子目录名（为空表示与报表同目录）
 	SplitSubdir string `yaml:"split_subdir"`
@@ -209,7 +208,7 @@ func DefaultConfig() *Config {
 				"gemini", "claude",
 				"youtube", "tiktok", "netflix",
 				"bilibili_hkmctw", "bilibili_tw",
-				"spotify", "disney", "bahamut",
+				"disney", "bahamut",
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
 			IPApiURL: DefaultIPAPIURL,
@@ -242,7 +241,6 @@ func DefaultConfig() *Config {
 			IncludeTypeColumn:   true,
 			IncludeServerColumn: false,
 			IncludeIPColumn:     false,
-			IncludeStatusColumn: true,
 			UnlockedSymbol:      "√",
 			LockedSymbol:        "×",
 			ShowUnlockRegion:    true,

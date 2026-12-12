@@ -46,13 +46,14 @@ type Result struct {
 	Err          error
 }
 
-// FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(仅自制)"），不带地区。
+// FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(无会员)"），不带地区。
 func (r Result) FormatCell(unlockedSym, lockedSym string) string {
 	return r.FormatCellWithRegion(unlockedSym, lockedSym, false)
 }
 
 // FormatCellWithRegion 在 showRegion 为 true 时，对「解锁且地区来自平台访问者证据」的结果
-// 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(仅自制) DE"、"√(地区支持) JP"）。
+// 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(无会员) DE"）。
+// "地区支持"、"风控未验证" 与 "仅自制" 不作为 CSV 单元格备注输出。
 // × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
 func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion bool) string {
 	if r.RawValue != "" {
@@ -66,9 +67,13 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 	}
 	var sb strings.Builder
 	sb.WriteString(unlockedSym)
-	if r.Note != "" {
+	note := r.Note
+	if note == "地区支持" || note == "风控未验证" || note == "仅自制" {
+		note = ""
+	}
+	if note != "" {
 		sb.WriteByte('(')
-		sb.WriteString(r.Note)
+		sb.WriteString(note)
 		sb.WriteByte(')')
 	}
 	if showRegion {
@@ -84,7 +89,6 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 //   - 接受：TikTok app-context / SIGI AppContext、OpenAI 合规接口与 ChatGPT 服务边缘、
 //     Gemini 页面政策地区（ISO-3 精确转 ISO-2）、Netflix 页面请求国家或同源地区 URL、
 //     YouTube /premium 主地区或经 Google 平台自识别（sw.js_data / policies）印证的地区、
-//     Spotify 只读注册校验国家、Accounts geoLocationCountryCode 或受印证的匿名网页市场、
 //     B站限定番剧已解锁且同节点 x/web-interface/zone 自识别落入对应 HK/MO/TW 范围、
 //     Disney+ BAM 匿名设备会话自报国家（含同次签发的匿名授权）。
 //   - 排除：未注明来源的历史结果、Claude API/网页（Region 取自落地国或边缘 loc）、
@@ -106,9 +110,6 @@ func (r Result) csvViewerRegion() string {
 		"youtube_premium", "youtube_premium+sw", "youtube_premium+gpol", "youtube_premium+sw+gpol",
 		"youtube_premium_secondary+sw", "youtube_premium_secondary+gpol", "youtube_premium_secondary+sw+gpol",
 		"youtube_sw+gpol",
-		"spotify_signup_api", "spotify_signup_api+accounts", "spotify_signup_api+web",
-		"spotify_signup_api+accounts+web", "spotify_accounts+api", "spotify_web_market+api",
-		"spotify_web_market+accounts", "spotify_web_market",
 		"disney_bam_session", "disney_bam_session+pub", "disney_bam_session+web", "disney_bam_session+pub+web":
 	default:
 		return ""
@@ -186,8 +187,7 @@ func normalizeUncertainReason(r Result) string {
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
 		"static_region", "static_region_inconclusive", "missing_country",
 		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
-		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon",
-		"spotify_truncated":
+		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon":
 		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
 		// 等描述词被误判成风控。
 		return "insufficient_evidence"
@@ -816,6 +816,21 @@ func parseCFTraceLoc(body []byte) string {
 		}
 	}
 	return ""
+}
+
+// orNone 与 orDash 为结构化诊断字段提供稳定占位符；媒体检测器共用。
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
+func orDash(cc string) string {
+	if validISOAlpha2(cc) {
+		return strings.ToUpper(cc)
+	}
+	return "-"
 }
 
 // validISOAlpha2 要求代码精确等于 ISO 3166-1 alpha-2，排除 ByName 模糊别名

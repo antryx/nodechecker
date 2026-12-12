@@ -511,7 +511,7 @@ func isTimeoutErr(err error) bool {
 
 // detectChatGPTWeb 检测 ChatGPT 网页端：地区合规 + chatgpt.com 匿名会话边缘核验。
 //   - √：地区受支持且匿名会话接口返回合法 JSON（仍未验证账号登录/订阅）。
-//   - √(风控未验证)：地区受支持，但会话端点漂移（仅首页可达）或瞬时失败，未完成网页风控核验。
+//   - √：地区受支持，但会话端点未确认；此差异保留在诊断信息中，不在 CSV 单元格显示备注。
 //   - -（风控）：地区受支持，但 chatgpt.com 会话/首页明确返回 403 验证、WAF 拒绝或 429 限流。
 //   - ×：OpenAI 明确返回不支持国家/地区、合规国家在不支持名单或明确 IP/代理限制。
 func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
@@ -620,8 +620,8 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 }
 
 // detectChatGPTMobile 检测移动端状态接口并结合共享地区证据分级。
-// server_status/v1 只证明平台边缘健康与地区可用，不等于通过登录风控或
-// Play Integrity / App Attest 设备校验，因此通过时明确括注「地区支持」。
+// server_status/v1 证明平台边缘健康且地区可用；不检查登录或
+// Play Integrity / App Attest 设备校验。CSV 按用户关心的访问结果显示为 √。
 func detectChatGPTMobile(ctx context.Context, env *SharedEnv, statusURL string, headers map[string]string) Result {
 	regCh := make(chan chatGPTRegionEvidence, 1)
 	go func() { regCh <- env.assessChatGPTRegion(ctx) }()
