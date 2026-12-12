@@ -1,6 +1,6 @@
 module github.com/antryx/nodechecker
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/andybalholm/brotli v1.3.0
@@ -11,7 +11,7 @@ require (
 	github.com/metacubex/mihomo v1.19.34
 	github.com/metacubex/utls v1.9.0-alpha.1
 	github.com/samber/lo v1.53.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/text v0.44.0
 	gopkg.in/yaml.v3 v3.0.1
 )
