@@ -34,7 +34,7 @@ func init() {
 	})
 	Register(PlatformDef{
 		ID:         "youtube",
-		ColumnName: "YouTube",
+		ColumnName: "YouTube Premium",
 		Category:   "Global",
 		Detect:     detectYouTube,
 	})
@@ -43,12 +43,6 @@ func init() {
 		ColumnName: "TikTok",
 		Category:   "Global",
 		Detect:     detectTikTok,
-	})
-	Register(PlatformDef{
-		ID:         "spotify",
-		ColumnName: "Spotify",
-		Category:   "Global",
-		Detect:     detectSpotify,
 	})
 }
 
@@ -122,7 +116,7 @@ func netflixProbeTokens(probes []netflixTitleProbe) string {
 
 // detectNetflix 以公开影片页面为证据判断可用性，不代表实际登录与播放一定成功。
 //   - 任一授权片通过（非通用 og:title + 绑定该 ID 的 og:url/canonical，且无软不可用标记）→ √；
-//   - 授权片池均明确不可用（404 / Oh no! / nsez-403），自有片池任一片通过 → √(仅自制)；
+//   - 授权片池均明确不可用（404 / Oh no! / nsez-403），自有片池任一片通过 → √（CSV 不区分片源类型）；
 //   - 两轮全部探针均为 Netflix 阻断（nsez-403）→ ×；
 //   - 证据矛盾、响应不完整或传输失败 → -，不冒充限制或解锁。
 func detectNetflix(ctx context.Context, env *SharedEnv) Result {

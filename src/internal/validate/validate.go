@@ -451,9 +451,6 @@ func checkOutput(res *Result, cfg *config.Config) {
 	if !o.UTF8BOM {
 		res.add(LevelWarn, "output.utf8_bom", "已关闭 UTF-8 BOM，Windows 下用 Excel 双击打开很可能中文乱码", "保持 utf8_bom: true")
 	}
-	if o.IncludeStatusColumn {
-		res.add(LevelInfo, "output.include_status_column", "已开启「状态备注」列，报表会更啰嗦但便于排查失败原因", "对外分享时可关闭")
-	}
 	if o.UnlockedSymbol == o.LockedSymbol {
 		res.add(LevelError, "output.unlocked_symbol", "解锁与锁定的符号相同，报表将无法区分", "保持默认 √ 与 ×")
 	}

@@ -203,10 +203,8 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 				t.Fatalf("locked cell=%q", cell)
 			case tc.wantStatus == StatusError && cell != "-":
 				t.Fatalf("uncertain cell=%q", cell)
-			case tc.wantNote != "" && cell != "√("+tc.wantNote+")":
-				t.Fatalf("noted cell=%q", cell)
-			case tc.wantStatus == StatusUnlocked && tc.wantNote == "" && cell != "√":
-				t.Fatalf("full pass cell=%q", cell)
+			case tc.wantStatus == StatusUnlocked && cell != "√":
+				t.Fatalf("unlocked cell=%q", cell)
 			}
 		})
 	}
@@ -276,7 +274,7 @@ func TestChatGPTMobileRequiresRegionAndLabelsTier(t *testing.T) {
 			if got.Status != StatusUnlocked || got.Note != "地区支持" || got.Region != "JP" || got.Reason != "mobile_region_ok" {
 				t.Fatalf("unexpected mobile tier: %+v", got)
 			}
-			if cell := got.FormatCell("√", "×"); cell != "√(地区支持)" {
+			if cell := got.FormatCell("√", "×"); cell != "√" {
 				t.Fatalf("cell=%q", cell)
 			}
 			mu.Lock()

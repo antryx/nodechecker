@@ -220,31 +220,12 @@ func TestChatGPTWebRequiresRestrictionEvidence(t *testing.T) {
 
 func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 	for name, fn := range map[string]func(context.Context, *SharedEnv) Result{
-		"Gemini": detectGemini, "Spotify": detectSpotify,
+		"Gemini":     detectGemini,
 		"BilibiliHK": detectBilibiliHKMCTW, "BilibiliTW": detectBilibiliTW,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				writeSpotify := func() {
-					switch {
-					case r.Host == "spclient.wg.spotify.com":
-						w.Header().Set("Content-Type", "application/json")
-						_, _ = io.WriteString(w, `{"status":1,"country":"US"}`)
-					case r.Host == "accounts.spotify.com":
-						_, _ = io.WriteString(w, `<meta id="bootstrap-data" sp-bootstrap-data='{"geoLocationCountryCode":"US"}'>`)
-					case r.URL.Path == "/premium/":
-						w.Header().Set("Location", "https://www.spotify.com/us/premium")
-						w.WriteHeader(http.StatusFound)
-					default:
-						_, _ = io.WriteString(w, `<html><head><title>Spotify Premium</title></head><body></body></html>`)
-					}
-				}
-				if name == "Spotify" && r.Host == "www.spotify.com" && r.URL.Path != "/premium/" {
-					// 仅首跳之后的同站第二跳立即返回，避免第二跳再睡 10.5s；首跳与 API/Accounts 均受慢路径与 ctx 控制。
-					writeSpotify()
-					return
-				}
 				if name == "BilibiliHK" || name == "BilibiliTW" {
 					// 首波主 ep 的 season / spi / zone 走可取消 10.5s 慢路径；播放页、playurl 与后续波样本即时返回，
 					// 既验证短 ctx 取消与无内层硬超时，又避免多波串行各睡 10.5s 超出 13s 外层预算。
@@ -265,11 +246,7 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 				}
 				select {
 				case <-time.After(10500 * time.Millisecond):
-					if name == "Spotify" {
-						writeSpotify()
-					} else {
-						w.WriteHeader(http.StatusOK)
-					}
+					w.WriteHeader(http.StatusOK)
 				case <-r.Context().Done():
 				}
 			}))
@@ -300,7 +277,7 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 
 func TestAuditAmbiguousHTTPStatusIsNotLocked(t *testing.T) {
 	for _, detect := range []func(context.Context, *SharedEnv) Result{
-		detectBilibiliHKMCTW, detectYouTube, detectSpotify,
+		detectBilibiliHKMCTW, detectYouTube,
 	} {
 		env, close := localEnv(t, 429, "rate limited")
 		got := detect(context.Background(), env)
