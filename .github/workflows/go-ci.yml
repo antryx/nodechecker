@@ -175,6 +175,11 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 必须固定到本次 dispatch 的 SHA：workflow_dispatch 按 --ref 取 workflow 定义，
+          # 但 checkout 默认取分支最新提交，两者可能不是同一份代码，
+          # 会让「远程执行」的结果对应到错的提交（行号/结论都对不上）。
+          ref: ${{ github.sha }}
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
