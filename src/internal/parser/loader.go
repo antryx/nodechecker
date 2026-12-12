@@ -21,7 +21,6 @@ import (
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/goccy/go-json"
-	"github.com/goccy/go-yaml"
 	"github.com/metacubex/mihomo/common/convert"
 )
 
@@ -371,7 +370,7 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 
 	// 3. 尝试结构化 YAML / JSON（Clash YAML、Sing-Box JSON、Xray JSON、SIP008 JSON 等）
 	var generic any
-	if looksStructured(data) && yaml.Unmarshal(data, &generic) == nil {
+	if looksStructured(data) && safeYAMLUnmarshal(data, &generic) == nil {
 		switch val := generic.(type) {
 		case map[string]any:
 			var entries []NodeEntry
@@ -699,7 +698,7 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		// D. 单行 JSON / YAML Flow 对象（如 `{name: ..., type: vless, ...}` 或 Xray 单行 outbound JSON）
 		if trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
 			var obj map[string]any
-			if yaml.Unmarshal(trimmed, &obj) == nil && len(obj) > 0 {
+			if safeYAMLUnmarshal(trimmed, &obj) == nil && len(obj) > 0 {
 				if _, hasProto := obj["protocol"]; hasProto {
 					if node := convertXrayOutbound(obj); node != nil {
 						entries = append(entries, mapToEntry(node, "", source))
