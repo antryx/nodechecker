@@ -872,16 +872,8 @@ func sizeBucket(n int) string {
 	}
 }
 
-func fmtUnlocked(region string) Result {
-	return Result{Status: StatusUnlocked, Region: strings.ToUpper(strings.TrimSpace(region))}
-}
-
 func fmtLocked() Result {
 	return Result{Status: StatusLocked}
-}
-
-func fmtLockedReason(reason, evidence string) Result {
-	return Result{Status: StatusLocked, Reason: reason, Evidence: evidence}
 }
 
 func fmtErr(err error) Result {
