@@ -574,14 +574,13 @@ func TestMergeUnlockResultsBackfillsWeakEntries(t *testing.T) {
 		"claude":    {Status: unlock.StatusUnlocked, Region: "US"},
 		"ip_native": {RawValue: "原生 IP"},
 		"ip_badges": {RawValue: "无"},
-		"bahamut":   {Status: unlock.StatusUnlocked},
 		"disney":    {Status: unlock.StatusError},
 	}
 	mergeUnlockResults(dst, src)
 	if dst["netflix"].Status != unlock.StatusUnlocked {
 		t.Fatalf("strong result overwritten: %+v", dst["netflix"])
 	}
-	if dst["claude"].Status != unlock.StatusUnlocked || dst["ip_native"].RawValue != "原生 IP" || dst["ip_badges"].RawValue != "无" || dst["bahamut"].Status != unlock.StatusUnlocked {
+	if dst["claude"].Status != unlock.StatusUnlocked || dst["ip_native"].RawValue != "原生 IP" || dst["ip_badges"].RawValue != "无" {
 		t.Fatalf("expected weak/missing entries to backfill: %+v", dst)
 	}
 	if _, ok := dst["disney"]; ok {

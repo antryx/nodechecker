@@ -512,7 +512,6 @@ func suggestPlatform(input string) string {
 		"chatgpt": "chatgpt_web", "gpt": "chatgpt_web", "openai": "chatgpt_web",
 		"disneyplus": "disney", "disney+": "disney",
 		"bilibili": "bilibili_hkmctw", "b站": "bilibili_hkmctw", "bili": "bilibili_hkmctw",
-		"bahamut_anime": "bahamut", "动画疯": "bahamut",
 		"ip": "ip_usage", "ip_type": "ip_usage", "ipcategory": "ip_usage",
 		"youtube_premium": "youtube",
 	}

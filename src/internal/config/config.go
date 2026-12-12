@@ -208,7 +208,7 @@ func DefaultConfig() *Config {
 				"gemini", "claude",
 				"youtube", "tiktok", "netflix",
 				"bilibili_hkmctw", "bilibili_tw",
-				"disney", "bahamut",
+				"disney",
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
 			IPApiURL: DefaultIPAPIURL,

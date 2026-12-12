@@ -41,7 +41,7 @@ func TestFirstStageResultOutcomes(t *testing.T) {
 }
 
 func TestFirstStageRegionalAmbiguousHTTPAndChallenge(t *testing.T) {
-	ids := []string{"bilibili_hkmctw", "bilibili_tw", "bahamut"}
+	ids := []string{"bilibili_hkmctw", "bilibili_tw"}
 	for _, tc := range []struct {
 		name string
 		code int
@@ -213,52 +213,6 @@ func redirectToLocalServer(srv *httptest.Server) func(context.Context, string, s
 	}
 }
 
-func TestBahamutDeviceCookieAndEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		body string
-		want Status
-	}{
-		{"unlocked", `{"animeSn":37783}`, StatusUnlocked},
-		{"empty animeSn", `{"animeSn":0}`, StatusError},
-		{"invalid json", `animeSn`, StatusError},
-		{"geo restriction", `{"error":"很抱歉！本節目因授權因素無法在您的所在地區播放。"}`, StatusLocked},
-		{"ambiguous error", `{"error":"裝置驗證異常"}`, StatusError},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.Path {
-				case "/ajax/getdeviceid.php":
-					http.SetCookie(w, &http.Cookie{Name: "device", Value: "test", Path: "/"})
-					io.WriteString(w, `{"deviceid":"a&b"}`)
-				case "/ajax/token.php":
-					cookie, err := r.Cookie("device")
-					if err != nil || cookie.Value != "test" || r.URL.Query().Get("device") != "a&b" {
-						t.Errorf("device cookie or query missing")
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					io.WriteString(w, tc.body)
-				default:
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			defer srv.Close()
-			tr := srv.Client().Transport.(*http.Transport).Clone()
-			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-			tr.DialContext = redirectToLocalServer(srv)
-			defer tr.CloseIdleConnections()
-			got := detectBahamut(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
-			if got.Status != tc.want {
-				t.Fatalf("got %+v, want status %v", got, tc.want)
-			}
-			if got.Status == StatusUnlocked && got.Region != "" {
-				t.Fatalf("inferred region without service evidence: %+v", got)
-			}
-		})
-	}
-}
-
 func TestFirstStageRegionalDiagnosticReasons(t *testing.T) {
 	for _, tc := range []struct {
 		code   int
@@ -283,85 +237,5 @@ func TestFirstStageRegionalDiagnosticReasons(t *testing.T) {
 		if got.Status != StatusError || got.Reason != tc.reason || got.Outcome() != "unknown" {
 			t.Errorf("code=%d body=%q got=%+v want reason=%s", tc.code, tc.body, got, tc.reason)
 		}
-	}
-}
-
-func TestBahamutHomepageWarmupDynamicSNAndNoOrigin(t *testing.T) {
-	var sawHomepage atomic.Bool
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/":
-			sawHomepage.Store(true)
-			http.SetCookie(w, &http.Cookie{Name: "waf_sess", Value: "ok", Path: "/"})
-			_, _ = io.WriteString(w, `<a href="animeVideo.php?sn=41234">在播新番</a>`)
-		case "/animeVideo.php":
-			http.SetCookie(w, &http.Cookie{Name: "video_sess", Value: "v-ok", Path: "/"})
-			_, _ = io.WriteString(w, `<html>player</html>`)
-		case "/ajax/getdeviceid.php":
-			if r.Header.Get("Origin") != "" || r.Referer() != "https://ani.gamer.com.tw/animeVideo.php?sn=41234" {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			c1, e1 := r.Cookie("waf_sess")
-			c2, e2 := r.Cookie("video_sess")
-			if e1 != nil || c1.Value != "ok" || e2 != nil || c2.Value != "v-ok" {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			_, _ = io.WriteString(w, `{"deviceid":"dev-1"}`)
-		case "/ajax/token.php":
-			if r.Header.Get("Origin") != "" || r.URL.Query().Get("sn") != "41234" {
-				t.Errorf("token request Origin=%q sn=%q, want no Origin and sn=41234", r.Header.Get("Origin"), r.URL.Query().Get("sn"))
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			_, _ = io.WriteString(w, `{"animeSn":0,"message":"本節目僅限台灣地區用戶觀看"}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-	tr := srv.Client().Transport.(*http.Transport).Clone()
-	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	tr.DialContext = redirectToLocalServer(srv)
-	defer tr.CloseIdleConnections()
-
-	got := detectBahamut(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
-	if !sawHomepage.Load() {
-		t.Fatal("expected homepage warmup before AJAX calls")
-	}
-	if got.Status != StatusLocked {
-		t.Fatalf("got %+v, want StatusLocked for Taiwan-only message", got)
-	}
-}
-
-func TestBahamutChallengeFailsFastWithoutSleepingTimeout(t *testing.T) {
-	var ajaxHits atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/ajax/getdeviceid.php" {
-			ajaxHits.Add(1)
-		}
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = io.WriteString(w, "<html><title>Just a moment...</title></html>")
-	}))
-	defer srv.Close()
-	tr := srv.Client().Transport.(*http.Transport).Clone()
-	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	tr.DialContext = redirectToLocalServer(srv)
-	defer tr.CloseIdleConnections()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	start := time.Now()
-	got := detectBahamut(ctx, &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
-	elapsed := time.Since(start)
-	if got.Status != StatusError || got.Reason != "challenge" {
-		t.Fatalf("got %+v, want StatusError/challenge", got)
-	}
-	if elapsed > 1500*time.Millisecond {
-		t.Fatalf("bahamut challenge took too long (%v), expected fail-fast", elapsed)
-	}
-	if hits := ajaxHits.Load(); hits != 1 {
-		t.Fatalf("expected single getdeviceid hit on challenge, got %d", hits)
 	}
 }

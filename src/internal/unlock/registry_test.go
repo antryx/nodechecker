@@ -63,7 +63,7 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 		"chatgpt_web": true, "chatgpt_android": true, "chatgpt_ios": true,
 		"gemini": true, "claude": true, "youtube": true, "tiktok": true,
 		"netflix": true, "disney": true,
-		"bilibili_hkmctw": true, "bilibili_tw": true, "bahamut": true,
+		"bilibili_hkmctw": true, "bilibili_tw": true,
 	}
 	ids := AllPlatformIDs()
 	if len(ids) != len(want) {
@@ -78,8 +78,8 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing platforms: %v", want)
 	}
-	if len(MediaPlatformIDs()) != 12 {
-		t.Fatal("expected 12 media/AI detectors")
+	if len(MediaPlatformIDs()) != 11 {
+		t.Fatal("expected 11 media/AI detectors")
 	}
 	for _, id := range []string{"copilot", "meta_ai", "steam", "youtube_cdn", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
 		if _, ok := GetPlatform(id); ok {

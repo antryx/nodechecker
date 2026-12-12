@@ -22,9 +22,9 @@ inputs:
 
 ## 结果与文件名
 
-默认启用 15 项检测：12 项媒体/AI 解锁检测，以及 `ip_native`、`ip_usage`、`ip_badges` 三项 IP 情报。默认 CSV 为 21 列；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
+默认启用 14 项检测：11 项媒体/AI 解锁检测，以及 `ip_native`、`ip_usage`、`ip_badges` 三项 IP 情报。默认 CSV 为 20 列；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
 
-`output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ AT`、`√ DE`、`√(无会员) RU`、`√(会员未核实) TR`、`√ TR`、`√(网页异常) IT`、`√ HK`、`√(会员未验证) TW`（覆盖 TikTok、ChatGPT 三端、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL、YouTube `/premium` 主地区或经 `sw.js_data`/`policies.google.com` 平台自识别印证的地区、Accounts `geoLocationCountryCode` 或受印证的匿名网页市场，B站限定番剧已解锁且同节点 `x/web-interface/zone` 自识别落入对应 `HK`/`MO`/`TW` 范围，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合，如 `√ IT`、`√ DE`、`√(网页异常) IT`））。`×`、`-`、`核心归属` 等直接取值列不变；Claude（取落地国或边缘 `loc`）、无 `zone` 印证或 `zone` 在范围外的 B站片单标签等无独立访问者地区来源或未注明来源的结果保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不改变解锁判定。设为 `false` 可恢复只输出符号与备注。YouTube 匿名网页结论不验证账号登录、Google Payments 资料国/支付国家核验或实际视频播放。
+`output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ AT`、`√ DE`、`√(无会员) RU`、`√(会员未核实) TR`、`√ TR`、`√(网页异常) IT`、`√ HK`、`√(会员未验证) TW`（覆盖 TikTok、ChatGPT 三端、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL、YouTube `/premium` 主地区或经 `sw.js_data`/`policies.google.com` 平台自识别印证的地区、Accounts `geoLocationCountryCode` 或受印证的匿名网页市场，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合，如 `√ IT`、`√ DE`、`√(网页异常) IT`））。`×`、`-`、`核心归属` 等直接取值列不变；Claude（取落地国或边缘 `loc`）、无 `zone` 印证或 `zone` 在范围外的 B站片单标签等无独立访问者地区来源或未注明来源的结果保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不改变解锁判定。设为 `false` 可恢复只输出符号与备注。YouTube 匿名网页结论不验证账号登录、Google Payments 资料国/支付国家核验或实际视频播放。
 
 订阅配置了 `source_names` 别名时，CSV 使用别名命名；没有别名时只用订阅域名，不包含链接路径或参数。同一次测试中域名或别名相同时会加 `_2`、`_3` 等编号。不同次运行的同名文件可能被覆盖，需要保留历史结果时请先另存。诊断日志会尽量隐藏订阅链接，但仍可能含节点或本机信息，分享前请检查。为防止 Excel/WPS 把恶意节点名当作公式，以 `=`、`+`、`-` 或 `@` 等开头的外部文本可能会添加单引号前缀（单独的 `-` 占位符不变）。
 
