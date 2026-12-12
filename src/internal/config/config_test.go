@@ -67,6 +67,20 @@ func TestMihomoVersionMatchesGoMod(t *testing.T) {
 	}
 }
 
+func TestDefaultPlatformsExcludeOptionalIPIntel(t *testing.T) {
+	cfg := DefaultConfig()
+	if got, want := len(cfg.Unlock.Platforms), 13; got != want {
+		t.Fatalf("默认平台数 = %d，期望只启用 13 项媒体/AI 检测", got)
+	}
+	for _, id := range []string{"ip_native", "ip_usage", "ip_badges"} {
+		for _, configured := range cfg.Unlock.Platforms {
+			if configured == id {
+				t.Errorf("IP 情报平台 %q 应默认关闭", id)
+			}
+		}
+	}
+}
+
 // TestNormalizeEmptyListsAreNonNil 列表字段留空时统一成非 nil 空切片，便于与随包配置整体比对。
 func TestNormalizeEmptyListsAreNonNil(t *testing.T) {
 	cfg := DefaultConfig()

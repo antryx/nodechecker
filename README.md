@@ -22,7 +22,7 @@ inputs:
 
 ## 结果与文件名
 
-默认启用全部 16 项检测器：3 项 IP 归属和 13 项媒体/AI 解锁，CSV 默认包含 23 列。可在 `config.yaml` 中注释不需要的检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，旧配置中若仍列出这些平台，`-validate` 会发出已移除警告，运行时忽略这些项，请从配置中删除。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
+默认启用 13 项媒体/AI 解锁检测；3 项 IP 情报（`ip_native`、`ip_usage`、`ip_badges`）默认关闭，按需加入 `unlock.platforms` 后才会查询第三方情报源。当前默认 CSV 为 20 列；启用 IP 情报会增加 3 列和额外外部请求。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，旧配置中若仍列出这些平台，`-validate` 会发出已移除警告，运行时忽略这些项，请从配置中删除。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
 
 `output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ AT`、`√ DE`、`√(地区支持) JP`、`√(仅自制) IT`、`√(无会员) RU`、`√(会员未核实) TR`、`√ TR`、`√(注册未核实) CA`、`√(网页异常) IT`、`√ HK`、`√(会员未验证) TW`（覆盖 TikTok、ChatGPT 三端、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL、YouTube `/premium` 主地区或经 `sw.js_data`/`policies.google.com` 平台自识别印证的地区、Spotify 只读注册校验国家、Accounts `geoLocationCountryCode` 或受印证的匿名网页市场，B站限定番剧已解锁且同节点 `x/web-interface/zone` 自识别落入对应 `HK`/`MO`/`TW` 范围，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合，如 `√ IT`、`√ DE`、`√(网页异常) IT`））。`×`、`-`、`核心归属` 等直接取值列不变；Claude（取落地国或边缘 `loc`）、无 `zone` 印证或 `zone` 在范围外的 B站片单标签等无独立访问者地区来源或未注明来源的结果保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不影响「状态备注」统计。设为 `false` 可恢复只输出符号与备注。YouTube 匿名网页结论不验证账号登录、Google Payments 资料国/支付国家核验或实际视频播放。
 
@@ -81,4 +81,4 @@ sha256sum -c node-checker-windows.zip.sha256
 
 ## 隐私与流量提示
 
-检测时会访问第三方服务，出口 IP 会暴露给相应服务。IP 查询为多源并发：ip-api.com 免费 HTTP 接口（未加密，可能被链路观察或篡改）与 ipinfo.io 免费 HTTPS 接口（加密、无需 key、约 5 万次/月，默认开启）并行查询、互相印证；另有 ippure、RIPEstat WHOIS，以及在前述来源未给出欺诈分数时兜底抓取的 scamalytics.com IP 页面。ip-api 结果不应作为高可信安全判断；介意明文 HTTP 无需付费——可注释 `unlock.platforms` 的 ip_native/ip_usage/ip_badges，或把 `unlock.ip_api_url` 换成 `https://pro.ip-api.com/json/?key=你的KEY&fields=...`（付费 Pro），或把 `unlock.ip_https_url` 设为 `off` 仅保留 HTTPS 伴生源（缺少 mobile/proxy/hosting 标记）。保留 `utf8_bom` 与 CSV 注入防护不变。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。
+检测时会访问第三方服务，出口 IP 会暴露给相应服务。IP 情报检测默认关闭；启用 `ip_native`、`ip_usage` 或 `ip_badges` 后，会并发查询 ip-api.com 免费 HTTP 接口（未加密，可能被链路观察或篡改）与 ipinfo.io 免费 HTTPS 接口（加密、无需 key、约 5 万次/月），并按需查询 ippure、RIPEstat WHOIS 和 scamalytics.com。结果受情报源覆盖与准确性限制，不应作为高可信安全判断；介意明文 HTTP 时可把 `unlock.ip_api_url` 换成兼容的 HTTPS 服务（ip-api Pro 需付费），或把 `unlock.ip_https_url` 设为 `off`。保留 `utf8_bom` 与 CSV 注入防护不变。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。
