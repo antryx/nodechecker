@@ -235,7 +235,7 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 			name: "relative redirect status1 without launched flag", base: "US",
 			wantStatus: StatusUnlocked, wantCC: "US", wantReason: "spotify_signup_ok",
 			wantSource: "spotify_signup_api+accounts+web", wantCSV: "√ US",
-			wantEvidence: "web:ok/full/US.both/r:US.ok/c:US.ok.b0.h2.",
+			wantEvidence: "web:ok/full/US.both/r:US.ok/c:US.ok.b0.t0.h2.",
 			noLeak:       []string{"sp_sentinel_device", "sp_sentinel_token", "sp_sentinel_flow"},
 		},
 		{
@@ -248,7 +248,7 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 			},
 			wantStatus: StatusUnlocked, wantCC: "GB", wantNote: "注册未核实", wantReason: "spotify_signup_unverified",
 			wantSource: "spotify_web_market+accounts", wantCSV: "√(注册未核实) GB",
-			wantEvidence: "web:ok/full/GB.both/r:GB.ok/c:GB.ok.b0.h2.",
+			wantEvidence: "web:ok/full/GB.both/r:GB.ok/c:GB.ok.b0.t0.h2.",
 			noLeak:       []string{"sp_sentinel_device", "sp_sentinel_token", "sp_sentinel_flow"},
 		},
 		{
@@ -261,7 +261,7 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 			},
 			wantStatus: StatusUnlocked, wantCC: "UA", wantNote: "注册未核实", wantReason: "spotify_signup_unverified",
 			wantSource: "spotify_web_market+accounts", wantCSV: "√(注册未核实) UA",
-			wantEvidence: "web:ok/full/UA.both/r:UA.ok/c:UA.ok.b0.h2.",
+			wantEvidence: "web:ok/full/UA.both/r:UA.ok/c:UA.ok.b0.t0.h2.",
 		},
 		{
 			name: "tr-tr cookie and explicit launch", base: "TR",

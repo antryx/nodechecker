@@ -18,7 +18,52 @@ permissions:
   contents: read
 
 jobs:
+  # 先跑一个 30 秒级的「编译 + vet」前置检查：标识符/类型错误在几十秒内暴露，
+  # 不必等整套 gofmt→build→test→race（约 5 分钟）跑完才知道编译不过。
+  # 失败时同样写入 ci-build.txt，保持后续失败汇总步骤的输入格式不变。
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+
+      - name: Compile and vet
+        working-directory: src
+        shell: bash -o pipefail {0}
+        run: |
+          go build ./... 2>&1 | tee "$RUNNER_TEMP/ci-build.txt"
+          go vet ./... 2>&1 | tee "$RUNNER_TEMP/ci-vet.txt"
+
+      - name: Report compile failure
+        if: failure()
+        permissions:
+          contents: read
+          issues: write
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            printf 'CI failed (compile gate): %s\n\n' "$RUN_URL"
+            for file in "$RUNNER_TEMP"/ci-build.txt "$RUNNER_TEMP"/ci-vet.txt; do
+              [ -f "$file" ] || continue
+              printf '### %s\n\n```text\n' "$(basename "$file")"
+              tail -150 "$file"
+              printf '\n```\n\n'
+            done
+          } > "$RUNNER_TEMP/ci-feedback.md"
+          gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
+
   test:
+    needs: compile
     runs-on: ubuntu-latest
     permissions:
       contents: read
