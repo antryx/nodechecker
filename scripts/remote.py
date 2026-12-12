@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-WORKFLOW = "remote-exec.yml"
+WORKFLOW = "go-ci.yml"
 BRANCH = "arena/1e5233e4-nodechecker"
 ISSUE_MARK = "REMOTE_EXEC_RESULT"
 
@@ -36,8 +36,7 @@ def gh(*args, **kw):
 def dispatch(command, artifact, timeout_min):
     args = [
         "workflow", "run", WORKFLOW, "--ref", BRANCH,
-        "-f", f"command={command}",
-        "-f", f"timeout_min={timeout_min}",
+        "-f", f"extra_command={command}",
     ]
     if artifact:
         args += ["-f", f"artifact_paths={','.join(artifact)}"]

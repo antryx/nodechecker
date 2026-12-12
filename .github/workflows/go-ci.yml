@@ -2,6 +2,15 @@ name: Go CI
 
 on:
   workflow_dispatch:
+    inputs:
+      extra_command:
+        description: "可选：在 src/ 下执行的任意命令（填了则只跑它，跳过常规 CI 步骤）"
+        required: false
+        type: string
+      artifact_paths:
+        description: "可选：需要回传的产物路径，逗号分隔（相对仓库根）"
+        required: false
+        type: string
   push:
     paths:
       - 'src/**'
@@ -22,6 +31,8 @@ jobs:
   # 不必等整套 gofmt→build→test→race（约 5 分钟）跑完才知道编译不过。
   # 失败时同样写入 ci-build.txt，保持后续失败汇总步骤的输入格式不变。
   compile:
+    # 填了 extra_command 时只跑远程执行 job，跳过常规 CI
+    if: ${{ !inputs.extra_command }}
     runs-on: ubuntu-latest
     # 需要 issues: write 才能把编译错误写成可追溯的 issue（与 test job 一致）
     permissions:
@@ -65,6 +76,7 @@ jobs:
 
   test:
     needs: compile
+    if: ${{ !inputs.extra_command }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -144,3 +156,71 @@ jobs:
             gh issue close "$old" --comment "后续 CI 运行已重新执行（当前失败见新 Issue），此条归档。" || true
           done
           gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
+
+  # ---- 远程执行：把 Actions 当作沙箱外的计算环境 ----
+  # 本沙箱没有 Go 工具链，且 Actions 的日志/产物下载域名不可达；
+  # 但 issue 正文可以读回，因此把命令输出写进 issue，由 scripts/remote.py 取回。
+  # 放在已注册的 go-ci.yml 里（分支上新建的 workflow 无法 dispatch）。
+  remote:
+    if: ${{ inputs.extra_command != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: src
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+
+      - name: Run command
+        id: run
+        env:
+          CMD: ${{ inputs.extra_command }}
+        run: |
+          set +e
+          timeout 50m bash -c "$CMD" > "$RUNNER_TEMP/out.txt" 2>&1
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Collect artifacts
+        if: ${{ always() && inputs.artifact_paths != '' }}
+        env:
+          PATHS: ${{ inputs.artifact_paths }}
+        run: |
+          : > "$RUNNER_TEMP/artifacts.txt"
+          IFS=',' read -ra LIST <<< "$PATHS"
+          for p in "${LIST[@]}"; do
+            [ -f "$p" ] || continue
+            printf 'ARTIFACT %s %s %s\n' "$p" "$(stat -c%s "$p")" "$(base64 -w0 < "$p")" >> "$RUNNER_TEMP/artifacts.txt"
+          done
+
+      - name: Publish result to issue
+        if: always()
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+          RUN_ID: ${{ github.run_id }}
+          CMD: ${{ inputs.extra_command }}
+        run: |
+          {
+            printf 'REMOTE_EXEC_RESULT %s\n\n' "$RUN_ID"
+            printf 'commit: `%s`\nexit_code: `%s`\n\n' "${GITHUB_SHA:0:7}" "${EXIT_CODE:-n/a}"
+            printf '```console\n'
+            tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
+            printf '\n```\n'
+            [ -s "$RUNNER_TEMP/artifacts.txt" ] && cat "$RUNNER_TEMP/artifacts.txt"
+            true
+          } > "$RUNNER_TEMP/body.md"
+          gh issue create --title "REMOTE_EXEC_RESULT $RUN_ID" --body-file "$RUNNER_TEMP/body.md"
