@@ -232,9 +232,9 @@ func detectSpotify(ctx context.Context, env *SharedEnv) Result {
 	webCh := make(chan spotWebProbe, 1)
 	apiCh := make(chan spotAPIProbe, 1)
 	accCh := make(chan spotAccProbe, 1)
-	go func() { webCh <- probeSpotifyWeb(workCtx, newNoRedirect()) }()
-	go func() { apiCh <- probeSpotifyAPI(workCtx, newNoRedirect()) }()
-	go func() { accCh <- probeSpotifyAccounts(workCtx, newNoRedirect()) }()
+	goSafeSend(webCh, spotWebProbe{}, func() spotWebProbe { return probeSpotifyWeb(workCtx, newNoRedirect()) })
+	goSafeSend(apiCh, spotAPIProbe{}, func() spotAPIProbe { return probeSpotifyAPI(workCtx, newNoRedirect()) })
+	goSafeSend(accCh, spotAccProbe{}, func() spotAccProbe { return probeSpotifyAccounts(workCtx, newNoRedirect()) })
 
 	var web spotWebProbe
 	var api spotAPIProbe

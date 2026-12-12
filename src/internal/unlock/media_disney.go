@@ -1419,7 +1419,7 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 	}
 	webCh := make(chan disneyWebProbe, 1)
 	regCh := make(chan regOutcome, 1)
-	go func() { webCh <- probeDisneyWeb(workCtx, cli) }()
+	goSafeSend(webCh, disneyWebProbe{}, func() disneyWebProbe { return probeDisneyWeb(workCtx, cli) })
 	go func() {
 		reg := probeDisneyRegister(workCtx, cli, disneyBrowserPubKey, "builtin", disneyWebClientID)
 		pub := emptyDisneyAPI("skip")

@@ -409,15 +409,23 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 		}
 	}
 	outDir := ""
+	var csvFiles []string
 	if splitRes != nil {
 		outDir = redact.Text(splitRes.OutputDir)
+		// 根日志逐份列出本次 CSV：debug 会自动打开这个目录，只给目录名容易让用户点错文件。
+		for _, f := range splitRes.Files {
+			if f.Err == nil && f.Rows > 0 {
+				csvFiles = append(csvFiles, redact.Text(f.Path))
+			}
+		}
 	}
 	if err := sink.Close(debuglog.Summary{
-		Total:   len(reports),
-		Alive:   alive,
-		Dead:    len(reports) - alive,
-		Retried: retried,
-		CSVPath: outDir,
+		Total:    len(reports),
+		Alive:    alive,
+		Dead:     len(reports) - alive,
+		Retried:  retried,
+		CSVPath:  outDir,
+		CSVFiles: csvFiles,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 写入日志索引失败: %v\n", err)
 	}

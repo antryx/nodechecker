@@ -709,7 +709,7 @@ func newBiliWarmState() *biliWarmState { return &biliWarmState{done: make(chan s
 
 func (w *biliWarmState) start(ctx context.Context, cli *http.Client) {
 	w.once.Do(func() {
-		go func() {
+		goSafe(func() {
 			defer close(w.done)
 			res := biliGet(ctx, cli, "https://api.bilibili.com/x/frontend/finger/spi", biliAPIHeaders("https://www.bilibili.com/"), maxBiliSmallBody, false)
 			code := res.code
@@ -753,7 +753,7 @@ func (w *biliWarmState) start(ctx context.Context, cli *http.Client) {
 			w.mu.Lock()
 			w.code = code
 			w.mu.Unlock()
-		}()
+		})
 	})
 }
 
@@ -1779,8 +1779,12 @@ func probeBiliSeed(ctx context.Context, cli *http.Client, idx int, spec biliSeed
 		pg   biliPageProbe
 	}
 	ch := make(chan ssnRes, 2)
-	go func() { ch <- ssnRes{kind: "ssn", ssn: probeBiliSeason(ctx, cli, spec, referer, now)} }()
-	go func() { ch <- ssnRes{kind: "pg", pg: probeBiliPage(ctx, cli, spec)} }()
+	goSafeSend(ch, ssnRes{kind: "ssn"}, func() ssnRes {
+		return ssnRes{kind: "ssn", ssn: probeBiliSeason(ctx, cli, spec, referer, now)}
+	})
+	goSafeSend(ch, ssnRes{kind: "pg"}, func() ssnRes {
+		return ssnRes{kind: "pg", pg: probeBiliPage(ctx, cli, spec)}
+	})
 	for range 2 {
 		r := <-ch
 		if r.kind == "ssn" {
@@ -1889,9 +1893,9 @@ func detectBilibiliColumn(ctx context.Context, env *SharedEnv, column string) Re
 		}
 		ch := make(chan indexed, len(idxs))
 		for pos, i := range idxs {
-			go func(p, idx int) {
-				ch <- indexed{pos: p, res: probeBiliSeed(workCtx, cli, idx+1, seeds[idx], column, warm)}
-			}(pos, i)
+			goSafeSend(ch, indexed{pos: pos}, func() indexed {
+				return indexed{pos: pos, res: probeBiliSeed(workCtx, cli, i+1, seeds[i], column, warm)}
+			})
 		}
 		res := make([]biliSeedResult, len(idxs))
 		for range idxs {
