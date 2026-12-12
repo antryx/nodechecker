@@ -161,7 +161,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		fmt.Sprintf("带宽测速：%s（单节点上限 %d MB）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
 		fmt.Sprintf("失败自动重测：%s（最多 %d 次尝试）", onOff(cfg.Advanced.Retry.Enabled), max(cfg.Advanced.Retry.MaxAttempts, 1)),
 		fmt.Sprintf("崩溃日志：%s（目录 %s）", onOff(cfg.Advanced.CrashLog.Enabled), cfg.Advanced.CrashLog.Dir),
-		fmt.Sprintf("导出模式：%s", exportMode(cfg)),
+		"导出模式：始终按来源拆分为独立 CSV",
 	)
 	return res
 }
@@ -268,10 +268,6 @@ func checkInputs(res *Result, cfg *config.Config) {
 				"格式应为 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891")
 		}
 	}
-	if in.Deduplicate {
-		res.add(LevelWarn, "inputs.deduplicate", "该配置项已弃用（去重功能已移除，此处的 true 会被忽略）",
-			"去重会破坏「输入 N 个节点 → 输出 N 行」的严格 1:1 约定；请改回 false，或在 Excel 里自行筛选")
-	}
 }
 
 func checkNetwork(res *Result, cfg *config.Config) {
@@ -374,54 +370,11 @@ func checkSpeed(res *Result, cfg *config.Config) {
 	}
 }
 
-// retiredPlatforms 已下线的解锁平台。
-// 加了它们只给 LevelWarn 而不是 LevelError —— 用户升级后旧配置里往往还留着
-// 这些 ID，若按「未知平台」报错会让整份配置不可用（参考 print_table 的处理方式）。
-var retiredPlatforms = map[string]string{
-	"ai_studio":   "AI Studio（Google 地区判定无法在无凭据时准确检测）",
-	"copilot":     "此版本已移除该检测器",
-	"meta_ai":     "此版本已移除该检测器",
-	"steam":       "此版本已移除该检测器",
-	"youtube_cdn": "此版本已移除该检测器",
-	"google_play": "此版本已移除该检测器",
-	"kktv":        "此版本已移除该检测器",
-	"hamivideo":   "此版本已移除该检测器",
-	"linetv":      "此版本已移除该检测器",
-	"4gtv":        "此版本已移除该检测器",
-	"catchplay":   "此版本已移除该检测器",
-	"tvb":         "此版本已移除该检测器",
-	"viu":         "此版本已移除该检测器",
-	"hbogo_asia":  "此版本已移除该检测器",
-	"abema":       "此版本已移除该检测器",
-	"dmm":         "此版本已移除该检测器",
-	"unext":       "此版本已移除该检测器",
-	"tver":        "此版本已移除该检测器",
-	"telasa":      "此版本已移除该检测器",
-	"radiko":      "此版本已移除该检测器",
-	"hbomax":      "此版本已移除该检测器",
-	"hulu":        "此版本已移除该检测器",
-	"prime_video": "此版本已移除该检测器",
-	"paramount":   "此版本已移除该检测器",
-	"discovery":   "此版本已移除该检测器",
-	"peacock":     "此版本已移除该检测器",
-	"dazn":        "此版本已移除该检测器",
-	"espn":        "此版本已移除该检测器",
-	"hotstar":     "此版本已移除该检测器",
-	"hbo":         "此版本已移除该检测器",
-	"max":         "此版本已移除该检测器",
-	"hbo_max":     "此版本已移除该检测器",
-	"prime":       "此版本已移除该检测器",
-	"primevideo":  "此版本已移除该检测器",
-}
-
 func checkUnlock(res *Result, cfg *config.Config) {
 	u := cfg.Unlock
 	if !u.Enabled {
 		res.add(LevelInfo, "unlock.enabled", "已关闭解锁检测，CSV 中不会有任何流媒体/AI 列", "除非只关心带宽，否则建议开启")
 		return
-	}
-	if u.NetflixDistinguishOriginals {
-		res.add(LevelWarn, "unlock.netflix_distinguish_originals", "该配置项已弃用（设为 true 会被忽略；页面探针不能证明仅自制）", "删除该配置项")
 	}
 	if u.EnableAllPlatforms && len(u.Platforms) > 0 {
 		res.add(LevelInfo, "unlock.enable_all_platforms", "已开启全部媒体平台；unlock.platforms 仍用于补充 IP 归属等项目",
@@ -441,14 +394,6 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		}
 		def, ok := unlock.GetPlatform(trimmed)
 		if !ok {
-			// 已下线的平台只给警告，不阻断启动：
-			// 用户升级后旧配置里可能还留着这些 ID，直接报错会让配置整体不可用。
-			if name, retired := retiredPlatforms[strings.ToLower(trimmed)]; retired {
-				res.add(LevelWarn, field,
-					fmt.Sprintf("平台 %q 已移除（%s），该行会被忽略", trimmed, name),
-					"直接从 unlock.platforms 里删除这一行")
-				continue
-			}
 			res.add(LevelError, field, fmt.Sprintf("未知平台 ID: %q", trimmed), suggestPlatform(trimmed))
 			continue
 		}
@@ -477,18 +422,6 @@ func checkOutput(res *Result, cfg *config.Config) {
 	o := cfg.Output
 	field := "output.csv_file"
 
-	// 已废弃配置项提示
-	if o.PrintTable {
-		res.add(LevelWarn, "output.print_table",
-			"该配置项已弃用（设为 true 也会被忽略）",
-			"终端汇总简表与带宽 Top 摘要已移除，结果只写 CSV；建议从配置文件中删除该行")
-	}
-	if o.SplitWriteMerged {
-		res.add(LevelWarn, "output.split_write_merged",
-			"该配置项已弃用（设为 true 也会被忽略）",
-			"拆分导出不再生成合并总报表（一个订阅一份 CSV）；建议从配置文件中删除该行")
-	}
-
 	if of := strings.TrimSpace(o.CSVFile); of == "" {
 		res.add(LevelError, field, "输出文件名为空", "填写如 result.csv 或 result_{time}.csv")
 	} else {
@@ -505,11 +438,6 @@ func checkOutput(res *Result, cfg *config.Config) {
 		if !strings.HasSuffix(strings.ToLower(strings.ReplaceAll(of, "{time}", "x")), ".csv") {
 			res.add(LevelInfo, field, "输出文件后缀不是 .csv", "Excel / WPS 主要通过后缀识别文件类型，建议保持 .csv")
 		}
-	}
-	if !o.SplitBySource {
-		res.add(LevelWarn, "output.split_by_source", "旧配置 false 已弃用并忽略，程序始终按来源分别导出", "设为 true；不会生成合并总报表")
-	} else {
-		res.add(LevelInfo, "output.split_by_source", "按订阅源分别导出 CSV", "每个订阅独立成表，不会生成合并总报表")
 	}
 	if d := strings.TrimSpace(o.SplitSubdir); d != "" && strings.ContainsAny(d, `*?"<>|:`) {
 		res.add(LevelError, "output.split_subdir", fmt.Sprintf("拆分导出子目录名包含非法字符: %s", d), "Windows 目录名不能包含非法字符")
@@ -549,13 +477,6 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 			"开启后可以显著减少「明明能用却显示不通」的误判")
 	}
 
-	// 已弃用配置项提示：老用户配置里可能还留着，明确告知它无效，避免误以为生效
-	if a.Retry.SpeedRetryDeltaM != 0 {
-		res.add(LevelWarn, "advanced.retry.speed_retry_delta",
-			fmt.Sprintf("该配置项已弃用（当前值 %.1f 会被忽略）", a.Retry.SpeedRetryDeltaM),
-			"重测始终取带宽最大值，此参数从未生效；建议从 config.yaml 中删除该行")
-	}
-
 	if a.CrashLog.Enabled {
 		dir := strings.TrimSpace(a.CrashLog.Dir)
 		if dir == "" {
@@ -592,7 +513,7 @@ func suggestPlatform(input string) string {
 	// 常见别名纠正
 	aliases := map[string]string{
 		"chatgpt": "chatgpt_web", "gpt": "chatgpt_web", "openai": "chatgpt_web",
-		"netflix_originals": "netflix", "disneyplus": "disney", "disney+": "disney",
+		"disneyplus": "disney", "disney+": "disney",
 		"bilibili": "bilibili_hkmctw", "b站": "bilibili_hkmctw", "bili": "bilibili_hkmctw",
 		"bahamut_anime": "bahamut", "动画疯": "bahamut",
 		"ip": "ip_usage", "ip_type": "ip_usage", "ipcategory": "ip_usage",
@@ -652,13 +573,6 @@ func looksLikeIP(s string) bool {
 func looksLikeDoH(s string) bool {
 	l := strings.ToLower(strings.TrimSpace(s))
 	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "tls://") || strings.HasPrefix(l, "quic://")
-}
-
-func exportMode(cfg *config.Config) string {
-	if cfg.Output.SplitBySource {
-		return "按订阅源拆分导出（每个订阅一份 CSV）"
-	}
-	return "合并为单份 CSV"
 }
 
 func onOff(b bool) string {

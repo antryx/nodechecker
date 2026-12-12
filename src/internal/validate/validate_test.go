@@ -91,7 +91,6 @@ inputs:
     - "not a url with space"
   local_files:
     - "definitely-missing-nodes.txt"
-  deduplicate: true
 network:
   concurrent: 80
   speed_concurrent: 12
@@ -139,7 +138,6 @@ advanced:
 		{"inputs.subscriptions[0]", LevelWarn},  // ftp 协议
 		{"inputs.subscriptions[1]", LevelError}, // 含空格
 		{"inputs.local_files[0]", LevelWarn},    // 文件不存在
-		{"inputs.deduplicate", LevelWarn},       // 已弃用 → 警告
 		{"network.concurrent", LevelWarn},
 		{"network.speed_concurrent", LevelWarn},
 		{"network.dns_servers[0]", LevelWarn},
@@ -202,52 +200,39 @@ func TestValidateMissingFile(t *testing.T) {
 	}
 }
 
-// TestDeprecatedSpeedRetryDelta 回归测试：
-// speed_retry_delta 已弃用（该功能从未实现），但必须保留字段以兼容旧配置——
-// 否则 -validate 会因 KnownFields(true) 报「未知配置项」阻断用户运行。
-// 正确行为：不报错，只给一条明确的弃用警告。
-func TestDeprecatedSpeedRetryDelta(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "cfg.yaml")
-	content := `
-inputs:
-  subscriptions: []
-advanced:
+func TestRemovedConfigFieldsAreRejected(t *testing.T) {
+	cases := map[string]string{
+		"inputs.deduplicate": `inputs:
+  deduplicate: true
+`,
+		"advanced.retry.speed_retry_delta": `advanced:
   retry:
-    enabled: true
-    max_attempts: 2
-    speed_retry_delta: 2.0
-`
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
+    speed_retry_delta: 2
+`,
+		"unlock.netflix_distinguish_originals": `unlock:
+  netflix_distinguish_originals: true
+`,
+		"output.print_table": `output:
+  print_table: true
+`,
+		"output.split_by_source": `output:
+  split_by_source: false
+`,
+		"output.split_write_merged": `output:
+  split_write_merged: true
+`,
 	}
-
-	res := Config(path)
-
-	// 不允许出现阻断性错误（兼容旧配置的关键）
-	if errs, _, _ := res.Counts(); errs > 0 {
-		for _, is := range res.Issues {
-			if is.Level == LevelError {
-				t.Errorf("弃用字段不应产生错误，实际: %s — %s", is.Field, is.Problem)
+	for field, content := range cases {
+		t.Run(field, func(t *testing.T) {
+			res := Config(writeTemp(t, content))
+			if res.OK() {
+				t.Fatalf("removed option %s should be rejected", field)
 			}
-		}
-	}
-
-	// 必须给出弃用警告，避免用户误以为配置生效
-	found := false
-	for _, is := range res.Issues {
-		if strings.Contains(is.Field, "speed_retry_delta") {
-			found = true
-			if is.Level != LevelWarn {
-				t.Errorf("期望 LevelWarn，实际 %v", is.Level)
+			issue := findIssue(res.Issues, "config")
+			if issue == nil || !strings.Contains(issue.Problem, strings.TrimPrefix(field[strings.LastIndex(field, "."):], ".")) {
+				t.Fatalf("expected unknown-field error for %s, got %+v", field, res.Issues)
 			}
-			if !strings.Contains(is.Problem, "已弃用") {
-				t.Errorf("警告文案应说明已弃用，实际: %s", is.Problem)
-			}
-		}
-	}
-	if !found {
-		t.Error("应输出 speed_retry_delta 的弃用警告")
+		})
 	}
 }
 
@@ -369,25 +354,6 @@ output:
 	}
 }
 
-func TestNetflixOriginalsDeprecatedWarnOnly(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Unlock.NetflixDistinguishOriginals = true
-	result := &Result{}
-	checkUnlock(result, cfg)
-	found := false
-	for _, issue := range result.Issues {
-		if issue.Field == "unlock.netflix_distinguish_originals" {
-			found = true
-			if issue.Level != LevelWarn {
-				t.Fatalf("弃用配置应只警告: %+v", issue)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("缺少 Netflix 旧配置弃用警告")
-	}
-}
-
 // 全开模式：媒体/AI 全部生效 + 显式列出的 Risk 项；显式列表里拼错/重复的 ID 同样要报出，且拼错的不计入「实际生效」。
 func TestValidateAllPlatformsCountsMediaPlusExplicitRiskOnly(t *testing.T) {
 	path := writeTemp(t, `
@@ -424,24 +390,16 @@ unlock:
 	}
 }
 
-func TestRemovedPlatformsWarnInsteadOfBlockingOldConfig(t *testing.T) {
+func TestRemovedPlatformIDsAreErrors(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Platforms = []string{"ip_native", "chatgpt_web", "hulu", "primevideo", "youtube_cdn"}
 	res := &Result{}
 	checkUnlock(res, cfg)
-	for _, i := range res.Issues {
-		if i.Level == LevelError {
-			t.Fatalf("old platform blocked configuration: %+v", i)
+	for _, field := range []string{`unlock.platforms["2"]`, `unlock.platforms["3"]`, `unlock.platforms["4"]`} {
+		issue := findIssue(res.Issues, field)
+		if issue == nil || issue.Level != LevelError {
+			t.Errorf("removed platform %s should be an error, got %+v", field, issue)
 		}
-	}
-	warns := 0
-	for _, i := range res.Issues {
-		if i.Level == LevelWarn && strings.Contains(i.Problem, "已移除") {
-			warns++
-		}
-	}
-	if warns != 3 {
-		t.Fatalf("expected 3 removal warnings, got %d: %+v", warns, res.Issues)
 	}
 }
 

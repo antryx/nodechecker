@@ -20,7 +20,6 @@ func TestApplyCLIOverrides(t *testing.T) {
 	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.Platforms = []string{"netflix", "disney"}
 	cfg.Advanced.Retry.Enabled = true
-	cfg.Output.SplitBySource = false
 
 	commaPath := filepath.Join(t.TempDir(), "local,nodes.yaml")
 	if err := os.WriteFile(commaPath, []byte(""), 0o600); err != nil {
@@ -28,20 +27,19 @@ func TestApplyCLIOverrides(t *testing.T) {
 	}
 
 	applyCLIOverrides(cfg, cliOverrides{
-		files:         []string{"extra-a.yaml, extra-b.yaml", commaPath},
-		subs:          " https://cli.example/one, ,https://cli.example/two ",
-		output:        "cli.csv",
-		concurrent:    24,
-		noSpeed:       true,
-		allPlatforms:  true,
-		noUnlock:      true, // Explicit skip remains higher priority than -all-platforms.
-		noPreflight:   true,
-		noRetry:       true,
-		crashLog:      true,
-		splitBySource: true,
-		debug:         true,
-		noProgress:    true,
-		noColor:       true,
+		files:        []string{"extra-a.yaml, extra-b.yaml", commaPath},
+		subs:         " https://cli.example/one, ,https://cli.example/two ",
+		output:       "cli.csv",
+		concurrent:   24,
+		noSpeed:      true,
+		allPlatforms: true,
+		noUnlock:     true, // Explicit skip remains higher priority than -all-platforms.
+		noPreflight:  true,
+		noRetry:      true,
+		crashLog:     true,
+		debug:        true,
+		noProgress:   true,
+		noColor:      true,
 	})
 
 	if want := []string{"from-config.yaml", "extra-a.yaml", "extra-b.yaml", commaPath}; !reflect.DeepEqual(cfg.Inputs.LocalFiles, want) {
@@ -68,8 +66,8 @@ func TestApplyCLIOverrides(t *testing.T) {
 	if cfg.Advanced.Retry.Enabled || !cfg.Advanced.CrashLog.Enabled || !cfg.Advanced.CrashLog.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
 		t.Errorf("retry/crash/debug overrides not applied: %+v", cfg.Advanced)
 	}
-	if !cfg.Output.SplitBySource || cfg.Advanced.ProgressBar.Enabled || cfg.Advanced.ProgressBar.UseColor {
-		t.Errorf("split/progress overrides not applied: output=%+v progress=%+v", cfg.Output, cfg.Advanced.ProgressBar)
+	if cfg.Advanced.ProgressBar.Enabled || cfg.Advanced.ProgressBar.UseColor {
+		t.Errorf("progress overrides not applied: %+v", cfg.Advanced.ProgressBar)
 	}
 
 	// -platforms：覆盖 platforms 列表、取消全开，并隐式启用解锁检测。

@@ -67,6 +67,25 @@ func TestMihomoVersionMatchesGoMod(t *testing.T) {
 	}
 }
 
+func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
+	cfg := DefaultConfig()
+	if got, want := len(cfg.Unlock.Platforms), 16; got != want {
+		t.Fatalf("默认平台数 = %d，期望启用 16 项媒体、AI 与 IP 情报检测", got)
+	}
+	for _, id := range []string{"ip_native", "ip_usage", "ip_badges"} {
+		found := false
+		for _, configured := range cfg.Unlock.Platforms {
+			if configured == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("IP 情报平台 %q 应默认开启", id)
+		}
+	}
+}
+
 // TestNormalizeEmptyListsAreNonNil 列表字段留空时统一成非 nil 空切片，便于与随包配置整体比对。
 func TestNormalizeEmptyListsAreNonNil(t *testing.T) {
 	cfg := DefaultConfig()
@@ -87,7 +106,7 @@ func TestNormalizeEmptyListsAreNonNil(t *testing.T) {
 	}
 }
 
-func TestShowUnlockRegionDefaultAndLegacyConfig(t *testing.T) {
+func TestShowUnlockRegionDefaultAndConfigValues(t *testing.T) {
 	if !DefaultConfig().Output.ShowUnlockRegion {
 		t.Fatal("ShowUnlockRegion 默认应为 true")
 	}
@@ -96,7 +115,7 @@ func TestShowUnlockRegionDefaultAndLegacyConfig(t *testing.T) {
 		content string
 		want    bool
 	}{
-		{"legacy config without key keeps default", "output:\n  unlocked_symbol: '√'\n", true},
+		{"no key keeps default", "output:\n  unlocked_symbol: '√'\n", true},
 		{"explicit true", "output:\n  show_unlock_region: true\n", true},
 		{"explicit false restores symbol only", "output:\n  show_unlock_region: false\n", false},
 	} {

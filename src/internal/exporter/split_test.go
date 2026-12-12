@@ -30,7 +30,6 @@ func TestWriteSplitBySource(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(dir, "result.csv")
-	cfg.Output.SplitBySource = true
 	cfg.Output.SplitSubdir = ""
 
 	reports := []tester.NodeReport{
@@ -113,7 +112,6 @@ func TestSplitNameCollisionAndPlaceholder(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(dir, "out_{source}.csv")
-	cfg.Output.SplitBySource = true
 
 	reports := []tester.NodeReport{
 		{Index: 1, Name: "x1", Alive: true, Region: "HK"},
@@ -295,7 +293,6 @@ func TestSplitTimeOnlyTemplateKeepsTimestamp(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(dir, "result_{time}.csv")
-	cfg.Output.SplitBySource = true
 
 	groups := []parser.SourceGroup{
 		{Kind: "subscription", Source: "https://timeonly.example/sub", Alias: "时间测试", Entries: []parser.NodeEntry{{Index: 1}}},
