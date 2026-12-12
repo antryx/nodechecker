@@ -312,6 +312,22 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 			wantStatus: StatusLocked, wantCC: "RU", wantReason: "region_blocked",
 		},
 		{
+			// whyPath 的 429 必须仍归「限流」，不能被并成泛化的 http_error（B5）
+			name: "why-not-available 429 stays rate_limited", base: "why",
+			mutate: func(r map[string]spotRoute) {
+				r["www.spotify.com /why-not-available/"] = spotRoute{status: 429, body: `<html><title>Spotify</title></html>`}
+			},
+			wantStatus: StatusError, wantReason: "rate_limited", wantCat: "风控",
+		},
+		{
+			// whyPath 的 403 必须归「模糊拒绝」，而不是泛化的 http_error（B5）
+			name: "why-not-available 403 stays forbidden_ambiguous", base: "why",
+			mutate: func(r map[string]spotRoute) {
+				r["www.spotify.com /why-not-available/"] = spotRoute{status: 403, body: `<html><title>Spotify</title></html>`}
+			},
+			wantStatus: StatusError, wantReason: "forbidden_ambiguous", wantCat: "风控",
+		},
+		{
 			name: "why-not-available alone is not locked", base: "why",
 			wantStatus: StatusError, wantReason: "suspect_region", wantCat: "证据不足", noLeak: []string{"sp_sentinel_key_error"},
 		},

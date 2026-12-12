@@ -186,7 +186,8 @@ func normalizeUncertainReason(r Result) string {
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
 		"static_region", "static_region_inconclusive", "missing_country",
 		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
-		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon":
+		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon",
+		"spotify_truncated":
 		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
 		// 等描述词被误判成风控。
 		return "insufficient_evidence"

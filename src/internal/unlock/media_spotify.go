@@ -517,12 +517,20 @@ func probeSpotifyWeb(ctx context.Context, cli *http.Client) spotWebProbe {
 				return p
 			}
 		} else {
+			// whyPath（/why-not-available/）此前把所有 >=400 都归成 http_error，
+			// 于是 429 与 403 丢掉了「限流」「模糊拒绝」这两条更精确、也更能指导重试的结论。
 			switch {
 			case spotifyRecaptchaOrFraud(cur, normLower):
 				p.code = "recaptcha"
 				return p
 			case spotifyWAFChallenge(normLower):
 				p.code = "challenge"
+				return p
+			case resp.StatusCode == http.StatusTooManyRequests:
+				p.code = "rate_limited"
+				return p
+			case resp.StatusCode == http.StatusForbidden:
+				p.code = "forbidden"
 				return p
 			case resp.StatusCode >= 400:
 				p.code = "http_error"
