@@ -116,12 +116,35 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 		return reports
 	}
 
-	workerCount := min(max(r.cfg.Network.Concurrent, 1), total)
-	jobCh := make(chan int, total)
-	for i := range total {
-		jobCh <- i
+	// 同一次运行里配置完全相同（除节点名）的节点指向同一个代理端点：检测一次、结果复制，输出仍严格 1:1。
+	// 真实订阅里「同一入口换个名字重复出现」很常见（合并多份订阅时尤其明显），逐行重测纯属浪费带宽与时间。
+	// 注意：这里只复用「同时存在」的行，不去重、不删行；ParseError 行与无法序列化的配置一律各自检测。
+	groups := groupIdenticalEntries(entries)
+	workerCount := min(max(r.cfg.Network.Concurrent, 1), len(groups))
+	jobCh := make(chan int, len(groups))
+	for gid := range len(groups) {
+		jobCh <- gid
 	}
 	close(jobCh)
+
+	// finish 把一次检测结果按 1:1 摊回到所有同配置行上
+	finish := func(gid int, rep NodeReport, perRowDone func() int64) {
+		for _, idx := range groups[gid] {
+			out := rep
+			out.Index = entries[idx].Index
+			out.Name = entries[idx].Name
+			if entries[idx].Server != "" {
+				out.Server = entries[idx].Server
+			}
+			out.Source = entries[idx].Source
+			out.Unlocks = cloneUnlockResults(rep.Unlocks)
+			reports[idx] = out
+			cur := int(perRowDone())
+			if onProgress != nil {
+				onProgress(cur, total, out)
+			}
+		}
+	}
 
 	var doneCount atomic.Int64
 	var wg sync.WaitGroup
@@ -130,28 +153,76 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobCh {
+			for gid := range jobCh {
 				if ctx.Err() != nil {
-					rep := deadReportKind(entries[idx], "任务已取消", "cancelled")
-					reports[idx] = rep
-					cur := int(doneCount.Add(1))
-					if onProgress != nil {
-						onProgress(cur, total, rep)
-					}
+					rep := deadReportKind(entries[groups[gid][0]], "任务已取消", "cancelled")
+					finish(gid, rep, func() int64 { return doneCount.Add(1) })
 					continue
 				}
-				rep := r.testSingleNodeSafely(ctx, entries[idx])
-				reports[idx] = rep
-				cur := int(doneCount.Add(1))
-				if onProgress != nil {
-					onProgress(cur, total, rep)
-				}
+				rep := r.testSingleNodeSafely(ctx, entries[groups[gid][0]])
+				finish(gid, rep, func() int64 { return doneCount.Add(1) })
 			}
 		}()
 	}
 
 	wg.Wait()
 	return reports
+}
+
+// groupIdenticalEntries 把「除节点名以外配置完全相同」的行归为一组，组内所有行共享一次检测。
+//
+// 严格约束：
+//   - 返回的组按首次出现顺序排列，组内索引升序，把所有组拼起来正好是 0..n-1（1:1、不丢行）；
+//   - ParseError 行永远单独成组（每行的失败原因不同，且不需要真正拨号）；
+//   - 配置无法序列化时退回逐行独立，绝不因为优化而改变结果。
+func groupIdenticalEntries(entries []parser.NodeEntry) [][]int {
+	groups := make([][]int, 0, len(entries))
+	index := make(map[string]int, len(entries))
+	for i := range entries {
+		key := entryFingerprint(entries[i])
+		if key == "" {
+			groups = append(groups, []int{i})
+			continue
+		}
+		if gid, ok := index[key]; ok {
+			groups[gid] = append(groups[gid], i)
+			continue
+		}
+		index[key] = len(groups)
+		groups = append(groups, []int{i})
+	}
+	return groups
+}
+
+// entryFingerprint 生成用于判等节点的稳定指纹；无法生成时返回空串（表示不可复用）。
+func entryFingerprint(e parser.NodeEntry) string {
+	if e.ParseError != "" || e.RawConfig == nil {
+		return ""
+	}
+	cloned := make(map[string]any, len(e.RawConfig))
+	for k, v := range e.RawConfig {
+		if k == "name" {
+			continue // 节点名不参与连接，允许同名不同名共享一次检测
+		}
+		cloned[k] = v
+	}
+	encoded, err := json.Marshal(cloned)
+	if err != nil {
+		return ""
+	}
+	return e.Type + "\x00" + string(encoded)
+}
+
+// cloneUnlockResults 浅拷贝解锁结果表，避免多行共享同一个 map（下游可能写入或读取后缓存）。
+func cloneUnlockResults(src map[string]unlock.Result) map[string]unlock.Result {
+	if src == nil {
+		return make(map[string]unlock.Result)
+	}
+	dst := make(map[string]unlock.Result, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
 }
 
 // testSingleNodeSafely 把单节点检测中的 panic 限制在该节点：记录失败原因后继续，不影响其他节点。

@@ -127,7 +127,17 @@ jobs:
           import collections, glob, json, os, pathlib, re
 
           MAX = 55_000
+          # GitHub Issue 正文硬上限 65536 字符：单文件截断之外还必须做全局预算，
+          # 否则 compare_preflight 的两套 CSV（每套最多 55k）一定把 gh issue create 顶爆。
+          TOTAL_BUDGET = 60_000
           parts = [f"运行：{os.environ['RUN_URL']}", ""]
+
+          def load_trace(path):
+              """读取逐节点 trace；半写/损坏/被裁掉的文件直接跳过，不让一份坏文件吞掉全部聚合。"""
+              try:
+                  return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+              except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                  return None
 
           files = sorted(glob.glob("output/**/*.csv", recursive=True))
           if not files:
@@ -148,7 +158,9 @@ jobs:
           import collections, json
           groups = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               for item in data.get("unlock", []):
                   platform = item.get("platform", "")
                   if platform not in ("chatgpt_web", "chatgpt_android", "chatgpt_ios"):
@@ -203,7 +215,9 @@ jobs:
           nf_titles = collections.Counter()
           nf_rows = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -253,7 +267,9 @@ jobs:
           allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               for item in data.get("unlock", []):
                   platform = item.get("platform", "")
                   if platform not in focus:
@@ -284,7 +300,9 @@ jobs:
           greg = collections.Counter()
           gstruct = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -348,7 +366,9 @@ jobs:
           tt_rows = collections.Counter()
           tt_struct = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -424,7 +444,9 @@ jobs:
           yt_rows = collections.Counter()
           yt_struct = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -511,7 +533,9 @@ jobs:
           sp_rows = collections.Counter()
           sp_struct = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -600,7 +624,9 @@ jobs:
           bili_rows = collections.Counter()
           bili_struct = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -690,7 +716,9 @@ jobs:
           dsn_rows = collections.Counter()
           dsn_struct = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = json.loads(pathlib.Path(trace).read_text(encoding="utf-8"))
+              data = load_trace(trace)
+              if data is None:
+                  continue
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -746,16 +774,33 @@ jobs:
               tail = lines[-60:]
               parts += [f"### {log}（预检摘要和末尾 60 行）", "", "```text", "\n".join(preflight + tail), "```", ""]
 
-          pathlib.Path("issue-body.md").write_text("\n".join(parts), encoding="utf-8")
+          # 全局预算：按顺序装入，超预算就停止并指向 artifact；始终保留开头的运行链接。
+          body = "\n".join(parts)
+          if len(body) > TOTAL_BUDGET:
+              kept, used = [], 0
+              for chunk in parts:
+                  if used + len(chunk) + 1 > TOTAL_BUDGET - 200:
+                      break
+                  kept.append(chunk)
+                  used += len(chunk) + 1
+              kept.append("\n... [正文超出 Issue 上限，其余 CSV / 日志见本次运行的 artifact]")
+              body = "\n".join(kept)
+          pathlib.Path("issue-body.md").write_text(body, encoding="utf-8")
           PY
-          # 结果 Issue 只是最新一期的快照：先关闭上一期，避免每次都堆一条。
-          # 诊断 trace / CSV 另有 artifact 留存，关闭不影响追溯。
-          for old in $(gh issue list --state open --search "Node Checker 结果 in:title" --json number --jq '.[].number'); do
-            gh issue close "$old" --comment "已有更新一期结果，此条自动归档。" || true
-          done
+          # 结果 Issue 只是最新一期的快照：先成功建出新 issue，再关闭上一期。
+          # 反过来做的话，一旦 create 失败（正文超限、限流），旧结果已被关掉 → 本期结果彻底消失。
+          OLD_ISSUES=$(gh issue list --state open --search "Node Checker 结果 in:title" --json number --jq '.[].number')
           gh issue create \
             --title "Node Checker 结果 $(date -u '+%Y-%m-%d %H:%M UTC')" \
             --body-file issue-body.md
+          NEW_ISSUE_OK=$?
+          if [ "$NEW_ISSUE_OK" -eq 0 ]; then
+            for old in $OLD_ISSUES; do
+              gh issue close "$old" --comment "已有更新一期结果，此条自动归档。" || true
+            done
+          else
+            echo "::warning::结果 Issue 创建失败；为保留上一期结果，本次未关闭旧 issue（详见 artifact）。"
+          fi
 
       - name: Upload result artifact
         if: always()

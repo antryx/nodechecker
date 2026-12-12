@@ -328,6 +328,14 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 			entry := actual.(*cachedIPProfile)
 			if !loaded {
 				go func() {
+					// close 必须无条件执行：一旦 panic 跳过它，同出口的后续节点会一直等到自己的
+					// 上下文超时才继续（表现为「卡住」而不是崩溃，更难排查）。
+					defer close(entry.done)
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							reportSubtaskPanic(recovered)
+						}
+					}()
 					shared := e.RootCtx
 					if shared == nil {
 						shared = context.Background()
@@ -350,7 +358,6 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 							ipProfileCache.CompareAndDelete(cacheKey, entry)
 						}
 					}
-					close(entry.done)
 				}()
 			}
 			select {

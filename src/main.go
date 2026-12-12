@@ -26,7 +26,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.12.1 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.12.2 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files         []string
@@ -387,6 +387,7 @@ func main() {
 	if splitErr != nil {
 		exporter.PrintSplitSummary(splitRes)
 		closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+		// 文案与真实原因对齐：写盘失败 / 全部来源都没有节点，才是整轮失败
 		fmt.Fprintf(os.Stderr, "\n[错误] 按订阅源拆分导出失败: %v\n", splitErr)
 		os.Exit(1)
 	}
@@ -408,15 +409,23 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 		}
 	}
 	outDir := ""
+	var csvFiles []string
 	if splitRes != nil {
 		outDir = redact.Text(splitRes.OutputDir)
+		// 根日志逐份列出本次 CSV：debug 会自动打开这个目录，只给目录名容易让用户点错文件。
+		for _, f := range splitRes.Files {
+			if f.Err == nil && f.Rows > 0 {
+				csvFiles = append(csvFiles, redact.Text(f.Path))
+			}
+		}
 	}
 	if err := sink.Close(debuglog.Summary{
-		Total:   len(reports),
-		Alive:   alive,
-		Dead:    len(reports) - alive,
-		Retried: retried,
-		CSVPath: outDir,
+		Total:    len(reports),
+		Alive:    alive,
+		Dead:     len(reports) - alive,
+		Retried:  retried,
+		CSVPath:  outDir,
+		CSVFiles: csvFiles,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 写入日志索引失败: %v\n", err)
 	}

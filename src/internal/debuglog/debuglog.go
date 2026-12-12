@@ -183,8 +183,17 @@ func (s *Sink) Close(summary Summary) error {
 		fmt.Sprintf("- 可用节点: %d", summary.Alive),
 		fmt.Sprintf("- 失败节点: %d", summary.Dead),
 		fmt.Sprintf("- 自动重测节点: %d", summary.Retried),
-		fmt.Sprintf("- CSV 输出: %s", summary.CSVPath),
+		fmt.Sprintf("- CSV 目录: %s", summary.CSVPath),
 		"",
+	}
+	if len(summary.CSVFiles) > 0 {
+		lines = append(lines, "## 本次 CSV 文件", "")
+		for _, f := range summary.CSVFiles {
+			lines = append(lines, fmt.Sprintf("- `%s`", f))
+		}
+		lines = append(lines, "")
+	}
+	lines = append(lines,
 		"## 目录说明",
 		"",
 		"- `env.txt`：运行环境（系统、CPU、命令行）",
@@ -195,7 +204,7 @@ func (s *Sink) Close(summary Summary) error {
 		"## 反馈问题时",
 		"",
 		"日志可能仍含节点、账号及本机路径信息，分享前请逐项检查并手动脱敏。",
-	}
+	)
 	if err := os.WriteFile(filepath.Join(s.runDir, "index.md"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
@@ -210,6 +219,9 @@ type Summary struct {
 	Dead    int
 	Retried int
 	CSVPath string
+	// CSVFiles 本次实际写出的每一份 CSV（根日志用它替代「只给一个目录」，
+	// 避免 debug 自动打开目录时用户点错文件）。
+	CSVFiles []string
 }
 
 func (s *Sink) writeIssueTemplate() error {

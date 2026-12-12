@@ -460,11 +460,9 @@ func biliGet(ctx context.Context, cli *http.Client, target string, headers map[s
 		case http.StatusNotFound:
 			out.code = "http_404"
 		default:
-			if resp.StatusCode >= 400 {
-				out.code = "http_error"
-			} else {
-				out.code = "http_error"
-			}
+			// 3xx 到这一步代表重定向未被跟随（Location 缺失/非法），1xx/2xx 也是异常状态；
+			// 统一归 http_error，由裁决层给出「接口返回异常 HTTP 状态」。
+			out.code = "http_error"
 		}
 		return out
 	}
@@ -711,7 +709,7 @@ func newBiliWarmState() *biliWarmState { return &biliWarmState{done: make(chan s
 
 func (w *biliWarmState) start(ctx context.Context, cli *http.Client) {
 	w.once.Do(func() {
-		go func() {
+		goSafe(func() {
 			defer close(w.done)
 			res := biliGet(ctx, cli, "https://api.bilibili.com/x/frontend/finger/spi", biliAPIHeaders("https://www.bilibili.com/"), maxBiliSmallBody, false)
 			code := res.code
@@ -755,7 +753,7 @@ func (w *biliWarmState) start(ctx context.Context, cli *http.Client) {
 			w.mu.Lock()
 			w.code = code
 			w.mu.Unlock()
-		}()
+		})
 	})
 }
 
@@ -967,10 +965,12 @@ func probeBiliSeason(ctx context.Context, cli *http.Client, spec biliSeedSpec, r
 		return p
 	}
 	if env.Result == nil || env.Result.SeasonID <= 0 {
+		p.code = "invalid_json"
+		// 与 parseBiliPlayJSON 口径一致：响应被读满上限截断时额外挂 io.ErrUnexpectedEOF，
+		// 让裁决层把它归入「传输失败/响应截断」而不是「真坏 JSON」，
+		// 也才能走 isTransientNetError 的解锁项级重试（截断常见于限速掐断）。
 		if res.truncated {
-			p.code = "invalid_json"
-		} else {
-			p.code = "invalid_json"
+			p.err = io.ErrUnexpectedEOF
 		}
 		return p
 	}
@@ -1779,8 +1779,12 @@ func probeBiliSeed(ctx context.Context, cli *http.Client, idx int, spec biliSeed
 		pg   biliPageProbe
 	}
 	ch := make(chan ssnRes, 2)
-	go func() { ch <- ssnRes{kind: "ssn", ssn: probeBiliSeason(ctx, cli, spec, referer, now)} }()
-	go func() { ch <- ssnRes{kind: "pg", pg: probeBiliPage(ctx, cli, spec)} }()
+	goSafeSend(ch, ssnRes{kind: "ssn"}, func() ssnRes {
+		return ssnRes{kind: "ssn", ssn: probeBiliSeason(ctx, cli, spec, referer, now)}
+	})
+	goSafeSend(ch, ssnRes{kind: "pg"}, func() ssnRes {
+		return ssnRes{kind: "pg", pg: probeBiliPage(ctx, cli, spec)}
+	})
 	for range 2 {
 		r := <-ch
 		if r.kind == "ssn" {
@@ -1889,9 +1893,9 @@ func detectBilibiliColumn(ctx context.Context, env *SharedEnv, column string) Re
 		}
 		ch := make(chan indexed, len(idxs))
 		for pos, i := range idxs {
-			go func(p, idx int) {
-				ch <- indexed{pos: p, res: probeBiliSeed(workCtx, cli, idx+1, seeds[idx], column, warm)}
-			}(pos, i)
+			goSafeSend(ch, indexed{pos: pos}, func() indexed {
+				return indexed{pos: pos, res: probeBiliSeed(workCtx, cli, i+1, seeds[i], column, warm)}
+			})
 		}
 		res := make([]biliSeedResult, len(idxs))
 		for range idxs {

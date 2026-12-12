@@ -180,7 +180,7 @@ func detectYouTube(ctx context.Context, env *SharedEnv) Result {
 	workCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	swCh := make(chan ytSWProbe, 1)
-	go func() { swCh <- probeYouTubeSW(workCtx, cli) }()
+	goSafeSend(swCh, ytSWProbe{}, func() ytSWProbe { return probeYouTubeSW(workCtx, cli) })
 
 	prem := probeYouTubePremium(workCtx, cli)
 

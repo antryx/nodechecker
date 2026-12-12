@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -20,7 +21,6 @@ import (
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/goccy/go-json"
-	"github.com/goccy/go-yaml"
 	"github.com/metacubex/mihomo/common/convert"
 )
 
@@ -157,6 +157,11 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 
 	seenUA := make(map[string]bool)
 	var lastErr error
+	// 多 UA 轮换是为了兼容「按 UA 返回不同内容」的面板。若换 UA 后拿到的字节与上一次完全相同，
+	// 说明该面板根本不看 UA，继续换只是重复下载同一份订阅（大订阅白白多耗几 MB 与数次超时等待）。
+	// 注意：只有「逐字节相同」才提前停止，内容确有差异时行为与原来完全一致。
+	var prevBody []byte
+	var prevUA string
 
 	for _, ua := range uaCandidates {
 		ua = strings.TrimSpace(ua)
@@ -177,6 +182,11 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 		if parseErr != nil {
 			lastErr = parseErr
 		}
+		if prevBody != nil && bytes.Equal(prevBody, data) {
+			slog.Debug("订阅内容与上一 UA 完全一致，跳过剩余 UA 重试", "previous_ua", prevUA)
+			break
+		}
+		prevBody, prevUA = data, ua
 	}
 
 	// 若原始 URL 未带 flag=meta 且未解析出节点，尝试追加 flag=meta（兼容部分机场面板）
@@ -360,7 +370,7 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 
 	// 3. 尝试结构化 YAML / JSON（Clash YAML、Sing-Box JSON、Xray JSON、SIP008 JSON 等）
 	var generic any
-	if looksStructured(data) && yaml.Unmarshal(data, &generic) == nil {
+	if looksStructured(data) && safeYAMLUnmarshal(data, &generic) == nil {
 		switch val := generic.(type) {
 		case map[string]any:
 			var entries []NodeEntry
@@ -466,10 +476,12 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 		}
 	}
 
-	// 4. 处理局部带缩进的 Clash proxies: 块（例如含损坏片段的多段 YAML）
+	// 4. 混合内容：顶级 proxies: 块与块外分享链接交错（例如订阅里同时贴了 Clash 片段和 v2ray 链接，
+	//    或文件尾部混进一批 ss:// 链接导致整份内容不再是合法 YAML）。
+	//    严格按文档顺序分段解析，块内节点与块外链接都不丢。
 	if bytes.Contains(data, []byte("proxies:")) {
-		if multi := ExtractAndParseProxies(data); len(multi) > 0 {
-			return mapsToEntries(multi, source), nil
+		if mixed := parseMixedProxiesAndLinks(data, source); len(mixed) > 0 {
+			return mixed, nil
 		}
 	}
 
@@ -485,6 +497,83 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	}
 
 	return nil, fmt.Errorf("未能识别订阅内容格式")
+}
+
+// parseMixedProxiesAndLinks 按文档顺序解析「Clash proxies: 块 + 块外分享链接」交错混排的内容。
+// 典型场景：订阅尾部混入若干 ss:// / vless:// 链接导致整份 YAML 不再合法，
+// 旧逻辑只抽取 proxies: 块并直接 return，块外链接被静默丢弃。这里逐段解析，任一方向都不丢行。
+func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
+	var out []NodeEntry
+	var block, plain bytes.Buffer
+	inBlock := false
+
+	flushBlock := func() {
+		if block.Len() > 0 {
+			raw := block.Bytes()
+			if nodes := ExtractAndParseProxies(raw); len(nodes) > 0 {
+				out = append(out, mapsToEntries(nodes, source)...)
+			} else if entries, err := parseLinesOrderPreserving(raw, source); err == nil {
+				// proxies: 块本身也损坏时，逐行保底，仍不静默丢弃
+				out = append(out, entries...)
+			}
+			block.Reset()
+		}
+		inBlock = false
+	}
+
+	flushPlain := func() {
+		if plain.Len() == 0 {
+			return
+		}
+		raw := plain.Bytes()
+		plain.Reset()
+		// 纯配置文件（只有 port/规则等）不应被当成节点；只在确实含分享链接或 INI 段时才解析。
+		if !bytes.Contains(raw, []byte("://")) && !bytes.Contains(raw, []byte("[")) {
+			return
+		}
+		entries, err := parseLinesOrderPreserving(raw, source)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			// 裸 host:port 之类非链接残留不属于混排订阅的有效行，避免产生噪音行
+			if e.Type == "unknown" && e.ParseError == "缺少代理协议" {
+				continue
+			}
+			out = append(out, e)
+		}
+	}
+
+	forEachLine(data, func(line []byte) bool {
+		trim := bytes.TrimSpace(line)
+		if bytes.HasPrefix(line, []byte("proxies:")) {
+			flushPlain()
+			flushBlock()
+			inBlock = true
+			block.Write(line)
+			block.WriteByte('\n')
+			// 流式写法 proxies: [{...}] 单行即完整块
+			if rest := bytes.TrimSpace(line[len("proxies:"):]); len(rest) > 0 && rest[0] == '[' {
+				flushBlock()
+			}
+			return true
+		}
+		if inBlock {
+			if len(trim) == 0 || trim[0] == '#' ||
+				bytes.HasPrefix(line, []byte(" ")) || bytes.HasPrefix(line, []byte("\t")) {
+				block.Write(line)
+				block.WriteByte('\n')
+				return true
+			}
+			flushBlock()
+		}
+		plain.Write(line)
+		plain.WriteByte('\n')
+		return true
+	})
+	flushBlock()
+	flushPlain()
+	return out
 }
 
 // parseClashProxySliceOrderPreserving 逐项转换 Clash proxies 列表，保留重复 IP 节点及格式错误节点的行位
@@ -609,7 +698,7 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		// D. 单行 JSON / YAML Flow 对象（如 `{name: ..., type: vless, ...}` 或 Xray 单行 outbound JSON）
 		if trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
 			var obj map[string]any
-			if yaml.Unmarshal(trimmed, &obj) == nil && len(obj) > 0 {
+			if safeYAMLUnmarshal(trimmed, &obj) == nil && len(obj) > 0 {
 				if _, hasProto := obj["protocol"]; hasProto {
 					if node := convertXrayOutbound(obj); node != nil {
 						entries = append(entries, mapToEntry(node, "", source))

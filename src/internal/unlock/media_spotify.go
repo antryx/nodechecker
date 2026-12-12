@@ -86,6 +86,7 @@ type spotWebProbe struct {
 	cookie      spotRegion
 	whyPath     bool
 	blockedCopy bool
+	truncated   bool // 网页正文读满上限被截断（结论需降级）
 	bucket      string
 	err         error
 }
@@ -137,9 +138,13 @@ func (p spotWebProbe) diagToken() string {
 	if p.blockedCopy {
 		bc = 1
 	}
-	return fmt.Sprintf("web:%s/%s/%s.%s/r:%s.%s/c:%s.%s.b%d.h%d.%s",
+	tr := 0
+	if p.truncated {
+		tr = 1
+	}
+	return fmt.Sprintf("web:%s/%s/%s.%s/r:%s.%s/c:%s.%s.b%d.t%d.h%d.%s",
 		code, orNone(p.identity), orDash(cc), rc,
-		orDash(p.route.cc), p.route.state, orDash(p.cookie.cc), p.cookie.state, bc, min(p.hops, 9), orNone(p.bucket))
+		orDash(p.route.cc), p.route.state, orDash(p.cookie.cc), p.cookie.state, bc, tr, min(p.hops, 9), orNone(p.bucket))
 }
 
 type spotAPIProbe struct {
@@ -232,9 +237,9 @@ func detectSpotify(ctx context.Context, env *SharedEnv) Result {
 	webCh := make(chan spotWebProbe, 1)
 	apiCh := make(chan spotAPIProbe, 1)
 	accCh := make(chan spotAccProbe, 1)
-	go func() { webCh <- probeSpotifyWeb(workCtx, newNoRedirect()) }()
-	go func() { apiCh <- probeSpotifyAPI(workCtx, newNoRedirect()) }()
-	go func() { accCh <- probeSpotifyAccounts(workCtx, newNoRedirect()) }()
+	goSafeSend(webCh, spotWebProbe{}, func() spotWebProbe { return probeSpotifyWeb(workCtx, newNoRedirect()) })
+	goSafeSend(apiCh, spotAPIProbe{}, func() spotAPIProbe { return probeSpotifyAPI(workCtx, newNoRedirect()) })
+	goSafeSend(accCh, spotAccProbe{}, func() spotAccProbe { return probeSpotifyAccounts(workCtx, newNoRedirect()) })
 
 	var web spotWebProbe
 	var api spotAPIProbe
@@ -489,7 +494,7 @@ func probeSpotifyWeb(ctx context.Context, cli *http.Client) spotWebProbe {
 		if p.whyPath {
 			p.code = "why_not_available"
 		}
-		body, readErr := spotifyReadBody(resp, maxRead)
+		body, truncated, readErr := spotifyReadBody(resp, maxRead)
 		p.bucket = sizeBucket(len(body))
 		normLower := strings.ToLower(string(body))
 
@@ -512,12 +517,20 @@ func probeSpotifyWeb(ctx context.Context, cli *http.Client) spotWebProbe {
 				return p
 			}
 		} else {
+			// whyPath（/why-not-available/）此前把所有 >=400 都归成 http_error，
+			// 于是 429 与 403 丢掉了「限流」「模糊拒绝」这两条更精确、也更能指导重试的结论。
 			switch {
 			case spotifyRecaptchaOrFraud(cur, normLower):
 				p.code = "recaptcha"
 				return p
 			case spotifyWAFChallenge(normLower):
 				p.code = "challenge"
+				return p
+			case resp.StatusCode == http.StatusTooManyRequests:
+				p.code = "rate_limited"
+				return p
+			case resp.StatusCode == http.StatusForbidden:
+				p.code = "forbidden"
 				return p
 			case resp.StatusCode >= 400:
 				p.code = "http_error"
@@ -526,6 +539,10 @@ func probeSpotifyWeb(ctx context.Context, cli *http.Client) spotWebProbe {
 		}
 
 		p.identity = classifySpotifyWebIdentity(cur, string(body), normLower)
+		// 页面被读满上限截断：身份/拒绝文案都可能出现在被裁掉的尾部，不能据「没找到」下结论。
+		if truncated {
+			p.truncated = true
+		}
 		visible := youTubeVisibleText(string(body))
 		if reSpotUnavailable.MatchString(visible) {
 			p.blockedCopy = true
@@ -657,7 +674,7 @@ func probeSpotifyAPI(ctx context.Context, cli *http.Client) spotAPIProbe {
 		_ = resp.Body.Close()
 		return spotifyAPIFail(p, kind, nil)
 	}
-	body, readErr := spotifyReadBody(resp, maxSpotifyAPIBody)
+	body, _, readErr := spotifyReadBody(resp, maxSpotifyAPIBody)
 	p.bucket = sizeBucket(len(body))
 	trimmed := bytes.TrimSpace(body)
 	lower := strings.ToLower(string(body))
@@ -828,7 +845,7 @@ func probeSpotifyAccounts(ctx context.Context, cli *http.Client) spotAccProbe {
 			return p
 		}
 	}
-	body, readErr := spotifyReadBody(resp, maxSpotifyAccBody)
+	body, _, readErr := spotifyReadBody(resp, maxSpotifyAccBody)
 	p.bucket = sizeBucket(len(body))
 	lower := strings.ToLower(string(body))
 	if spotifyWAFChallenge(lower) || strings.Contains(lower, "/recaptcha/fraud") {
@@ -904,14 +921,18 @@ func parseSpotifyAccountsGeo(body []byte) (cc, state string) {
 	return cc, "ok"
 }
 
-func spotifyReadBody(resp *http.Response, maxBytes int) ([]byte, error) {
+// spotifyReadBody 读取响应体，最多 maxBytes 字节。
+// truncated 表示「读满上限但流还没结束」——此时页面正文是不完整的，
+// 依赖「找不到某段文案」得出的结论（例如「没有地区拒绝提示」）必须降级为不确定，
+// 否则被截断的页会被误判成「已解锁」。
+func spotifyReadBody(resp *http.Response, maxBytes int) (body []byte, truncated bool, err error) {
 	defer resp.Body.Close()
 	var reader io.Reader = resp.Body
 	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
 	case "gzip":
 		gz, err := gzip.NewReader(resp.Body)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		defer gz.Close()
 		reader = gz
@@ -927,12 +948,12 @@ func spotifyReadBody(resp *http.Response, maxBytes int) ([]byte, error) {
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return buf, nil
+				return buf, false, nil
 			}
-			return buf, err
+			return buf, false, err
 		}
 	}
-	return buf, nil
+	return buf, true, nil
 }
 
 func isSpotTimeout(ctx context.Context, err error) bool {
@@ -1033,7 +1054,13 @@ func evaluateSpotify(ctx context.Context, web spotWebProbe, api spotAPIProbe, ac
 		return uncertain("suspect_region", "Spotify 网页返回 why-not-available，缺少独立未上线印证（已上线市场亦曾误跳）", nil)
 	}
 
-	// 4) 注册校验给出正向结论。
+	// 4) 网页正文被截断：被裁掉的尾部可能正是地区拒绝文案或身份标志。
+	// 此时即便注册校验给了正向国家，也不能放行——「页面没读完」不等于「可用」。
+	if web.truncated && web.code == "ok" && !web.blockedCopy {
+		return uncertain("spotify_truncated", "Spotify 网页超过读取上限被截断，无法确认注册可用性", firstErr(web.err))
+	}
+
+	// 5) 注册校验给出正向结论。
 	if apiOK {
 		cand := firstNonEmpty(api.cc, acc.cc, webCC)
 		if api.ccState == "invalid" {
@@ -1082,7 +1109,7 @@ func evaluateSpotify(ctx context.Context, web spotWebProbe, api spotAPIProbe, ac
 			return unlocked(webCC, "注册未核实", "spotify_signup_unverified", "spotify_web_market+accounts",
 				"Spotify 网页市场与 Accounts 边缘国家一致，但注册校验端点未给出结论（key/风控/传输）")
 		}
-		if acc.code != "ok" && webState == "both" && web.identity == "full" && webCC != "CN" && webCC != "RU" &&
+		if acc.code != "ok" && webState == "both" && web.identity == "full" && !web.truncated && webCC != "CN" && webCC != "RU" &&
 			(acc.code == "skip" || acc.code == "no_geo" || acc.code == "neterr" || acc.code == "timeout") {
 			return unlocked(webCC, "注册未核实", "spotify_signup_unverified", "spotify_web_market",
 				"Spotify 完整网页的路径市场与市场 Cookie 一致，Accounts 与注册校验端点未就绪")

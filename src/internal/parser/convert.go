@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
-	"github.com/goccy/go-yaml"
 	"github.com/samber/lo"
 )
 
@@ -39,11 +38,11 @@ func ParseSingBoxWithMetadata(data []byte) []map[string]any {
 	trimmed := bytes.TrimSpace(cleanBytes)
 	if len(trimmed) > 0 && trimmed[0] == '{' {
 		if err := json.Unmarshal(trimmed, &config); err != nil {
-			if err := yaml.Unmarshal(cleanBytes, &config); err != nil {
+			if err := safeYAMLUnmarshal(cleanBytes, &config); err != nil {
 				return nil
 			}
 		}
-	} else if err := yaml.Unmarshal(cleanBytes, &config); err != nil {
+	} else if err := safeYAMLUnmarshal(cleanBytes, &config); err != nil {
 		return nil
 	}
 
@@ -1133,7 +1132,7 @@ func ExtractAndParseProxies(data []byte) []map[string]any {
 			Proxies []map[string]any `yaml:"proxies"`
 		}
 		// 尝试解析 YAML
-		if err := yaml.Unmarshal(buffer.Bytes(), &c); err == nil {
+		if err := safeYAMLUnmarshal(buffer.Bytes(), &c); err == nil {
 			for _, p := range c.Proxies {
 				if NormalizeNode(p) {
 					nodes = append(nodes, p)

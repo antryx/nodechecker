@@ -186,7 +186,8 @@ func normalizeUncertainReason(r Result) string {
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
 		"static_region", "static_region_inconclusive", "missing_country",
 		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
-		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon":
+		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon",
+		"spotify_truncated":
 		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
 		// 等描述词被误判成风控。
 		return "insufficient_evidence"
@@ -632,14 +633,14 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 		}
 		seenRun[def.ID] = struct{}{}
 		wg.Add(1)
-		go func(d PlatformDef) {
+		goSafe(func() { // 捕获 def（不是循环变量 d），每个平台各自独立
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				res := Result{PlatformID: d.ID, ColumnName: d.ColumnName, Status: StatusSkipped, Err: ctx.Err()}
+				res := Result{PlatformID: def.ID, ColumnName: def.ColumnName, Status: StatusSkipped, Err: ctx.Err()}
 				mu.Lock()
-				results[d.ID] = res
+				results[def.ID] = res
 				mu.Unlock()
 				if trace != nil {
 					trace(res, 0)
@@ -649,19 +650,19 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			defer func() { <-sem }()
 
 			started := time.Now()
-			res := detectSafely(ctx, d, env, time.Duration(timeoutSec)*time.Second, retries)
+			res := detectSafely(ctx, def, env, time.Duration(timeoutSec)*time.Second, retries)
 			elapsed := time.Since(started)
-			res.PlatformID = d.ID
-			res.ColumnName = d.ColumnName
+			res.PlatformID = def.ID
+			res.ColumnName = def.ColumnName
 
 			mu.Lock()
-			results[d.ID] = res
+			results[def.ID] = res
 			mu.Unlock()
 
 			if trace != nil {
 				trace(res, elapsed)
 			}
-		}(def)
+		})
 	}
 
 	wg.Wait()
@@ -889,4 +890,45 @@ func fmtErr(err error) Result {
 
 func fmtErrReason(reason string, err error) Result {
 	return Result{Status: StatusError, Reason: reason, Err: err}
+}
+
+// goSafe 启动一个带 recover 的子 goroutine。
+//
+// 解锁探测器的主要工作发生在子 goroutine 里（并发拉第三方网页/API、解析完全不可信的 JSON），
+// 而 detectSafely 的 recover 只能覆盖它自己那个 goroutine：子 goroutine 一旦 panic，
+// 整个进程直接退出，主 goroutine 的 defer 不会执行 → 连 panic.txt / failed-nodes.log 都写不下。
+// 检测阶段的所有子 goroutine 都应通过它启动。
+func goSafe(fn func()) {
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				reportSubtaskPanic(recovered)
+			}
+		}()
+		fn()
+	}()
+}
+
+// goSafeSend 用于「子 goroutine 计算 → 通过 channel 回传」的场景。
+// 若只在 goroutine 里 recover，panic 时那条回传永远不来，父 goroutine 会永久阻塞在 <-ch 上
+// （表现为整轮检测卡死，比崩溃更难排查）。因此这里保证：无论正常还是 panic，都恰好回传一次。
+func goSafeSend[T any](ch chan<- T, zero T, fn func() T) {
+	go func() {
+		var out T
+		func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					reportSubtaskPanic(recovered)
+					out = zero
+				}
+			}()
+			out = fn()
+		}()
+		ch <- out
+	}()
+}
+
+// reportSubtaskPanic 统一记录子 goroutine 的 panic：不当成进程崩溃，也不静默吞掉。
+func reportSubtaskPanic(recovered any) {
+	fmt.Fprintf(os.Stderr, "[警告] 解锁检测子任务内部异常，已跳过该项: %v\n", recovered)
 }

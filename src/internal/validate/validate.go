@@ -186,8 +186,9 @@ func checkInputs(res *Result, cfg *config.Config) {
 			res.add(LevelError, field, "订阅链接包含空格（内容已隐藏）", "链接中间不能有空格，可能是换行粘贴时带入的")
 		}
 		if !strings.Contains(u, "://") {
-			res.add(LevelWarn, field, "订阅链接缺少协议头（内容已隐藏）", "补成 https:// 或 http:// 开头（仅 GitHub 原始地址自动补 https://，其余裸域名默认补 http://）")
-			u = "https://" + u
+			// 与 parser.EnsureScheme 保持同一口径：本机地址补 http，其余补 https。
+			res.add(LevelWarn, field, "订阅链接缺少协议头（内容已隐藏）", "建议补成 https:// 开头；运行时本机地址（127.0.0.1 / localhost）按 http 处理，其余按 https 处理")
+			u = parser.EnsureScheme(u)
 		}
 		parsed, err := url.Parse(u)
 		if err != nil {

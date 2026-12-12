@@ -235,7 +235,7 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 			name: "relative redirect status1 without launched flag", base: "US",
 			wantStatus: StatusUnlocked, wantCC: "US", wantReason: "spotify_signup_ok",
 			wantSource: "spotify_signup_api+accounts+web", wantCSV: "√ US",
-			wantEvidence: "web:ok/full/US.both/r:US.ok/c:US.ok.b0.h2.",
+			wantEvidence: "web:ok/full/US.both/r:US.ok/c:US.ok.b0.t0.h2.",
 			noLeak:       []string{"sp_sentinel_device", "sp_sentinel_token", "sp_sentinel_flow"},
 		},
 		{
@@ -248,7 +248,7 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 			},
 			wantStatus: StatusUnlocked, wantCC: "GB", wantNote: "注册未核实", wantReason: "spotify_signup_unverified",
 			wantSource: "spotify_web_market+accounts", wantCSV: "√(注册未核实) GB",
-			wantEvidence: "web:ok/full/GB.both/r:GB.ok/c:GB.ok.b0.h2.",
+			wantEvidence: "web:ok/full/GB.both/r:GB.ok/c:GB.ok.b0.t0.h2.",
 			noLeak:       []string{"sp_sentinel_device", "sp_sentinel_token", "sp_sentinel_flow"},
 		},
 		{
@@ -261,7 +261,7 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 			},
 			wantStatus: StatusUnlocked, wantCC: "UA", wantNote: "注册未核实", wantReason: "spotify_signup_unverified",
 			wantSource: "spotify_web_market+accounts", wantCSV: "√(注册未核实) UA",
-			wantEvidence: "web:ok/full/UA.both/r:UA.ok/c:UA.ok.b0.h2.",
+			wantEvidence: "web:ok/full/UA.both/r:UA.ok/c:UA.ok.b0.t0.h2.",
 		},
 		{
 			name: "tr-tr cookie and explicit launch", base: "TR",
@@ -310,6 +310,22 @@ func TestSpotifyDecisionMatrix(t *testing.T) {
 				r["accounts.spotify.com /status"] = spotRoute{body: spotAccHTML("RU")}
 			},
 			wantStatus: StatusLocked, wantCC: "RU", wantReason: "region_blocked",
+		},
+		{
+			// whyPath 的 429 必须仍归「限流」，不能被并成泛化的 http_error（B5）
+			name: "why-not-available 429 stays rate_limited", base: "why",
+			mutate: func(r map[string]spotRoute) {
+				r["www.spotify.com /why-not-available/"] = spotRoute{status: 429, body: `<html><title>Spotify</title></html>`}
+			},
+			wantStatus: StatusError, wantReason: "rate_limited", wantCat: "风控",
+		},
+		{
+			// whyPath 的 403 必须归「模糊拒绝」，而不是泛化的 http_error（B5）
+			name: "why-not-available 403 stays forbidden_ambiguous", base: "why",
+			mutate: func(r map[string]spotRoute) {
+				r["www.spotify.com /why-not-available/"] = spotRoute{status: 403, body: `<html><title>Spotify</title></html>`}
+			},
+			wantStatus: StatusError, wantReason: "forbidden_ambiguous", wantCat: "风控",
 		},
 		{
 			name: "why-not-available alone is not locked", base: "why",
