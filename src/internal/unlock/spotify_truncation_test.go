@@ -28,8 +28,12 @@ func TestSpotifyTruncatedPageNeverUnlocks(t *testing.T) {
 	if got.Reason != "spotify_truncated" {
 		t.Errorf("reason = %q, want spotify_truncated", got.Reason)
 	}
-	if !strings.Contains(got.Note, "截断") {
-		t.Errorf("note should explain truncation, got %q", got.Note)
+	// 不确定结论的说明放在 Evidence / Err（Note 只放地区限定修饰，如「无会员」）
+	if !strings.Contains(got.Evidence, "截断") {
+		t.Errorf("evidence should explain truncation, got %q", got.Evidence)
+	}
+	if got.Err == nil || !strings.Contains(got.Err.Error(), "截断") {
+		t.Errorf("err should explain truncation, got %v", got.Err)
 	}
 }
 
