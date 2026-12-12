@@ -67,16 +67,21 @@ func TestMihomoVersionMatchesGoMod(t *testing.T) {
 	}
 }
 
-func TestDefaultPlatformsExcludeOptionalIPIntel(t *testing.T) {
+func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
 	cfg := DefaultConfig()
-	if got, want := len(cfg.Unlock.Platforms), 13; got != want {
-		t.Fatalf("默认平台数 = %d，期望只启用 13 项媒体/AI 检测", got)
+	if got, want := len(cfg.Unlock.Platforms), 16; got != want {
+		t.Fatalf("默认平台数 = %d，期望启用 16 项媒体、AI 与 IP 情报检测", got)
 	}
 	for _, id := range []string{"ip_native", "ip_usage", "ip_badges"} {
+		found := false
 		for _, configured := range cfg.Unlock.Platforms {
 			if configured == id {
-				t.Errorf("IP 情报平台 %q 应默认关闭", id)
+				found = true
+				break
 			}
+		}
+		if !found {
+			t.Errorf("IP 情报平台 %q 应默认开启", id)
 		}
 	}
 }

@@ -224,6 +224,7 @@ func DefaultConfig() *Config {
 			Retries:                     2,
 			NetflixDistinguishOriginals: false,
 			Platforms: []string{
+				"ip_native", "ip_usage", "ip_badges",
 				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
 				"gemini", "claude",
 				"youtube", "tiktok", "netflix",

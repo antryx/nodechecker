@@ -15,7 +15,7 @@ import (
 	"github.com/antryx/nodechecker/internal/unlock"
 )
 
-func TestWriteCSVOptionalIPIntelOmittedByDefault(t *testing.T) {
+func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 	cfg := config.DefaultConfig()
 	outPath := filepath.Join(t.TempDir(), "test.csv")
 	cfg.Output.CSVFile = outPath
@@ -75,22 +75,29 @@ func TestWriteCSVOptionalIPIntelOmittedByDefault(t *testing.T) {
 		}
 	}
 
-	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "ChatGPT网页"}
+	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "核心归属", "接入用途", "IP标签", "ChatGPT网页"}
 	for i, want := range wantPrefix {
 		if i >= len(headers) || headers[i] != want {
 			t.Fatalf("header[%d] = %q, want %q (full headers: %v)", i, headers[i], want, headers)
 		}
 	}
-	for _, optionalColumn := range []string{"核心归属", "接入用途", "IP标签"} {
-		if slices.Contains(headers, optionalColumn) {
-			t.Errorf("default CSV unexpectedly contains optional IP-intel column %q: %v", optionalColumn, headers)
-		}
+	if rows[1][6] != "原生 IP" {
+		t.Errorf("核心归属 cell: got %q", rows[1][6])
+	}
+	if rows[1][7] != "住宅 IP" {
+		t.Errorf("接入用途 cell: got %q", rows[1][7])
+	}
+	if rows[1][8] != "无" {
+		t.Errorf("IP标签 cell 无徽章时应为「无」，got %q", rows[1][8])
+	}
+	if rows[2][6] != "-" {
+		t.Errorf("dead node 核心归属 cell should be '-', got %q", rows[2][6])
 	}
 	if rows[1][5] != "🇯🇵 JP" {
 		t.Errorf("地区 cell 应为国旗+码，got %q", rows[1][5])
 	}
-	if rows[1][6] != "√" {
-		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][6])
+	if rows[1][9] != "√" {
+		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][9])
 	}
 }
 
