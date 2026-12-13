@@ -19,11 +19,13 @@ on:
   push:
     paths:
       - 'src/**'
+      - 'scripts/**' # 结果发布脚本（ci_report.py）自带单测，改了就跟着跑
       - 'config.yaml' # 根目录 config.yaml 必须与 config.DefaultConfig() 一致（有测试守护）
       - '.github/workflows/go-ci.yml'
   pull_request:
     paths:
       - 'src/**'
+      - 'scripts/**' # 结果发布脚本（ci_report.py）自带单测，改了就跟着跑
       - 'config.yaml' # 根目录 config.yaml 必须与 config.DefaultConfig() 一致（有测试守护）
       - '.github/workflows/go-ci.yml'
 
@@ -133,6 +135,12 @@ jobs:
       - name: Race-check all packages
         if: ${{ !cancelled() }}
         run: go test -race ./... -count=1 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
+
+      - name: Run report script tests
+        if: ${{ !cancelled() }}
+        # 结果发布脚本在仓库根目录，不在 src/ 下（job 默认工作目录是 src）
+        working-directory: .
+        run: python3 scripts/test_ci_report.py
 
       - name: Report CI failure
         if: failure()
