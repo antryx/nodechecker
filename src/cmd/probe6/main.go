@@ -42,10 +42,12 @@ const samples = 6
 
 type prepareResp struct {
 	Persona     string `json:"persona"`
-	Proofofwork struct {
-		Required   bool   `json:"required"`
-		Difficulty string `json:"difficulty"`
-	} `json:"proofofwork"`
+	Proofofwork pow    `json:"proofofwork"`
+}
+
+type pow struct {
+	Required   bool   `json:"required"`
+	Difficulty string `json:"difficulty"`
 }
 
 func clipstr(s string, n int) string {
