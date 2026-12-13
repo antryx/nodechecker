@@ -12,6 +12,8 @@ import (
 	"testing"
 )
 
+// TestAuditUnknownRegionAndP95Export 覆盖「地区未知 + 存活」这一组合：
+// 地区与 P95 因为样本不足仍是占位符，但解锁结果是真跑出来的，必须照常输出（旧期望把它锁成了 "-"）。
 func TestAuditUnknownRegionAndP95Export(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.UTF8BOM = false
@@ -36,7 +38,7 @@ func TestAuditUnknownRegionAndP95Export(t *testing.T) {
 	for _, x := range []struct {
 		row       int
 		col, want string
-	}{{1, "地区", "-"}, {1, "Netflix", "-"}, {1, "P95(ms)", "-"}, {2, "Netflix", "√"}, {2, "P95(ms)", "40"}} {
+	}{{1, "地区", "-"}, {1, "Netflix", "√"}, {1, "P95(ms)", "-"}, {2, "Netflix", "√"}, {2, "P95(ms)", "40"}} {
 		if got := rows[x.row][index[x.col]]; got != x.want {
 			t.Fatalf("row %d col %s got %q want %q", x.row, x.col, got, x.want)
 		}

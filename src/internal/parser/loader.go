@@ -162,6 +162,12 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 	// 注意：只有「逐字节相同」才提前停止，内容确有差异时行为与原来完全一致。
 	var prevBody []byte
 	var prevUA string
+	// 失败路径要能被解释：记录实际下载了几次、共多少字节，最后拼进错误信息，
+	// 免得用户只看到「未能识别订阅内容格式」而不知道程序已经悄悄拉了 3 份同样的东西。
+	tried := 0
+	totalBytes := 0
+	// 换 UA 的字节预算：几十 MB 都解析不了就别再继续换 UA 了（UA 敏感面板的首个响应通常只有几百 KB）。
+	const uaRetryByteBudget = 32 << 20
 
 	for _, ua := range uaCandidates {
 		ua = strings.TrimSpace(ua)
@@ -170,11 +176,13 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 		}
 		seenUA[ua] = true
 
-		data, err := fetchWithUA(subURL, ua, cfg.SubTimeoutSec, cfg.SubProxy)
+		data, err := fetchWithUA(subURL, ua, cfg)
 		if err != nil {
 			lastErr = err
 			continue
 		}
+		tried++
+		totalBytes += len(data)
 		entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
 		if parseErr == nil && len(entries) > 0 {
 			return entries, nil
@@ -187,11 +195,17 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 			break
 		}
 		prevBody, prevUA = data, ua
+		if totalBytes >= uaRetryByteBudget {
+			slog.Debug("已下载内容超过 UA 重试字节预算，停止换 UA", "total_bytes", totalBytes, "tried", tried)
+			break
+		}
 	}
 
 	// 若原始 URL 未带 flag=meta 且未解析出节点，尝试追加 flag=meta（兼容部分机场面板）
 	if metaURL, ok := appendFlagMetaURL(subURL); ok {
-		if data, err := fetchWithUA(metaURL, config.DefaultSubUserAgent, cfg.SubTimeoutSec, cfg.SubProxy); err == nil {
+		if data, err := fetchWithUA(metaURL, config.DefaultSubUserAgent, cfg); err == nil {
+			tried++
+			totalBytes += len(data)
 			if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
 				return entries, nil
 			}
@@ -199,7 +213,11 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 	}
 
 	if lastErr != nil {
-		return nil, lastErr
+		// 一个字节都没下载成功时（DNS/拨号/HTTP 失败），别在后面拼「下载了 0.0 MB」这种废话。
+		if tried == 0 {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("%w（已用 %d 个 UA 尝试、共下载 %.1f MB 仍无法解析）", lastErr, tried, float64(totalBytes)/(1<<20))
 	}
 	return nil, fmt.Errorf("未从订阅中解析到任何节点")
 }
@@ -224,14 +242,52 @@ func fetchProvider(subURL string, cfg config.InputsConfig) ([]byte, error) {
 	if strings.TrimSpace(cfg.SubProxy) != "" {
 		return nil, fmt.Errorf("自动展开 provider 不支持前置代理：无法验证最终拨号地址")
 	}
-	return fetchWithPolicy(subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, "", true)
+	return fetchWithPolicyStatus(subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, "", true, true, nil)
 }
 
-func fetchWithUA(subURL, ua string, timeoutSec int, proxyStr string) ([]byte, error) {
-	return fetchWithPolicy(subURL, ua, timeoutSec, proxyStr, false)
+func fetchWithUA(subURL, ua string, cfg config.InputsConfig) ([]byte, error) {
+	return fetchWithPolicyStatus(subURL, ua, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, nil)
 }
 
-func fetchWithPolicy(subURL, ua string, timeoutSec int, proxyStr string, provider bool) ([]byte, error) {
+// ProbeResult 在线校验单个订阅（-validate -online）的结果
+type ProbeResult struct {
+	URL        string
+	StatusCode int
+	Bytes      int
+	Nodes      int
+	Err        error
+}
+
+// ProbeSubscription 真实拉取一次订阅并解析，返回 HTTP 状态码 / 字节数 / 可解析节点数。
+// 与正常流程共用同一套拉取策略（超时、前置代理、UA、内网防护），所以它的结论就是运行时会看到的结果。
+func ProbeSubscription(subURL string, cfg config.InputsConfig) ProbeResult {
+	res := ProbeResult{URL: subURL}
+	var status int
+	data, err := fetchWithPolicyStatus(subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, &status)
+	res.StatusCode = status
+	res.Bytes = len(data)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+	entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, func(u string) ([]byte, error) {
+		return fetchProvider(u, cfg)
+	})
+	if parseErr != nil {
+		res.Err = parseErr
+		return res
+	}
+	res.Nodes = len(entries)
+	if res.Nodes == 0 {
+		res.Err = fmt.Errorf("订阅可访问但没有解析出任何节点")
+	}
+	return res
+}
+
+// fetchWithPolicyStatus 是唯一的订阅拉取入口；statusOut 非 nil 时回填 HTTP 状态码（-validate -online 用）。
+// provider 为 true 时走「只许公网」的拨号策略（自动展开的 proxy-provider 永远不允许指内网）；
+// 用户订阅则走 dialSubscriptionTarget——默认放行回环、拒绝私网/保留段，allowPrivate 可关闭该限制。
+func fetchWithPolicyStatus(subURL, ua string, timeoutSec int, proxyStr string, provider, allowPrivate bool, statusOut *int) ([]byte, error) {
 	if err := validateFetchURL(subURL); err != nil {
 		return nil, err
 	}
@@ -242,6 +298,8 @@ func fetchWithPolicy(subURL, ua string, timeoutSec int, proxyStr string, provide
 	defer transport.CloseIdleConnections()
 	if provider {
 		transport.DialContext = dialPublicProvider
+	} else {
+		transport.DialContext = dialSubscriptionTarget(allowPrivate)
 	}
 	if strings.TrimSpace(proxyStr) != "" {
 		pURL, err := url.Parse(strings.TrimSpace(proxyStr))
@@ -277,6 +335,10 @@ func fetchWithPolicy(subURL, ua string, timeoutSec int, proxyStr string, provide
 		return nil, err
 	}
 	defer resp.Body.Close()
+
+	if statusOut != nil {
+		*statusOut = resp.StatusCode
+	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("HTTP 状态码 %d", resp.StatusCode)
@@ -333,6 +395,53 @@ func dialPublicProvider(ctx context.Context, network, address string) (net.Conn,
 		last = err
 	}
 	return nil, last
+}
+
+// isPublicOrLoopbackIP 判断订阅目标地址是否允许拨号：公网地址，或本机回环（127.0.0.1 / ::1）。
+// 回环放行是为了兼容「订阅就放在本机面板上」（如 http://127.0.0.1:9090/sub），
+// 但它不构成 SSRF 风险；链路本地（含 169.254.169.254 云元数据）、私网、CGNAT、保留段一律拒绝。
+func isPublicOrLoopbackIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsValid() && (ip.IsLoopback() || isPublicProviderIP(ip))
+}
+
+// dialSubscriptionTarget 返回用户订阅拉取用的拨号函数。allowPrivate 为 true 时退化为直连拨号
+// （订阅确实放在局域网设备上的场景）；否则在拨号层做内网拦截——放在 dial 层而不是只查字符串，
+// 才能同时覆盖 DNS 解析结果、域名重绑定和每一跳重定向。
+func dialSubscriptionTarget(allowPrivate bool) func(ctx context.Context, network, address string) (net.Conn, error) {
+	if allowPrivate {
+		var d net.Dialer
+		return d.DialContext
+	}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		// 目标经 DNS 前置代理时会解析到代理地址，这里同样只校验一次；代理自己做最终拨号。
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("订阅地址无可用 IP")
+		}
+		for _, ip := range ips {
+			if !isPublicOrLoopbackIP(ip) {
+				return nil, fmt.Errorf("订阅地址 %s 解析到内网/保留地址 %s，已拒绝拉取（订阅确实在内网时可在配置里设 inputs.allow_private_hosts: true）", host, ip.Unmap().String())
+			}
+		}
+		var dialer net.Dialer
+		var last error
+		for _, ip := range ips {
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
 }
 
 // ParseContentOrderPreserving 解析任意格式的订阅或本地文件内容，严格保持节点顺序与原始数量（绝不静默去重）
@@ -616,6 +725,30 @@ func parseClashProxySliceOrderPreserving(proxies []any, source string) []NodeEnt
 	return out
 }
 
+// looksLikeNodeLine 判断一行是否「明显是节点」，用于在非代理 INI 段之后识别混排文件里的节点行。
+// 只认三种无歧义形态：分享链接（scheme://）、单行 YAML/JSON 对象（{...}）、裸 host:port。
+// Surge/Loon 的规则行（DOMAIN-SUFFIX,example.com,DIRECT、URL-REGEX,^http://...、key=value）都不会命中：
+// 逗号和 ^ 让 isValidSchemePrefix 直接失败，host:port 也会被多余的分隔符挡掉。
+func looksLikeNodeLine(raw []byte) bool {
+	line := bytes.TrimSpace(raw)
+	if len(line) >= 2 && line[0] == '-' && line[1] == ' ' {
+		line = bytes.TrimSpace(line[2:])
+	}
+	if len(line) == 0 {
+		return false
+	}
+	if idx := bytes.Index(line, []byte("://")); idx > 0 && isValidSchemePrefix(string(line[:idx])) {
+		return true
+	}
+	if line[0] == '{' && line[len(line)-1] == '}' {
+		return true
+	}
+	if host, port, err := net.SplitHostPort(string(line)); err == nil && host != "" && ToIntPort(port) > 0 {
+		return true
+	}
+	return false
+}
+
 // parseLinesOrderPreserving 逐行保序解析所有行级订阅格式（绝不去重）
 func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) {
 	var entries []NodeEntry
@@ -639,9 +772,15 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 			return
 		}
 
-		// 若处于 Surfboard/Surge/QuanX 的非代理段（如 [Rule]、[Proxy Group]、[General]、[Host]），直接跳过
+		// 若处于 Surfboard/Surge/QuanX 的非代理段（如 [Rule]、[Proxy Group]、[General]、[Host]），默认跳过。
+		// 但真实订阅里经常是「一段 INI 配置 + 后面自由格式的节点」混排：这时段状态会一直粘着，
+		// 把后面所有节点静默丢掉。因此只要这一行明显是节点，就认定段已经结束、复位后照常解析。
 		if currentSection != "" && !isBracketProxySection(currentSection) {
-			return
+			if !looksLikeNodeLine(lineBytes) {
+				return
+			}
+			slog.Debug("非代理段后出现节点行，按混排文件处理并复位段状态", "section", currentSection)
+			currentSection = ""
 		}
 
 		// 剥离 YAML 列表前缀 "- "

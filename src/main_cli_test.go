@@ -105,3 +105,35 @@ func TestSplitCLIValues(t *testing.T) {
 		t.Fatalf("splitCLIValues(empty) = %#v, want empty", got)
 	}
 }
+
+func TestSplitURLValuesKeepsCommaInsideURL(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"单个普通链接", "https://sub.example.com/link", []string{"https://sub.example.com/link"}},
+		{"查询串里带逗号", "https://sub.example.com/sub?token=a,b", []string{"https://sub.example.com/sub?token=a,b"}},
+		{"路径里带逗号", "https://sub.example.com/a,b/sub", []string{"https://sub.example.com/a,b/sub"}},
+		{"两个链接逗号分隔", "https://a.example.com/s,https://b.example.com/s", []string{"https://a.example.com/s", "https://b.example.com/s"}},
+		{"两个裸域名逗号分隔", "a.example.com/s,b.example.com/s", []string{"a.example.com/s", "b.example.com/s"}},
+		{"带空格的多个链接", " https://a.example.com/s , https://b.example.com/s ", []string{"https://a.example.com/s", "https://b.example.com/s"}},
+		{"token 里带逗号", "https://h.example.com/sub?token=eyJhbGci,OiJIUzI1NiJ9", []string{"https://h.example.com/sub?token=eyJhbGci,OiJIUzI1NiJ9"}},
+		{"查询串带逗号（裸域名）", "127.0.0.1:8899/q?a=1,2", []string{"127.0.0.1:8899/q?a=1,2"}},
+		{"两条 localhost", "localhost:8899/a,localhost:8899/b", []string{"localhost:8899/a", "localhost:8899/b"}},
+		{"空值", "  ", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := splitURLValues(tc.in)
+			if len(got) != len(tc.want) {
+				t.Fatalf("splitURLValues(%q) = %#v, want %#v", tc.in, got, tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Fatalf("splitURLValues(%q)[%d] = %q, want %q", tc.in, i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}

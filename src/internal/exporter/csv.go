@@ -137,7 +137,9 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			// 节点本身不可达时，所有解锁项都是「没测」，一律填 -
 			// 绝不能填 ×：× 的语义是「该平台封锁了它」，而节点连不上时
 			// 我们根本没发出过探测请求，填 × 属于把「没测」误报成「被封」。
-			if !rep.Alive || formatRegion(rep.Region) == "-" {
+			// 注意：只有 !Alive 才代表「没测」。地区识别失败但节点存活时，解锁结果是真跑出来的，
+			// 这里若一并填 -，等于把已经拿到的结论丢掉（此前就存在 formatRegion(rep.Region)=="-" 的额外条件）。
+			if !rep.Alive {
 				row = append(row, "-")
 				continue
 			}
@@ -159,6 +161,16 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	}
 	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("关闭 CSV 文件失败: %w", err)
+	}
+	// os.CreateTemp 建出来的临时文件是 0600，Rename 会把这个权限带到最终 CSV 上，
+	// 导致 Linux/macOS 下别的用户或 web 服务读不到结果（Windows 无影响）。
+	// 覆盖既有文件时沿用原权限，不擅自放大。
+	finalMode := os.FileMode(0o644)
+	if info, statErr := os.Stat(outPath); statErr == nil {
+		finalMode = info.Mode().Perm()
+	}
+	if err := os.Chmod(tempPath, finalMode); err != nil {
+		return "", fmt.Errorf("设置 CSV 文件权限失败: %w", err)
 	}
 	if err := os.Rename(tempPath, outPath); err != nil {
 		return "", fmt.Errorf("替换 CSV 文件失败: %w", err)

@@ -7,6 +7,8 @@
 
     dispatch workflow → runner 执行 → 结果写进 issue → gh issue view 读回
 
+分支默认取当前 git 分支（或 --branch / NC_BRANCH 指定），不再写死某个 arena 分支。
+
 用法：
     ./scripts/remote.py test  ./internal/parser -run TestMixed
     ./scripts/remote.py fuzz  ./internal/parser -fuzz FuzzParse -fuzztime 60s
@@ -24,8 +26,7 @@ import subprocess
 import sys
 import time
 
-WORKFLOW = "go-ci.yml"
-BRANCH = "arena/1e5233e4-nodechecker"
+WORKFLOW = os.environ.get("NC_WORKFLOW", "go-ci.yml")
 ISSUE_MARK = "REMOTE_EXEC_RESULT"
 
 
@@ -33,10 +34,63 @@ def gh(*args, **kw):
     return subprocess.run(["gh", *args], capture_output=True, text=True, check=False, **kw)
 
 
-def dispatch(command, artifact, timeout_min):
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+
+
+def repo_slug():
+    """当前仓库的 owner/name（用于校验分支是否存在）。"""
+    r = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def list_branches(slug):
+    r = gh("api", f"repos/{slug}/branches", "--paginate", "--jq", ".[].name")
+    if r.returncode != 0:
+        return set()
+    return {line.strip() for line in (r.stdout or "").splitlines() if line.strip()}
+
+
+def resolve_branch(explicit):
+    """分支优先级：--branch 参数 > NC_BRANCH 环境变量 > 当前 git 分支 > main。
+
+    以前这里写死成某个 arena 分支，那个分支被删掉之后脚本就只会报 GitHub 的
+    "No ref found"，看起来像 workflow 坏了。现在缺失时会直接说清缺什么、有哪些可用。
+    """
+    if explicit:
+        return explicit.strip(), "--branch 参数"
+    env = (os.environ.get("NC_BRANCH") or "").strip()
+    if env:
+        return env, "环境变量 NC_BRANCH"
+    r = git("rev-parse", "--abbrev-ref", "HEAD")
+    if r.returncode == 0:
+        name = (r.stdout or "").strip()
+        if name and name != "HEAD":
+            return name, "当前 git 分支"
+    return "main", "默认值"
+
+
+def ensure_branch_exists(branch):
+    slug = repo_slug()
+    if not slug:
+        print("[提示] 无法确定仓库，跳过分支存在性检查", file=sys.stderr)
+        return
+    branches = list_branches(slug)
+    if not branches or branch in branches:
+        return
+    sample = ", ".join(sorted(branches)[:8])
+    sys.exit(
+        f"分支 {branch!r} 在 {slug} 上不存在（可用 --branch 或 NC_BRANCH 指定）。\n"
+        f"现有分支示例：{sample}"
+    )
+
+
+def dispatch(command, artifact, timeout_min, branch):
     args = [
-        "workflow", "run", WORKFLOW, "--ref", BRANCH,
+        "workflow", "run", WORKFLOW, "--ref", branch,
         "-f", f"extra_command={command}",
+        # 结果 issue 默认只贴 exit_code 与末尾 20 行；读回要靠完整输出，所以这里必须显式要全文。
+        "-f", "publish_result=true",
     ]
     if artifact:
         args += ["-f", f"artifact_paths={','.join(artifact)}"]
@@ -106,6 +160,8 @@ def main():
     ap.add_argument("--artifact", action="append", default=[])
     ap.add_argument("--timeout-min", default="20")
     ap.add_argument("--keep-issue", action="store_true", help="保留结果 issue 便于排查")
+    ap.add_argument("--branch", default="", help="派发到哪个分支（默认取当前 git 分支，可用 NC_BRANCH 覆盖）")
+    ap.add_argument("--dry-run", action="store_true", help="只打印将要执行的派发命令，不真的触发")
     ap.add_argument("mode", choices=["test", "fuzz", "bench", "sh", "build"])
     ap.add_argument("args", nargs=argparse.REMAINDER)
     ns = ap.parse_args()
@@ -134,8 +190,14 @@ def main():
     if r.returncode == 0:
         before = {x["databaseId"] for x in json.loads(r.stdout or "[]")}
 
+    branch, origin = resolve_branch(ns.branch)
+    print(f"→ 分支：{branch}（来源：{origin}）", file=sys.stderr)
+    if ns.dry_run:
+        print(f"→ 将派发到 {branch}：{inner}", file=sys.stderr)
+        return
+    ensure_branch_exists(branch)
     print(f"→ 派发：{inner}", file=sys.stderr)
-    dispatch(inner, ns.artifact, ns.timeout_min)
+    dispatch(inner, ns.artifact, ns.timeout_min, branch)
     run_id = latest_run_id(before)
     print(f"→ run {run_id}", file=sys.stderr)
     conclusion = wait_run(run_id)

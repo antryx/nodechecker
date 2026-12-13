@@ -46,6 +46,51 @@ type Sink struct {
 	started time.Time
 	once    sync.Once
 	sources map[int]*Sink // 仅在并发检测开始前设置，之后只读
+	stats   *traceStats   // 父子 sink 共享同一份计数，便于结束时自检
+}
+
+// traceStats 记录节点链路的写入情况。写入失败不再被静默丢弃：
+// 调用方必须把错误交给 RecordTraceFailure，运行结束时由 TraceStats 汇总自检。
+type traceStats struct {
+	mu      sync.Mutex
+	written map[int]struct{}
+	errs    []string
+}
+
+func newTraceStats() *traceStats {
+	return &traceStats{written: make(map[int]struct{})}
+}
+
+// RecordTraceFailure 记录一次节点链路写入失败（含节点序号与原因）。
+func (s *Sink) RecordTraceFailure(index int, name string, err error) {
+	if s == nil || err == nil {
+		return
+	}
+	st := s.statsOrNew()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.errs = append(st.errs, fmt.Sprintf("#%03d %s: %v", index, clipRunes(redact.Text(name), 24), err))
+}
+
+// TraceStats 返回已成功写入链路的节点序号，以及写入失败清单。
+func (s *Sink) TraceStats() (map[int]struct{}, []string) {
+	if s == nil || s.stats == nil {
+		return map[int]struct{}{}, nil
+	}
+	s.stats.mu.Lock()
+	defer s.stats.mu.Unlock()
+	written := make(map[int]struct{}, len(s.stats.written))
+	for k := range s.stats.written {
+		written[k] = struct{}{}
+	}
+	return written, append([]string(nil), s.stats.errs...)
+}
+
+func (s *Sink) statsOrNew() *traceStats {
+	if s.stats == nil {
+		s.stats = newTraceStats()
+	}
+	return s.stats
 }
 
 // Init 初始化全局崩溃日志写入器（Enabled 为 false 时返回惰性对象，不创建任何目录）
@@ -60,7 +105,7 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 	if strings.TrimSpace(opts.Dir) == "" {
 		opts.Dir = "crash-logs"
 	}
-	s := &Sink{opts: opts, started: started}
+	s := &Sink{opts: opts, started: started, stats: newTraceStats()}
 	if !opts.Enabled {
 		return s, nil
 	}
@@ -119,6 +164,8 @@ func (s *Sink) AddSource(prefix string, indices []int) (*Sink, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 子 sink 与父共享同一份写入计数：否则主流程只看得到根目录里的那几份链路。
+	child.stats = s.statsOrNew()
 	if s.sources == nil {
 		s.sources = make(map[int]*Sink)
 	}
@@ -329,7 +376,14 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, name+".json"), data, 0o644)
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o644); err != nil {
+		return err
+	}
+	st := s.statsOrNew()
+	st.mu.Lock()
+	st.written[tr.Index] = struct{}{}
+	st.mu.Unlock()
+	return nil
 }
 
 // AppendFailed 把失败节点追加到 failed-nodes.log（每轮一行，便于快速扫读）
