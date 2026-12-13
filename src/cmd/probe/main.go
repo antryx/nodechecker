@@ -231,7 +231,10 @@ func main() {
 
 	// 汇总：按端点统计状态码分布
 	fmt.Println("\n=== 端点 × 状态码 分布 ===")
-	type key struct{ ep string; code int }
+	type key struct {
+		ep   string
+		code int
+	}
 	cnt := map[key]int{}
 	for _, r := range all {
 		if r.err != "" {
