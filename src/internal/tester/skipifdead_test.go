@@ -4,9 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -83,6 +81,44 @@ func startPoisonProxy(t *testing.T) (host string, port int, hits *atomic.Int32) 
 
 	addr := ln.Addr().(*net.TCPAddr)
 	return "127.0.0.1", addr.Port, &n
+}
+
+// startAlwaysOKProxy 启动一个「全放行」本地代理：任何 CONNECT 与普通请求
+// 都视为成功（204）。用于构造「节点存活」的确定性场景：
+//   - CONNECT 直接回 200 并立即关闭，不真正建隧道；
+//   - 普通请求回 204，于是延迟探测与落地识别都能立刻成功。
+//
+// 不真正转发，所以既快（毫秒级）又不依赖外网。
+func startAlwaysOKProxy(t *testing.T) (host string, port int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen always-ok proxy: %v", err)
+	}
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodConnect {
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				conn, _, err := hj.Hijack()
+				if err != nil {
+					return
+				}
+				_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+				_ = conn.Close()
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	addr := ln.Addr().(*net.TCPAddr)
+	return "127.0.0.1", addr.Port
 }
 
 // deadTestEntry 指向一个本地 HTTP 代理端点的节点条目。
@@ -189,20 +225,20 @@ func TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols(t *testing.T) {
 
 // TestSkipIfDeadDoesNotAffectAliveNodes 反向守护：开关只能影响「死节点是否提前返回」，
 // 不能改变活节点的流程（否则关掉它会让正常节点也少测东西）。
+//
+// 用一台「全放行」代理：任何 CONNECT 与请求都回 204，于是延迟探测成功、节点存活。
+// 刻意不用 startLocalHTTPProxyOnlyFor —— 它会把非白名单目标挂起到超时，
+// 而落地识别会打 Cloudflare / api.ip.sb / ipwho.is 三个域名，逐个挂起会让本用例
+// 从毫秒级退化到分钟级。
 func TestSkipIfDeadDoesNotAffectAliveNodes(t *testing.T) {
-	// 活节点：目标必须返回 2xx，用一个允许 204 的转发代理
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	t.Cleanup(srv.Close)
+	pHost, pPort := startAlwaysOKProxy(t)
 
 	for _, skip := range []bool{true, false} {
 		cfg := skipIfDeadConfig(skip)
-		cfg.Latency.ProbeURL = srv.URL + "/generate_204"
-		cfg.Latency.FallbackProbeURL = srv.URL + "/generate_204"
+		cfg.Latency.ProbeURL = "http://probe.invalid/generate_204"
+		cfg.Latency.FallbackProbeURL = "http://probe.invalid/generate_204"
 		cfg.SpeedTest.Enabled = false // 只关心阶段推进，不测下载
 
-		pHost, pPort := startLocalHTTPProxyOnlyFor(t, strings.TrimPrefix(srv.URL, "http://"))
 		rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 		if !rep.Alive {
 			t.Fatalf("skipIfDead=%v：204 目标应判为存活，got ErrorMsg=%q", skip, rep.ErrorMsg)
