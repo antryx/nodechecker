@@ -656,10 +656,11 @@ def csv_metrics(path):
         unknown = sum(1 for c in cells if c.startswith("-"))
         unlock[name] = (ok, no, unknown)
 
+    positive = sorted(v for v in measured_bw if v > 0)
     return {
         "rows": len(body),
-        "bw_ok": sum(1 for v in measured_bw if v > 0),
-        "bw_median": sorted(v for v in measured_bw if v > 0)[len([v for v in measured_bw if v > 0]) // 2] if any(v > 0 for v in measured_bw) else 0.0,
+        "bw_ok": len(positive),
+        "bw_median": positive[len(positive) // 2] if positive else 0.0,
         "bw_buckets": collections.Counter(_bucket(v, BW_BUCKETS) for v in measured_bw),
         "ttfb_buckets": collections.Counter(_bucket(v, TTFB_BUCKETS) for v in measured_ttfb),
         "ttfb_ok": sum(1 for v in measured_ttfb if v > 0),
@@ -684,13 +685,12 @@ def render_summary(parts):
         totals["rows"] += rows
         totals["bw_ok"] += bw_ok
         totals["ttfb_ok"] += ttfb_ok
-        pct = (lambda n: f"{n * 100 / rows:.0f}%" if rows else "-")
         parts += [
             f"### {path}",
             "",
             f"- 节点行数：{rows}",
-            f"- 带宽测出：{bw_ok}（{pct(bw_ok)}），中位带宽 {metrics['bw_median']:.2f} MB/s",
-            f"- 延迟测出：{ttfb_ok}（{pct(ttfb_ok)}）",
+            f"- 带宽测出：{bw_ok}（{_pct(bw_ok, rows)}），中位带宽 {metrics['bw_median']:.2f} MB/s",
+            f"- 延迟测出：{ttfb_ok}（{_pct(ttfb_ok, rows)}）",
             "",
         ]
         if metrics["bw_buckets"]:
@@ -728,6 +728,11 @@ def render_summary(parts):
         "不内联到公开 Issue。需要在这里看到 CSV 时，用 `publish_mode: full` 重新触发。",
         "",
     ]
+
+
+def _pct(part, total):
+    """百分比：分母为 0 时给「-」，避免 0/0 变成 nan。"""
+    return f"{part * 100 / total:.0f}%" if total else "-"
 
 
 def _ordered_buckets(counter, buckets):
