@@ -158,4 +158,3 @@ func redirectToLocalServer(srv *httptest.Server) func(context.Context, string, s
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 	}
 }
-

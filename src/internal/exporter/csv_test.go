@@ -328,8 +328,6 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 		},
 		{
 			Index: 3, Name: "dead-node", Type: "ss", Alive: false, Region: "-", ErrorMsg: "dial failed",
-			Unlocks: map[string]unlock.Result{
-			},
 		},
 	}
 
