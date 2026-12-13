@@ -77,6 +77,11 @@ type InputsConfig struct {
 	SubTimeoutSec   int      `yaml:"sub_timeout_sec"`  // 拉取订阅超时时间（秒）
 	SubProxy        string   `yaml:"sub_proxy"`        // 拉取远程订阅时使用的前置代理（如 http://127.0.0.1:7890，留空直连）
 	ExpandProviders bool     `yaml:"expand_providers"` // 若 Clash 配置含 proxy-providers 远程订阅，是否自动展开拉取
+	// AllowPrivateHosts 拉取远程订阅时是否允许访问内网/保留地址（默认 false）。
+	// 默认只放行公网与本机回环（127.0.0.1 / ::1）：169.254.169.254（云元数据）、10/8、172.16/12、
+	// 192.168/16、100.64/10、198.18/15 等一律拒绝，避免订阅链接被用来访问内网服务。
+	// 订阅放在局域网设备上（如 http://192.168.1.10:8000/sub）时才需要改成 true。
+	AllowPrivateHosts bool `yaml:"allow_private_hosts"`
 
 	// SourceNames 为每个订阅链接 / 本地文件起一个易读别名，用于控制台展示与拆分导出时的文件名
 	// 例如: {"https://sub.example.com/link?token=xx": "机场A", "nodes.txt": "自建"}

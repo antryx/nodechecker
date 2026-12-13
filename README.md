@@ -40,7 +40,7 @@ inputs:
 .\node-checker-windows-amd64.exe -list-platforms
 ```
 
-`-validate` 不测速，并会按正常运行时相同的规则先应用本次命令行参数，再校验最终生效配置。例如 `-c config.yaml -n 24 -no-speed -validate` 会校验 24 个节点并发且关闭带宽测速的配置。`-f` 和 `-u` 会在配置文件已有来源后追加；`-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发；`-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能；`-node-timeout 120` 覆盖单节点整轮检测的总预算（秒，`0` 表示不限制，默认取 `network.node_timeout_sec`）；`-debug` 逐节点记录完整执行链路到 `crash-logs/`；`-crash-log` 强制开启崩溃与运行日志；`-no-progress` 与 `-no-color` 分别关闭实时进度条与彩色输出（适合日志重定向或老旧终端）；`-version` 打印程序及内置 Mihomo 内核版本。`-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`；`-list-platforms` 可查看 ID）。若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
+`-validate` 不测速，并会按正常运行时相同的规则先应用本次命令行参数，再校验最终生效配置。例如 `-c config.yaml -n 24 -no-speed -validate` 会校验 24 个节点并发且关闭带宽测速的配置。拉取订阅时默认只放行公网与本机回环地址，`169.254.169.254` 等云元数据地址与 10/172.16/192.168/100.64 等内网段会被拒绝（订阅确实在局域网设备上时再设 `inputs.allow_private_hosts: true`）；`-u` 的英文逗号只有在整串不构成一条合法 URL 时才用作分隔符，查询串里带逗号的链接不会被切断；`-f` 和 `-u` 会在配置文件已有来源后追加；`-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发；`-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能；`-node-timeout 120` 覆盖单节点整轮检测的总预算（秒，`0` 表示不限制，默认取 `network.node_timeout_sec`）；`-debug` 逐节点记录完整执行链路到 `crash-logs/`；`-crash-log` 强制开启崩溃与运行日志；`-no-progress` 与 `-no-color` 分别关闭实时进度条与彩色输出（适合日志重定向或老旧终端）；`-version` 打印程序及内置 Mihomo 内核版本；`-validate -online` 会在静态校验之后额外实拉每个订阅，报告 HTTP 状态码、体积与可解析节点数（不加 `-online` 时完全不联网，空订阅或死链也可能显示「通过」）。`-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`；`-list-platforms` 可查看 ID）。若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
 
 ## 从源码编译
 

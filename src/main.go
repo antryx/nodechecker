@@ -68,6 +68,7 @@ func main() {
 		listPlatforms  bool
 		showVersion    bool
 		validateOnly   bool
+		validateOnline bool
 		debugMode      bool
 		noProgress     bool
 		noColor        bool
@@ -88,6 +89,7 @@ func main() {
 	flag.BoolVar(&allPlatforms, "all-platforms", false, fmt.Sprintf("一键启用全部内置媒体/AI 检测项（当前 %d 项；IP 归属类需在 unlock.platforms 显式列出），ID 清单见 -list-platforms", len(unlock.MediaPlatformIDs())))
 	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出全部内置解锁检测平台 ID 与对应 CSV 列名")
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
+	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
 	flag.BoolVar(&crashLog, "crash-log", false, "强制启用崩溃日志（也可在 config.yaml 的 advanced.crash_log.enabled 开启）")
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
@@ -128,18 +130,28 @@ func main() {
 	}
 
 	// 即使配置文件无法加载，也要先登记命令行订阅中的凭据用于错误脱敏。
-	redact.SetSubscriptionSecrets(splitCLIValues(cliSubs))
+	redact.SetSubscriptionSecrets(splitURLValues(cliSubs))
 
-	// -validate：与正常运行共用 CLI 覆盖逻辑，只做静态检查，不碰网络。
+	// -validate：与正常运行共用 CLI 覆盖逻辑，默认只做静态检查、不碰网络；
+	// 加 -online 才额外实拉一次订阅，确认「订阅是活的、且能解析出节点」。
 	if validateOnly {
 		path := resolvedCfgPath
 		if path == "" {
 			path = cfgPath
 		}
-		printValidation(validate.ConfigWith(path, func(cfg *config.Config) {
+		errCount := printValidation(validate.ConfigWith(path, func(cfg *config.Config) {
 			applyCLIOverrides(cfg, overrides)
 			redact.SetSubscriptionSecrets(cfg.Inputs.Subscriptions)
 		}))
+		failedSubs := 0
+		if validateOnline {
+			failedSubs = probeSubscriptionsOnline(path, overrides)
+		} else {
+			fmt.Println("[提示] 本次只做静态检查，没有拉取订阅内容；加 -online 可实测订阅是否可用。")
+		}
+		if errCount > 0 || failedSubs > 0 {
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -470,9 +482,9 @@ func sourceLogName(g parser.SourceGroup) string {
 }
 
 // printValidation 以表格形式输出配置校验结果
-func printValidation(res *validate.Result) {
+func printValidation(res *validate.Result) int {
 	fmt.Println("==================================================")
-	fmt.Println(" 配置文件校验（静态检查，不发起任何网络请求）")
+	fmt.Println(" 配置文件校验（静态检查，不拉取订阅内容）")
 	fmt.Println("==================================================")
 
 	if len(res.Summary) > 0 {
@@ -487,7 +499,7 @@ func printValidation(res *validate.Result) {
 	if len(res.Issues) == 0 {
 		fmt.Println("[通过] 未发现任何问题，配置可以直接运行。")
 		fmt.Println("==================================================")
-		return
+		return 0
 	}
 
 	order := []validate.Level{validate.LevelError, validate.LevelWarn, validate.LevelInfo}
@@ -525,9 +537,7 @@ func printValidation(res *validate.Result) {
 		fmt.Println(" 配置健康，可以放心运行。")
 	}
 	fmt.Println("==================================================")
-	if errCount > 0 {
-		os.Exit(1)
-	}
+	return errCount
 }
 
 // shortSourceLabel 控制台展示用的来源名（长 URL 截断）
@@ -550,7 +560,7 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 		}
 		cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, splitCLIValues(arg)...)
 	}
-	cfg.Inputs.Subscriptions = append(cfg.Inputs.Subscriptions, splitCLIValues(opts.subs)...)
+	cfg.Inputs.Subscriptions = append(cfg.Inputs.Subscriptions, splitURLValues(opts.subs)...)
 	if opts.output != "" {
 		cfg.Output.CSVFile = opts.output
 	}
@@ -596,6 +606,70 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.noPreflight {
 		cfg.Network.Preflight = false
 	}
+}
+
+// splitURLValues 处理 -u 的取值：与 -f 同一套思路——先把整个参数当成一条 URL，成立就整体使用，
+// 只有整体不成立时才按英文逗号拆分。这样 https://host/sub?token=a,b 这种查询串里带逗号的
+// 订阅不会被腰斩成「一条被截断的链接 + 一段必然失败的垃圾」。
+func splitURLValues(value string) []string {
+	v := strings.TrimSpace(value)
+	if v == "" {
+		return nil
+	}
+	if looksLikeSingleURL(v) {
+		return []string{v}
+	}
+	return splitCLIValues(v)
+}
+
+func looksLikeSingleURL(v string) bool {
+	if strings.Count(v, "://") > 1 { // 明显是「两个链接用逗号拼在一起」
+		return false
+	}
+	if strings.ContainsAny(v, " \t\n") {
+		return false
+	}
+	u, err := url.Parse(parser.EnsureScheme(v))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return !strings.Contains(u.Host, ",")
+}
+
+// probeSubscriptionsOnline 实拉每个订阅，报告 HTTP 状态、体积与可解析节点数（-validate -online）。
+// 与运行时共用 parser 的拉取策略（超时/前置代理/UA/内网防护），所以结论就是运行时能看到的结果。
+func probeSubscriptionsOnline(cfgPath string, overrides cliOverrides) int {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		fmt.Printf("\n[在线校验] 配置加载失败，跳过在线校验: %v\n", err)
+		return 1
+	}
+	cfg.Normalize()
+	applyCLIOverrides(cfg, overrides)
+	subs := cfg.Inputs.Subscriptions
+	if len(subs) == 0 {
+		fmt.Println("\n[在线校验] 配置里没有任何订阅链接，跳过。")
+		return 0
+	}
+	fmt.Printf("\n[在线校验] 实拉 %d 个订阅（每个超时 %d 秒）…\n", len(subs), cfg.Inputs.SubTimeoutSec)
+	failed := 0
+	for i, u := range subs {
+		res := parser.ProbeSubscription(u, cfg.Inputs)
+		if res.Err != nil {
+			failed++
+			fmt.Printf("  %d) ✗ %s\n     HTTP %d | %d 字节 | %s\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, redact.Text(res.Err.Error()))
+			continue
+		}
+		fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes)
+	}
+	fmt.Println("--------------------------------------------------")
+	if failed > 0 {
+		fmt.Printf(" 在线校验结果: %d/%d 个订阅不可用\n", failed, len(subs))
+	} else {
+		fmt.Printf(" 在线校验结果: %d 个订阅全部可用\n", len(subs))
+	}
+	fmt.Println("==================================================")
+	return failed
 }
 
 func splitCLIValues(value string) []string {
