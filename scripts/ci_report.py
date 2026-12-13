@@ -27,6 +27,13 @@ MAX = 55_000
 TOTAL_BUDGET = 60_000
 
 # 带宽/TTFB 分档：只报区间计数，不暴露单个节点的具体数值组合。
+# 非解锁列：节点身份/性能/归属信息。这些列的单元格不是 √/×/- 判定，不能算进解锁成功率。
+# 名单与 src/internal/exporter/csv.go 的表头保持一致（其余列按配置动态追加，都是解锁列）。
+META_COLUMNS = {
+    "节点", "协议", "入口地址", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "落地IP",
+    "核心归属", "接入用途", "IP标签",
+}
+
 BW_BUCKETS = [
     (0.0, "0（未测出）"),
     (1.0, "<1"),
@@ -55,7 +62,8 @@ def load_trace(path):
 
 def _bucket(value, buckets):
     for limit, label in buckets:
-        if value < limit:
+        # 第一个档位是「0（未测出）」：0 表示没测出，归到这一档而不是「<1」。
+        if (value <= limit) if limit == 0 else (value < limit):
             return label
     return buckets[-1][1]
 
@@ -637,9 +645,8 @@ def csv_metrics(path):
     regions = collections.Counter(v for v in column("地区") if v and v != "-")
 
     unlock = {}
-    fixed = {"节点", "协议", "入口地址", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "落地IP"}
     for name in header:
-        if name in fixed:
+        if name in META_COLUMNS:
             continue
         cells = [c.strip() for c in column(name) if c.strip()]
         if not cells:
