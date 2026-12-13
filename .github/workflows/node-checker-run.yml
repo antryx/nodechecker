@@ -41,15 +41,14 @@ on:
         type: string
 
       publish_mode:
-        description: "结果 Issue 的发布口径：auto = 公开仓库只发聚合摘要、私有仓库内联 CSV；full = 内联 CSV 与日志；summary = 只发聚合摘要；none = 不建 Issue"
+        description: "结果 Issue 的发布口径：full = 内联 CSV 与日志（默认，同历史行为）；summary = 只发聚合摘要；none = 不建 Issue"
         required: false
         type: choice
         options:
-          - auto
           - full
           - summary
           - none
-        default: auto
+        default: full
 
 permissions:
   contents: read
@@ -134,17 +133,11 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PUBLISH_MODE: ${{ inputs.publish_mode }}
-          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: |
-          # 正文由 scripts/ci_report.py 生成（summary = 聚合口径，full = 内联 CSV/日志）。
+          # 正文由 scripts/ci_report.py 生成：full = 内联 CSV 与日志（默认），summary = 只要聚合摘要。
           MODE="$PUBLISH_MODE"
-          [ -n "$MODE" ] || MODE=auto
-          if [ "$MODE" = "auto" ]; then
-            # 公开仓库默认只发聚合摘要：节点名、入口地址、落地 IP 不上公开 Issue。
-            # 拿不到仓库可见性时也按公开处理（失败方向选择更保守的一侧）。
-            if [ "$REPO_PRIVATE" = "true" ]; then MODE=full; else MODE=summary; fi
-          fi
-          echo "发布模式：$MODE（输入：${PUBLISH_MODE:-未填}，仓库 private=${REPO_PRIVATE:-未知}）"
+          [ -n "$MODE" ] || MODE=full
+          echo "发布模式：$MODE（输入：${PUBLISH_MODE:-未填}，默认 full）"
           if [ "$MODE" = "none" ]; then
             echo "publish_mode=none：跳过 Issue 发布，结果只留在 artifact 里。"
             exit 0

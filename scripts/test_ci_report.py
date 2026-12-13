@@ -67,6 +67,14 @@ class ReportTest(unittest.TestCase):
         self.assertIn("```csv", body)
         self.assertIn("secret-node-1", body)
 
+    def test_default_mode_is_full(self):
+        # 默认口径必须等于历史行为：不指定 --mode 时内联 CSV。
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ci_report.main(["--out", "d.md"]), 0)
+        body = (self.dir / "d.md").read_text(encoding="utf-8")
+        self.assertIn("发布模式：full", body)
+        self.assertIn("```csv", body)
+
     def test_none_mode_writes_nothing(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ci_report.main(["--mode", "none", "--out", "none.md"]), 0)

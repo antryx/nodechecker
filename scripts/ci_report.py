@@ -3,11 +3,12 @@
 
 两种模式：
 
-  summary  只发布聚合指标与诊断分布：行数、存活数、带宽/TTFB 分档、协议分布、
+  full     默认。内联每份 CSV（单文件与总量都有上限）、build.log 末尾、完整诊断分布
+           与日志末尾，和历史上的一贯行为一致。
+  summary  可选。只发布聚合指标与诊断分布：行数、存活数、带宽/TTFB 分档、协议分布、
            地区分布、各平台解锁成功率，以及按固定枚举聚合的诊断分布。
-           不含节点名、入口地址、落地 IP、CSV 明细与原始日志——公开仓库默认用这个。
-  full     内联每份 CSV（单文件与总量都有上限）、build.log 末尾、完整诊断分布与日志末尾。
-           只有私有仓库或显式 publish_mode=full 时才应该用。
+           不含节点名、入口地址、落地 IP、CSV 明细与原始日志。
+  none     不生成正文（workflow 里直接跳过发布）。
 
 用法：
   python3 scripts/ci_report.py --mode summary --out issue-body.md
@@ -756,7 +757,7 @@ def fit_budget(parts, budget=TOTAL_BUDGET):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="把 node-checker 产物整理成 Issue 正文")
-    parser.add_argument("--mode", choices=["summary", "full", "none"], default="summary")
+    parser.add_argument("--mode", choices=["full", "summary", "none"], default="full")
     parser.add_argument("--out", default="issue-body.md", help="正文输出路径")
     parser.add_argument("--run-url", default=os.environ.get("RUN_URL", ""), help="本次运行链接")
     parser.add_argument("--budget", type=int, default=TOTAL_BUDGET, help="正文总长度上限")
