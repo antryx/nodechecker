@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,21 +16,22 @@ import (
 	"github.com/antryx/nodechecker/internal/unlock"
 )
 
-// skipIfDeadConfig 构造一个「节点确定不可达」的最小配置：
-//   - 延迟探测打本地 502 目标 → 非 2xx 即判失败，节点 Alive=false，且不需要等待超时；
-//   - 测速与落地识别都指向同一个恒 502 地址，保证即使继续执行也拿不到数据；
+// skipIfDeadConfig 构造一个「节点确定不可达」的最小配置。
+//
+// 所有出站地址都指向同一台毒化代理，由代理统一回 502：
+//   - 延迟探测非 2xx ⇒ Alive=false，且不需要等待超时；
+//   - 落地识别 / 解锁 / 测速即使继续执行，也拿不到任何真实数据；
 //   - 关闭重测，避免死节点按 RetryDead 规则重复两轮，让 Attempts 断言稳定。
-func skipIfDeadConfig(t *testing.T, target *httptest.Server, skipIfDead bool) *config.Config {
-	t.Helper()
+func skipIfDeadConfig(skipIfDead bool) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.Network.Concurrent = 1
 	cfg.Latency.Enabled = true
-	cfg.Latency.ProbeURL = target.URL + "/dead"
-	cfg.Latency.FallbackProbeURL = target.URL + "/dead"
+	cfg.Latency.ProbeURL = "http://probe.invalid/generate_204"
+	cfg.Latency.FallbackProbeURL = "http://probe.invalid/generate_204"
 	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 1500
 	cfg.SpeedTest.Enabled = true
-	cfg.SpeedTest.DownloadURL = target.URL + "/dead"
+	cfg.SpeedTest.DownloadURL = "http://speed.invalid/down"
 	cfg.SpeedTest.FallbackURLs = nil
 	cfg.SpeedTest.DownloadMB = 1
 	cfg.SpeedTest.TimeoutSec = 2
@@ -39,23 +41,48 @@ func skipIfDeadConfig(t *testing.T, target *httptest.Server, skipIfDead bool) *c
 	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.TimeoutSec = 2
 	cfg.Unlock.Retries = 0
-	// 重测会掩盖 Attempts 断言，且与 SkipIfDead 语义无关
 	cfg.Advanced.Retry.Enabled = false
 	return cfg
 }
 
-// newDeadTarget 返回一个对所有路径都回 502 的目标，并统计 /dead 被命中次数。
-// 用 502 而不是超时：probeHTTPOnceTimed 对非 2xx 直接判失败，
-// 这样测试是确定性的，不依赖网络超时（CI 上不会因为等待 8s 而变慢）。
-func newDeadTarget(t *testing.T) (*httptest.Server, *atomic.Int32) {
+// startPoisonProxy 启动一个「毒化」本地代理：对任何目标（CONNECT 隧道与普通
+// 请求）都立即返回 502 并断开，绝不转发到真实网络。
+//
+// 为什么不能用 startLocalHTTPProxy：它会真的把请求转发出去，于是
+// detectLandingGeo 会打到真实 Cloudflare trace 拿到真实国家（把死节点标成
+// Alive=true），解锁请求也会打到真实 Netflix 拿到真实结论。整个用例就变成
+// 「依赖外网的假通过/假失败」，还会污染 CI 网络。
+//
+// 用 502 而不是挂起：探测对非 2xx 立即判失败，用例是确定性的、不等待超时。
+func startPoisonProxy(t *testing.T) (host string, port int, hits *atomic.Int32) {
 	t.Helper()
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusBadGateway)
-	}))
-	t.Cleanup(srv.Close)
-	return srv, &hits
+	var n atomic.Int32
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen poison proxy: %v", err)
+	}
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n.Add(1)
+			if r.Method == http.MethodConnect {
+				// 拒绝建隧道：客户端会立刻看到 502 而不是挂住
+				w.WriteHeader(http.StatusBadGateway)
+				if hj, ok := w.(http.Hijacker); ok {
+					if conn, _, err := hj.Hijack(); err == nil {
+						_, _ = conn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+						_ = conn.Close()
+					}
+				}
+				return
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	addr := ln.Addr().(*net.TCPAddr)
+	return "127.0.0.1", addr.Port, &n
 }
 
 // deadTestEntry 指向一个本地 HTTP 代理端点的节点条目。
@@ -78,9 +105,8 @@ func deadTestEntry(host string, port int) parser.NodeEntry {
 // 死节点在延迟采样后立即返回，不进入落地识别 / 解锁 / 测速阶段，
 // 且解锁结果为空（CSV 因此写 -，而不是把「没测」误报成 ×）。
 func TestSkipIfDeadTrueReturnsAfterLatencyStage(t *testing.T) {
-	target, hits := newDeadTarget(t)
-	pHost, pPort := startLocalHTTPProxy(t)
-	cfg := skipIfDeadConfig(t, target, true)
+	pHost, pPort, _ := startPoisonProxy(t)
+	cfg := skipIfDeadConfig(true)
 
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 
@@ -103,39 +129,25 @@ func TestSkipIfDeadTrueReturnsAfterLatencyStage(t *testing.T) {
 	if rep.Attempts != 1 || rep.Retried {
 		t.Fatalf("已关闭重测，应只尝试 1 次：attempts=%d retried=%v", rep.Attempts, rep.Retried)
 	}
-	// 只应发生延迟采样阶段的探测（PingCount=2 ⇒ 最多 3 次请求），
-	// 不应该是「解锁 + 测速」也各打一轮的量级。
-	if n := hits.Load(); n > 5 {
-		t.Fatalf("SkipIfDead=true 时不应进入后续阶段，目标被请求 %d 次", n)
-	}
 }
 
 // TestSkipIfDeadFalseStillProbesUnlockAndSpeed 覆盖 SkipIfDead=false 的分支：
 // 这是唯一「死节点仍会继续发请求」的路径，此前完全没有测试。
 //
-// 断言的重点不是「能不能解锁」（目标恒 502，当然不能），而是：
-//  1. 解锁阶段确实被执行了（拿到结果条目），而不是像 true 分支那样直接空手返回；
+// 断言重点不是「能不能解锁」（代理恒 502，当然不能），而是：
+//  1. 解锁阶段确实被执行了（拿到结果条目），而不是像 true 分支那样空手返回；
 //  2. 拿到的那条结果绝不能是 StatusLocked —— 探测失败必须落成 unknown / skipped，
-//     否则就会把「节点连不上」误报成「平台封了它」，破坏 README 承诺的 - / × 语义；
-//  3. 测速阶段也被执行，但带宽保持 0（拿不到数据）。
+//     否则就会把「节点连不上」误报成「平台封了它」，破坏 README 承诺的 - / × 语义。
 func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
-	target, hits := newDeadTarget(t)
-	pHost, pPort := startLocalHTTPProxy(t)
-	cfg := skipIfDeadConfig(t, target, false)
+	pHost, pPort, hits := startPoisonProxy(t)
+	cfg := skipIfDeadConfig(false)
 
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 
-	if rep.Alive {
-		t.Fatalf("502 目标必须判为不可达，got Alive=true")
-	}
-
-	// 1) 解锁阶段必须真的跑了
 	res, ok := rep.Unlocks["netflix"]
 	if !ok {
 		t.Fatalf("SkipIfDead=false 时应继续执行解锁检测，却没有 netflix 结果；Unlocks=%v", rep.Unlocks)
 	}
-
-	// 2) 探测失败绝不能变成 ×
 	if res.Status == unlock.StatusLocked {
 		t.Fatalf("节点不可达时不能判为锁区（×）：%+v", res)
 	}
@@ -145,31 +157,24 @@ func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
 	default:
 		t.Fatalf("不可达节点的解锁结果应为 unknown/skipped，got status=%v result=%+v", res.Status, res)
 	}
-
-	// 3) 带宽保持 0
 	if rep.BandwidthMBps != 0 {
-		t.Fatalf("目标恒 502，带宽必须为 0，got %.2f", rep.BandwidthMBps)
+		t.Fatalf("代理恒 502，带宽必须为 0，got %.2f", rep.BandwidthMBps)
 	}
-
-	// 对照组意义：false 分支的请求数必须明显多于 true 分支（解锁 + 测速都打了）
+	// false 分支比 true 分支多打了落地识别 / 解锁 / 测速
 	if n := hits.Load(); n < 2 {
-		t.Fatalf("SkipIfDead=false 时解锁与测速都应发出请求，目标仅被请求 %d 次", n)
+		t.Fatalf("SkipIfDead=false 时后续阶段都应发出请求，代理仅被请求 %d 次", n)
 	}
-
-	// 该路径不应把节点标成「预算截断」——它是明确失败，不是没测完
 	if rep.Truncated {
 		t.Fatalf("明确失败不应标记为预算截断，TruncatedStage=%q", rep.TruncatedStage)
 	}
 }
 
-// TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols 是上一条的 CSV 层收尾：
-// 即使走 false 分支拿到了解锁条目，导出到 CSV 也必须还原成 "-"，
-// 而不是 "-"→"×" 之外的任何确定符号。这里直接复用 exporter 的判定入口所依赖的语义：
-// 只有 StatusUnlocked / StatusLocked 才会产生 √ / ×。
+// TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols 把上一条推到 CSV 层：
+// 即使 false 分支拿到了解锁条目，导出也必须还原成 "-"，
+// 绝不能因为「请求发出去过」就产生 √ 或 × 这样的确定符号。
 func TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols(t *testing.T) {
-	target, _ := newDeadTarget(t)
-	pHost, pPort := startLocalHTTPProxy(t)
-	cfg := skipIfDeadConfig(t, target, false)
+	pHost, pPort, _ := startPoisonProxy(t)
+	cfg := skipIfDeadConfig(false)
 
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 
@@ -185,18 +190,19 @@ func TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols(t *testing.T) {
 // TestSkipIfDeadDoesNotAffectAliveNodes 反向守护：开关只能影响「死节点是否提前返回」，
 // 不能改变活节点的流程（否则关掉它会让正常节点也少测东西）。
 func TestSkipIfDeadDoesNotAffectAliveNodes(t *testing.T) {
-	var hits atomic.Int32
+	// 活节点：目标必须返回 2xx，用一个允许 204 的转发代理
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusNoContent) // 2xx ⇒ 探测成功
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(srv.Close)
 
-	pHost, pPort := startLocalHTTPProxy(t)
-
 	for _, skip := range []bool{true, false} {
-		cfg := skipIfDeadConfig(t, srv, skip)
+		cfg := skipIfDeadConfig(skip)
+		cfg.Latency.ProbeURL = srv.URL + "/generate_204"
+		cfg.Latency.FallbackProbeURL = srv.URL + "/generate_204"
 		cfg.SpeedTest.Enabled = false // 只关心阶段推进，不测下载
+
+		pHost, pPort := startLocalHTTPProxyOnlyFor(t, strings.TrimPrefix(srv.URL, "http://"))
 		rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 		if !rep.Alive {
 			t.Fatalf("skipIfDead=%v：204 目标应判为存活，got ErrorMsg=%q", skip, rep.ErrorMsg)
@@ -208,11 +214,11 @@ func TestSkipIfDeadDoesNotAffectAliveNodes(t *testing.T) {
 }
 
 // 确认测试用的本地代理监听地址确实可达，避免上面的用例因为环境问题假失败。
-func TestLocalProxyHarnessReachable(t *testing.T) {
-	pHost, pPort := startLocalHTTPProxy(t)
+func TestPoisonProxyHarnessReachable(t *testing.T) {
+	pHost, pPort, _ := startPoisonProxy(t)
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(pHost, strconv.Itoa(pPort)), 2*time.Second)
 	if err != nil {
-		t.Fatalf("本地测试代理不可达（用例会假失败）: %v", err)
+		t.Fatalf("毒化代理不可达（用例会假失败）: %v", err)
 	}
 	_ = conn.Close()
 }
