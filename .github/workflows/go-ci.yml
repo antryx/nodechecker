@@ -11,6 +11,11 @@ on:
         description: "可选：需要回传的产物路径，逗号分隔（相对仓库根）"
         required: false
         type: string
+      publish_result:
+        description: "可选：把 extra_command 的完整输出内联到结果 issue（默认只贴 exit_code 与末尾 20 行摘要）"
+        required: false
+        type: boolean
+        default: false
   push:
     paths:
       - 'src/**'
@@ -157,6 +162,20 @@ jobs:
           done
           gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
 
+      - name: Close stale failure issues
+        if: success()
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # 这一次全绿，说明遗留的失败 issue 已经过时。失败路径由上面的「Report CI failure」
+          # 负责关旧开新；成功路径没人收尾的话，旧 issue 会一直挂着让人误以为当前是红的。
+          for old in $(gh issue list --state open --search "Go CI failure in:title" --json number --jq '.[].number'); do
+            gh issue close "$old" --comment "后续运行已全部通过（$RUN_URL），此条自动归档。" || true
+          done
+
   # ---- 远程执行：把 Actions 当作沙箱外的计算环境 ----
   # 本沙箱没有 Go 工具链，且 Actions 的日志/产物下载域名不可达；
   # 但 issue 正文可以读回，因此把命令输出写进 issue，由 scripts/remote.py 取回。
@@ -217,14 +236,25 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EXIT_CODE: ${{ steps.run.outputs.exit_code }}
           RUN_ID: ${{ github.run_id }}
+          PUBLISH_RESULT: ${{ inputs.publish_result }}
           CMD: ${{ inputs.extra_command }}
         run: |
           {
             printf 'REMOTE_EXEC_RESULT %s\n\n' "$RUN_ID"
             printf 'commit: `%s`\nexit_code: `%s`\n\n' "${GITHUB_SHA:0:7}" "${EXIT_CODE:-n/a}"
             printf '```console\n'
-            tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
+            if [ "$PUBLISH_RESULT" = "true" ]; then
+              # 显式要求时才内联完整输出：scripts/remote.py 就是靠这段读回结果。
+              tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
+            else
+              # 默认只贴结论：issue 列表里能直接扫到成败，也不把整段输出散在公开 issue 里。
+              tail -n 20 "$RUNNER_TEMP/out.txt" 2>/dev/null
+            fi
             printf '\n```\n'
+            if [ "$PUBLISH_RESULT" != "true" ]; then
+              printf '\n完整输出未内联（这里只有末尾 20 行）：需要全文时用 `publish_result=true` 重新触发，'
+              printf '或到该次运行的日志/artifact 查看。\n'
+            fi
             [ -s "$RUNNER_TEMP/artifacts.txt" ] && cat "$RUNNER_TEMP/artifacts.txt"
             true
           } > "$RUNNER_TEMP/body.md"

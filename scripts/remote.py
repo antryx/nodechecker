@@ -89,6 +89,8 @@ def dispatch(command, artifact, timeout_min, branch):
     args = [
         "workflow", "run", WORKFLOW, "--ref", branch,
         "-f", f"extra_command={command}",
+        # 结果 issue 默认只贴 exit_code 与末尾 20 行；读回要靠完整输出，所以这里必须显式要全文。
+        "-f", "publish_result=true",
     ]
     if artifact:
         args += ["-f", f"artifact_paths={','.join(artifact)}"]
