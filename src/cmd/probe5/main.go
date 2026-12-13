@@ -205,8 +205,9 @@ func main() {
 			fmt.Printf("  %-28s traceLoc=%-3s ERR %s\n", r.node, r.traceLoc, r.err)
 			continue
 		}
-		fmt.Printf("  %-28s traceLoc=%-3s difficulty=%-4s required=%-5v persona=%-16s turnstile=%s so=%s\n",
-			r.node, r.traceLoc, r.difficulty, r.required, r.persona, r.turnstile, r.so)
+		fmt.Printf("  %-28s traceLoc=%-3s difficulty=%-8s required=%-5v persona=%-16s ts=%s so=%s\n",
+			r.node, r.traceLoc, r.difficulty, r.required, r.persona,
+			summ(r.turnstile), summ(r.so))
 	}
 
 	fmt.Println("\n=== difficulty 取值分布 ===")
@@ -246,12 +247,20 @@ func main() {
 	}
 	fmt.Println("  turnstile:")
 	for k, v := range tc {
-		fmt.Printf("      %-30s n=%d\n", clipstr(k, 28), v)
+		fmt.Printf("      %-46s n=%d\n", summ(k), v)
 	}
 	fmt.Println("  so:")
 	for k, v := range sc {
-		fmt.Printf("      %-30s n=%d\n", clipstr(k, 28), v)
+		fmt.Printf("      %-46s n=%d\n", summ(k), v)
 	}
+}
+
+// summ 只输出长度与前若干字节，避免 base64 大字段把日志撑爆
+func summ(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return fmt.Sprintf("len=%d/%s", len(s), clipstr(s, 40))
 }
 
 func clipstr(s string, n int) string {
