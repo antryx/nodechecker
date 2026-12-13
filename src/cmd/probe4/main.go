@@ -264,7 +264,7 @@ func main() {
 					}
 				}
 			}
-			walk("", any(m))
+			walk(any(m))
 		}
 		if p.Persona != "" {
 			hasPersona++
