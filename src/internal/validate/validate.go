@@ -511,9 +511,7 @@ func suggestPlatform(input string) string {
 	aliases := map[string]string{
 		"chatgpt": "chatgpt_web", "gpt": "chatgpt_web", "openai": "chatgpt_web",
 		"disneyplus": "disney", "disney+": "disney",
-		"bilibili": "bilibili_hkmctw", "b站": "bilibili_hkmctw", "bili": "bilibili_hkmctw",
 		"ip": "ip_usage", "ip_type": "ip_usage", "ipcategory": "ip_usage",
-		"youtube_premium": "youtube",
 	}
 	if v, ok := aliases[lower]; ok {
 		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看全部 ID 与列名）", v)

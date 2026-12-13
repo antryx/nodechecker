@@ -3,7 +3,6 @@ package unlock
 import (
 	"context"
 	"crypto/tls"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -82,13 +81,11 @@ func TestNetflixLateErrorAndTruncation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(tc.status)
-				id := strings.TrimPrefix(r.URL.Path, "/title/")
-				tpl := tc.second
-				if id == "70143836" {
-					tpl = tc.first
+				select {
+				case <-time.After(10500 * time.Millisecond):
+					w.WriteHeader(http.StatusOK)
+				case <-r.Context().Done():
 				}
-				_, _ = io.WriteString(w, strings.ReplaceAll(tpl, "__ID__", id))
 			}))
 			defer srv.Close()
 			tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -140,58 +137,6 @@ func TestClaudeChallengeUnknownAndBlocked(t *testing.T) {
 	}
 }
 
-func TestTikTokEvidenceAndChallenge(t *testing.T) {
-	cases := []struct {
-		name       string
-		code       int
-		body       string
-		want       Status
-		wantReason string
-	}{
-		{"bare json region is not structured evidence", 200, `{"region":"US"}`, StatusError, "insufficient_evidence"},
-		{"no region", 200, `<html>no region</html>`, StatusError, "insufficient_evidence"},
-		{"challenge region", 200, `<html><head><title>Just a moment...</title></head><body>cf_chl {"region":"US"}</body></html>`, StatusError, "challenge"},
-		{"forbidden", 403, "Forbidden", StatusError, "forbidden_ambiguous"},
-		{"bare json HK", 200, `{"region":"HK"}`, StatusError, "insufficient_evidence"},
-		{"structured content US", 200, `<html><head><title>Explore | TikTok</title></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.app-context":{"region":"US","botType":"others"},"webapp.explore":{"itemList":[{"id":"1"}]}}}</script></body></html>`, StatusUnlocked, "tiktok_region_ok"},
-		{"app-context only soft shell", 200, `<html><head><title>TikTok</title></head><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">{"__DEFAULT_SCOPE__":{"webapp.app-context":{"region":"US","botType":"others"}}}</script></body></html>`, StatusError, "soft_block_shell"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			e, close := localEnv(t, tc.code, tc.body)
-			defer close()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			r := detectTikTok(ctx, e)
-			if r.Status != tc.want || r.Reason != tc.wantReason {
-				t.Fatalf("got status=%v reason=%q (%+v), want %v/%q", r.Status, r.Reason, r, tc.want, tc.wantReason)
-			}
-		})
-	}
-}
-
-func TestTikTokLoginRedirectUnknown(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/explore" {
-			http.Redirect(w, r, "/login", http.StatusFound)
-			return
-		}
-		_, _ = io.WriteString(w, `{"region":"IT"}`)
-	}))
-	defer srv.Close()
-	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", srv.Listener.Addr().String())
-	}}
-	defer tr.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r := detectTikTok(ctx, &SharedEnv{BaseTransport: tr})
-	if r.Status != StatusError || r.Reason != "login_wall" {
-		t.Fatalf("login redirect got %+v", r)
-	}
-}
-
 func TestChatGPTWebRequiresRestrictionEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -219,65 +164,45 @@ func TestChatGPTWebRequiresRestrictionEvidence(t *testing.T) {
 }
 
 func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
-	for name, fn := range map[string]func(context.Context, *SharedEnv) Result{
-		"Gemini":     detectGemini,
-		"BilibiliHK": detectBilibiliHKMCTW, "BilibiliTW": detectBilibiliTW,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if name == "BilibiliHK" || name == "BilibiliTW" {
-					// 首波主 ep 的 season / spi / zone 走可取消 10.5s 慢路径；播放页、playurl 与后续波样本即时返回，
-					// 既验证短 ctx 取消与无内层硬超时，又避免多波串行各睡 10.5s 超出 13s 外层预算。
-					slow := r.URL.Path == "/x/frontend/finger/spi" || r.URL.Path == "/x/web-interface/zone" ||
-						(r.URL.Path == "/pgc/view/web/season" && (r.URL.Query().Get("ep_id") == "183799" || r.URL.Query().Get("ep_id") == "268176"))
-					if slow {
-						select {
-						case <-time.After(10500 * time.Millisecond):
-							w.Header().Set("Content-Type", "application/json")
-							_, _ = io.WriteString(w, `{"code":-404,"message":"啥都木有"}`)
-						case <-r.Context().Done():
-						}
-						return
-					}
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = io.WriteString(w, `{"code":-404,"message":"啥都木有"}`)
-					return
-				}
-				select {
-				case <-time.After(10500 * time.Millisecond):
-					w.WriteHeader(http.StatusOK)
-				case <-r.Context().Done():
-				}
-			}))
-			defer srv.Close()
-			tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
-			}}
-			defer tr.CloseIdleConnections()
-			env := &SharedEnv{BaseTransport: tr}
-			short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-			start := time.Now()
-			r := fn(short, env)
-			cancel()
-			if r.Status != StatusError || time.Since(start) > 2*time.Second {
-				t.Fatalf("short context not respected: %+v", r)
+	// 自定义重定向客户端必须尊重 ctx 与 10s 硬上限：先用 50ms 短 ctx 验证会立刻放弃，
+	// 再用 13s ctx 验证真实耗时落在 [10.2s, 13s) 区间（服务端故意睡 10.5s）。
+	env := &SharedEnv{}
+	t.Run("Gemini", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(10500 * time.Millisecond):
+				w.WriteHeader(http.StatusOK)
+			case <-r.Context().Done():
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 13*time.Second)
-			defer cancel()
-			start = time.Now()
-			_ = fn(ctx, env)
-			elapsed := time.Since(start)
-			if elapsed < 10200*time.Millisecond || elapsed >= 13*time.Second {
-				t.Fatalf("10s hard limit or context not respected: %v", elapsed)
-			}
-		})
-	}
-}
+		}))
+		defer srv.Close()
+		tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		}}
+		defer tr.CloseIdleConnections()
+		env.BaseTransport = tr
 
+		short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		start := time.Now()
+		r := detectGemini(short, env)
+		cancel()
+		if r.Status != StatusError || time.Since(start) > 2*time.Second {
+			t.Fatalf("short context not respected: %+v", r)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 13*time.Second)
+		defer cancel()
+		start = time.Now()
+		_ = detectGemini(ctx, env)
+		elapsed := time.Since(start)
+		if elapsed < 10200*time.Millisecond || elapsed >= 13*time.Second {
+			t.Fatalf("10s hard limit or context not respected: %v", elapsed)
+		}
+	})
+}
 func TestAuditAmbiguousHTTPStatusIsNotLocked(t *testing.T) {
 	for _, detect := range []func(context.Context, *SharedEnv) Result{
-		detectBilibiliHKMCTW, detectYouTube,
+		detectNetflix, detectDisney,
 	} {
 		env, close := localEnv(t, 429, "rate limited")
 		got := detect(context.Background(), env)

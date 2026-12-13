@@ -26,24 +26,6 @@ inputs:
   - 一个来源输入 N 个节点，输出 N 行，原顺序保留；不可用节点和订阅中的提示节点也保留。不可用节点的地区及未检测的解锁列显示 `-`；平台请求出错也显示 `-`，`×` 表示检测判定未解锁。
 - **Claude**：Claude 若返回挑战页或缺少登录页标记则显示 `-`；
 - **Gemini**：Gemini 先核对页面身份与页面政策地区（ISO-3）：页面明确给出 Gemini 专属不支持/不可用文案显示 `×`；支持地区（含 EU 功能标为 `false` 或缺失）显示 `√`；受限区候选或跨源冲突会结合同节点 `policies.google.com` 自识别国家、服务边缘国家与落地国交叉核验，主备正则多值、双页结论互斥或受限属性冲突显示 `-`（中国大陆官方仅 Workspace 开放，匿名判受限不代表 Workspace 账号不可登录），遇 `/sorry/`、429 或同意页跳转也显示 `-`；
-- **TikTok**：
-  - TikTok 使用桌面浏览器 TLS 指纹读取 `/explore`，只从服务端水合状态 `__UNIVERSAL_DATA_FOR_REHYDRATION__` 的 `__DEFAULT_SCOPE__["webapp.app-context"].region`（旧版兼容 `SIGI_STATE` 的 `AppContext.appContext["$region"]`）取严格 ISO-2 访问者地区，且须同时存在非上下文的内容 scope（不采用创作者 `user.region`、视频 `locationCreated`、`service-region` 的 PoP/服务栈或 AB 实验地区表，也不回退到全文首个 `"region"`）；成立显示 `√`。
-  - 同站跳转 `/about`、`unavailable` 路径或剥离水合 JSON 后的可见页面明确声明 TikTok 当前地区不可用时显示 `×`；访问地区为国际版停用/封禁的 `CN`/`HK`/`IN` 时，还需同节点落地国或 `policies.google.com` 自识别国家印证才显示 `×`，未印证显示 `-`。
-  - `/explore` 遇登录墙、仅 `app-context` 的软风控空壳或状态缺失时回退一次 `/`；双页仍只有空壳、验证/WAF/429、登录墙、外站跳转或状态未闭合/地区非法时显示 `-`（debug 诊断将空壳与验证归类为风控，将登录墙与证据缺失归类为证据不足）ChatGPT 三端共享同节点的合规接口与服务边缘地区证据（冲突或缺失显示 `-`）：网页端另用浏览器 TLS 指纹探测 `chatgpt.com` 匿名会话接口，通过且地区受支持显示 `√`；地区受支持但网页会话/首页返回 403 验证、WAF 拒绝或 429 显示 `-`（debug 诊断归类为风控）；会话端点异常但首页可达或探测未完成时仍显示 `√`。
-  - 安卓与 iOS 端核对各自 `server_status/v1` 与有效地区证据，健康且地区受支持显示 `√`（启用地区列时可附地区码；不检查登录与 Play Integrity / App Attest）；移动端状态不明确、遇验证或缺少有效地区显示 `-`；OpenAI 明确返回不支持国家/地区或 IP/代理限制时显示 `×`，不代表账号一定不能使用。
-  - CSV 不再输出状态备注汇总；开启 `-debug` 后，逐节点诊断日志仍记录各检测项的结果、原因与耗时，可区分未知、网络错误和跳过，并在部分检测项注明证据来源。日志分享前请检查隐私信息。这些情况不代表锁区或可用。
-- **YouTube Premium**：
-  - YouTube Premium 使用桌面浏览器 TLS 指纹与无国家绑定的 `SOCS=CAI; PREF=hl=en`（配合进程内 CookieJar，不内置固定 `YSC`/`CONSENT`/`GPS` 或内嵌国家码的 `VISITOR_PRIVACY_METADATA`）流式读取 `/premium?hl=en`（上限 1.2 MiB，确证后提前停读），并发轻量读取同节点 `www.youtube.com/sw.js_data`（≤64 KiB，仅在校验 `yt.sw.adr` 结构后读取严格 ISO-2，不记录其回显的客户端 IP 或 GFE/JA3 串）。
-  - 完整 `/premium` 身份需 YouTube shell 配合标题、canonical/`og:url` 或 Unlimited/Premium 报价结构，侧边栏指南中的 `SPunlimited`/`YouTube Premium` 或脚本内帮助/FAQ 同句文案不单独构成报价或不可用横幅：身份与报价成立、主地区多值一致且与已完成的 `sw` 不冲突时显示 `√ CC`；页面明确声明当前国家/地区/区域不提供 Premium（如 RU）时显示 `√(无会员) CC`（区分免费含广告 YouTube 与会员可售）；明确提示 `couldn't verify your country`、`This offer is not available` 或完整页面无报价且无横幅，且非 CN 地区获 `sw` 或 `policies.google.com` 独立印证时显示 `√(会员未核实) CC`，未印证显示 `-`；中国大陆绑定信号（`GL=CN`、`www.google.cn` 页内标记或跳 `www.google.cn`）须获 `sw=CN`、`policies=CN` 或落地国 `CN` 印证才显示 `×`，单一 CN 信号未印证保持 `-`，绝不归入 `无会员`。
-  - 遇 `/sorry/` 或 reCAPTCHA、`consent.youtube.com`、Google 登录跳转、WAF/429/403/其他异常 HTTP、外站或降级跳转、传输失败、多地区或 `/premium` 与 `sw`/`policies` 冲突均显示 `-`；`sw` 成功不能单独把 `/premium` 风控或失败扭转为 `√`，也不能仅凭地区码判定。
-- **B站港澳台 / B站台湾**：
-  - B站港澳台与 B站台湾采用多季**匿名只读**核对（全程 GET，不带 `SESSDATA`/`access_key`/登录 Cookie，不带 `try_look` 或 PGC 禁用的 `from_client=BROWSER`）：港澳台列只使用明确含台的「僅限港澳台」样本（如 `ep183799` DARLING、`ss37804` 摇曳露营 S2、`ep717525` 间谍教室；常见脚本里的 `ep678506` 实为仅港澳，不用于含台列判负），台湾列使用「僅限台灣」样本（`ep268176` 巨人 S3 Part.2、`ss33088` 辉夜姬 S2；旧样本 `ep285145` 实为港澳台共用，已停用）。
-  - 每季并发读取 `view/web/season` 与桌面浏览器 TLS 播放页（同站 HTTPS 至多 3 跳，解析 `playurlSSRData`/`__playinfo__`、`__NEXT_DATA__` 的 `simple/season` 水合数据、`__INITIAL_STATE__` 及去脚本可见文案），动态挑选已发布免费正片并使用当季 `aid`/`cid`（跳过预告、未发布集与采访板块；`areas` 出品国不作授权依据；元数据标题范围与本列冲突按 `scope_mismatch` 显示 `-`），必要时经匿名 `finger/spi` 预热 `buvid` 后只读请求 `pgc/player/web/v2/playurl`（仅带 `cid` 遇 `-400` 去 `cid` 重试一次；仅 HTTP 404 或非 DASH `flv_info` 回退 legacy `playurl`）。
-  - 匿名返回 `PLAY_WHOLE`（或显式 `is_preview:0`）且具真实视频流、无地区阻断或短试看残片时显示 `√`（`accept_quality`/`support_formats` 在试看响应中同样列出会员清晰度，不作权益依据）；`AREA_LIMIT`、`AreaLimitPanel(is_block=true)`、匹配标题范围内的可见地区拒绝文案，或 `-10403`/`10004001` 等携带明确地区拒绝文案时显示 `×`。
-  - 仅见大会员/付费试看、付费短残片或带会员旁证的权限拒绝时，须获同节点 `x/web-interface/zone` 自识别落入本列范围，或经标题范围配合 `AreaLimitPanel(is_block=false)` / `area_limit` 与会员旁证印证才显示 `√(会员未验证)`；裸 `-10403`、未印证试看/权限码显示 `-`（诊断记为 `entitlement_unverified`），`zone` 明确在范围外时不凭匿名试看判解锁。
-  - `view/web/season` 在锁区与下架时均可回 `-404`，无 `AreaLimitPanel`/地区证据时归入 `-`（`catalog_unavailable`）；`-352`/`-412`/HTTP 412/WAF、`-509`/`-799`/429、无地区结论的 403、外站/降级/登录跳转、传输失败/截断/超时均显示 `-`。
-  - 同节点 `zone` 仅把无歧义电话区号（`852`/`853`/`886`/`86` 等；`1`/`7` 等共享区号不猜国）或精确地区名映射为 ISO-2，绝不记录 `addr`/IP/经纬度/ISP，也不会把「中國台灣」误判为中国大陆；解锁且 `zone` 落入本列范围时输出 `√ HK` / `√(会员未验证) TW`（`bilibili_pgc+zone`），无 `zone` 或 `zone` 在范围外时 `HK/MO/TW`、`TW` 仅作片单标签而保持纯 `√` / `√(会员未验证)`。
-  - 匿名整集可解析不等于登录、大会员/单集购买权益或 CDN 实际起播；
 - **Disney+**：
   - Disney+ 并发使用桌面浏览器 TLS 请求 `www.disneyplus.com/`（同平台 `www`/`disneyplus.com`、`preview.disneyplus.com` 标准 HTTPS 手工至多 4 跳，读取上限 1 MiB）与匿名 `disney.api.edge.bamgrid.com/graph/v1/device/graphql` `registerDevice`（现行网页端主路径，全程不带账号、邮箱或密码）：只读精确路径 `extensions.sdk.session.inSupportedLocation`（严格 JSON 布尔）与 `location.countryCode`（兼容同级 `extensions.sdk.countryCode`），且判解锁还须同次响应实际签发匿名设备授权（`extensions.sdk.token.accessToken` 或 `data.registerDevice` 的 `token`/`grant`）；成立时以 `Bearer <accessToken>` 只读查询 `/v1/public/graphql` `globalization` 作旁证，普通旁证失败不抹杀已成立会话。
   - 内置公开 `disney&browser&` 键遇鉴权/参数类失败且首页（`window.server_path` 或 `#app-config`）给出不同且前缀校验通过的公开浏览器键时重试一次；`registerDevice` 未获有效会话（含仅该路径传输错/截断；超时、取消、风控、限流、外跳与明确位置拒绝除外，且 `/devices` 首步失败即停）时再回退 `/devices → /token → refreshToken`。
@@ -55,7 +37,7 @@ inputs:
 
 ## 结果与文件名
 
-默认启用 14 项检测：11 项媒体/AI 解锁检测，以及 `ip_native`、`ip_usage`、`ip_badges` 三项 IP 情报。默认 CSV 为 20 列；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
+默认启用 10 项检测：7 项媒体/AI 解锁检测，以及 `ip_native`、`ip_usage`、`ip_badges` 三项 IP 情报。默认 CSV 为 16 列；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
 
 `output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ AT`、`√ DE`、`√(无会员) RU`、`√(会员未核实) TR`、`√ TR`、`√(网页异常) IT`、`√ HK`、`√(会员未验证) TW`（覆盖 TikTok、ChatGPT 三端、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL、YouTube `/premium` 主地区或经 `sw.js_data`/`policies.google.com` 平台自识别印证的地区、Accounts `geoLocationCountryCode` 或受印证的匿名网页市场，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合，如 `√ IT`、`√ DE`、`√(网页异常) IT`））。`×`、`-`、`核心归属` 等直接取值列不变；Claude（取落地国或边缘 `loc`）、无 `zone` 印证或 `zone` 在范围外的 B站片单标签等无独立访问者地区来源或未注明来源的结果保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不改变解锁判定。设为 `false` 可恢复只输出符号与备注。YouTube 匿名网页结论不验证账号登录、Google Payments 资料国/支付国家核验或实际视频播放。
 

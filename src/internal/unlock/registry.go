@@ -86,30 +86,16 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 }
 
 // csvViewerRegion 仅接受「平台响应直接给出访问者国家」的来源，并归一为严格 ISO-2：
-//   - 接受：TikTok app-context / SIGI AppContext、OpenAI 合规接口与 ChatGPT 服务边缘、
-//     Gemini 页面政策地区（ISO-3 精确转 ISO-2）、Netflix 页面请求国家或同源地区 URL、
-//     YouTube /premium 主地区或经 Google 平台自识别（sw.js_data / policies）印证的地区、
-//     B站限定番剧已解锁且同节点 x/web-interface/zone 自识别落入对应 HK/MO/TW 范围、
-//     Disney+ BAM 匿名设备会话自报国家（含同次签发的匿名授权）。
+//   - 接受：OpenAI 合规接口与 ChatGPT 服务边缘、Gemini 页面政策地区（ISO-3 精确转 ISO-2）、
+//     Netflix 页面请求国家或同源地区 URL、Disney+ BAM 匿名设备会话自报国家（含同次签发的匿名授权）。
 //   - 排除：未注明来源的历史结果、Claude API/网页（Region 取自落地国或边缘 loc）、
-//     无 zone 印证的 B站片单标签（HK/MO/TW 为片单限定区而非访问国）、UK/XX/AN/LAX 等非严格 ISO 码。
+//     UK/XX/AN/LAX 等非严格 ISO 码。
 func (r Result) csvViewerRegion() string {
-	if r.RegionSource == "bilibili_pgc+zone" {
-		cc := strings.ToUpper(strings.TrimSpace(r.Region))
-		if cc == "HK" || cc == "MO" || cc == "TW" {
-			return cc
-		}
-		return ""
-	}
 	switch r.RegionSource {
-	case "tiktok_app_context", "tiktok_sigi_context",
-		"openai_compliance", "chatgpt_trace",
+	case "openai_compliance", "chatgpt_trace",
 		"gemini_page",
 		"netflix_request_country", "netflix_country_name",
 		"netflix_originating_url", "netflix_final_url", "netflix_redirect",
-		"youtube_premium", "youtube_premium+sw", "youtube_premium+gpol", "youtube_premium+sw+gpol",
-		"youtube_premium_secondary+sw", "youtube_premium_secondary+gpol", "youtube_premium_secondary+sw+gpol",
-		"youtube_sw+gpol",
 		"disney_bam_session", "disney_bam_session+pub", "disney_bam_session+web", "disney_bam_session+pub+web":
 	default:
 		return ""
@@ -346,8 +332,6 @@ func normalizePlatformAlias(id string) string {
 		return "chatgpt_web"
 	case "disney+", "disneyplus":
 		return "disney"
-	case "bilibili":
-		return "bilibili_hkmctw"
 	case "ip_type", "iptype", "ip_class":
 		return "ip_usage"
 	case "native", "broadcast", "attribution", "isp":
@@ -444,7 +428,7 @@ type googleGeoEvidence struct {
 	distinct int
 }
 
-// GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 YouTube / Gemini 共享）。
+// GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 Gemini 使用）。
 func (e *SharedEnv) GetGoogleCountry(ctx context.Context) string {
 	ev, _ := e.getGoogleCountryEvidence(ctx)
 	return ev.alpha2

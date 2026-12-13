@@ -1133,7 +1133,7 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 	cross := geminiCrossSignals{landingCC: landingCC, googleState: "unchecked"}
 	if needCross {
 		cross.checked = true
-		// CF trace 与 ChatGPT 单飞共享（默认配置下通常已缓存）；Google policies 与 YouTube 共享。
+		// CF trace 与 ChatGPT 单飞共享（默认配置下通常已缓存）。
 		if loc, err := env.getChatGPTTrace(ctx); err == nil && validISOAlpha2(loc) {
 			cross.cfCC = strings.ToUpper(loc)
 		}
