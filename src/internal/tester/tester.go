@@ -75,6 +75,12 @@ type Runner struct {
 	speedSem chan struct{}
 	sink     *debuglog.Sink
 	debug    bool
+	reused   atomic.Int64 // 因「配置完全相同」而复用检测结果的行数（1:1 输出，但不是逐行拨号）
+}
+
+// ReusedRowCount 返回本次运行里复用了别人检测结果的行数（0 表示每行都独立拨号）。
+func (r *Runner) ReusedRowCount() int {
+	return int(r.reused.Load())
 }
 
 // SetDiagnostics 注入崩溃日志写入器与详细诊断开关（-debug）
@@ -130,6 +136,9 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 	// finish 把一次检测结果按 1:1 摊回到所有同配置行上
 	finish := func(gid int, rep NodeReport, perRowDone func() int64) {
 		primaryIndex := entries[groups[gid][0]].Index
+		if extra := len(groups[gid]) - 1; extra > 0 {
+			r.reused.Add(int64(extra))
+		}
 		for _, idx := range groups[gid] {
 			out := rep
 			out.Index = entries[idx].Index

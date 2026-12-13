@@ -386,6 +386,9 @@ func main() {
 	}
 
 	printTraceSelfCheck(sink, entries, debugMode)
+	if n := runner.ReusedRowCount(); n > 0 {
+		fmt.Printf("[提示] 其中 %d 行与前面的节点配置完全相同（仅名字不同），已复用同一次检测结果、未重复拨号\n", n)
+	}
 
 	splitRes, splitErr := exporter.WriteSplitBySource(cfg, groups, reports)
 	if splitErr != nil {
