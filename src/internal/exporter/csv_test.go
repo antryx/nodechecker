@@ -303,7 +303,7 @@ func TestWriteCSVDeduplicatesPlatformAliases(t *testing.T) {
 }
 
 func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
-	platforms := []string{"ip_native", "chatgpt_web", "chatgpt_android", "gemini", "claude", "youtube", "tiktok", "netflix", "bilibili_tw"}
+	platforms := []string{"ip_native", "chatgpt_web", "chatgpt_android", "gemini", "claude", "netflix", "disney"}
 	reports := []tester.NodeReport{
 		{
 			Index: 1, Name: "de-evidenced", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 3.2,
@@ -313,10 +313,8 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 				"chatgpt_android": {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance", Note: "地区支持"},
 				"gemini":          {Status: unlock.StatusUnlocked, Region: "DEU", RegionSource: "gemini_page"},
 				"claude":          {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "anthropic_api", Note: "风控未验证"},
-				"youtube":         {Status: unlock.StatusUnlocked, Region: "DE"},
-				"tiktok":          {Status: unlock.StatusUnlocked, Region: "AT", RegionSource: "tiktok_app_context"},
 				"netflix":         {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "netflix_request_country", Note: "仅自制"},
-				"bilibili_tw":     {Status: unlock.StatusLocked},
+				"disney":          {Status: unlock.StatusLocked},
 			},
 		},
 		{
@@ -324,16 +322,12 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 			Unlocks: map[string]unlock.Result{
 				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "IT", RegionSource: "openai_compliance", Note: "风控未验证"},
 				"gemini":      {Status: unlock.StatusError, Reason: "bot_detected"},
-				"tiktok":      {Status: unlock.StatusLocked, Region: "CN", RegionSource: "tiktok_app_context"},
 				"netflix":     {Status: unlock.StatusUnlocked, Note: "仅自制"},
-				"bilibili_tw": {Status: unlock.StatusError, Reason: "insufficient_evidence"},
+				"disney":      {Status: unlock.StatusError, Reason: "insufficient_evidence"},
 			},
 		},
 		{
 			Index: 3, Name: "dead-node", Type: "ss", Alive: false, Region: "-", ErrorMsg: "dial failed",
-			Unlocks: map[string]unlock.Result{
-				"tiktok": {Status: unlock.StatusUnlocked, Region: "US", RegionSource: "tiktok_app_context"},
-			},
 		},
 	}
 
@@ -374,10 +368,8 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 		"chatgpt_android": {"√ DE", "-", "-"},
 		"gemini":          {"√ DE", "-", "-"},
 		"claude":          {"√", "-", "-"},
-		"youtube":         {"√", "-", "-"},
-		"tiktok":          {"√ AT", "×", "-"},
 		"netflix":         {"√ DE", "√", "-"},
-		"bilibili_tw":     {"×", "-", "-"},
+		"disney":          {"×", "-", "-"},
 	}
 	wantOff := map[string][3]string{
 		"ip_native":       {"原生 IP", "-", "-"},
@@ -385,15 +377,13 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 		"chatgpt_android": {"√", "-", "-"},
 		"gemini":          {"√", "-", "-"},
 		"claude":          {"√", "-", "-"},
-		"youtube":         {"√", "-", "-"},
-		"tiktok":          {"√", "×", "-"},
 		"netflix":         {"√", "√", "-"},
-		"bilibili_tw":     {"×", "-", "-"},
+		"disney":          {"×", "-", "-"},
 	}
 	header := map[string]string{
 		"ip_native": "核心归属", "chatgpt_web": "ChatGPT网页", "chatgpt_android": "ChatGPT安卓",
-		"gemini": "Gemini", "claude": "Claude", "youtube": "YouTube Premium", "tiktok": "TikTok",
-		"netflix": "Netflix", "bilibili_tw": "B站台湾",
+		"gemini": "Gemini", "claude": "Claude",
+		"netflix": "Netflix", "disney": "Disney+",
 	}
 	if slices.Contains(rowsOn[0], "状态备注") {
 		t.Fatalf("CSV must not include the status notes column: %v", rowsOn[0])

@@ -211,8 +211,7 @@ func DefaultConfig() *Config {
 				"ip_native", "ip_usage", "ip_badges",
 				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
 				"gemini", "claude",
-				"youtube", "tiktok", "netflix",
-				"bilibili_hkmctw", "bilibili_tw",
+				"netflix",
 				"disney",
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明

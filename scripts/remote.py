@@ -214,10 +214,15 @@ def main():
     artifacts = re.findall(r"ARTIFACT (\S+) (\d+) ([A-Za-z0-9+/=]+)", body)
     for path, size, b64 in artifacts:
         data = base64.b64decode(b64)
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(path, "wb") as f:
+        # 远程 job 的工作目录是 src/，产物路径相对 src；还原时若仓库根下没有该文件、
+        # 而 src/ 下有，就落到 src/，否则会在仓库根多出一层 internal/ 之类的副本。
+        target = path
+        if not os.path.exists(path) and os.path.exists(os.path.join("src", path)):
+            target = os.path.join("src", path)
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        with open(target, "wb") as f:
             f.write(data)
-        print(f"\n[已还原产物] {path} ({len(data)} B)", file=sys.stderr)
+        print(f"\n[已还原产物] {target} ({len(data)} B)", file=sys.stderr)
 
     if not ns.keep_issue:
         gh("issue", "close", str(number), "--comment", "remote-exec 结果已读回，自动归档。")

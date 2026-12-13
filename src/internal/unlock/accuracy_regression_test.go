@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestAccuracyClaudeBoundaries(t *testing.T) {
@@ -182,31 +181,6 @@ func TestAccuracyClaudeAPIFallback(t *testing.T) {
 	}
 }
 
-func TestAccuracyYouTubeBoundaries(t *testing.T) {
-	for _, tc := range []struct {
-		name, body string
-		want       Status
-		note       string
-	}{
-		{"marketing only", `Try it free`, StatusError, ""},
-		{"region only", `"INNERTUBE_CONTEXT_GL":"US"`, StatusError, ""},
-		{"error with region", `error "INNERTUBE_CONTEXT_GL":"US"`, StatusError, ""},
-		{"premium page", `<title>YouTube Premium</title><script>var ytInitialData = {};</script><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"US"});</script>`, StatusUnlocked, ""},
-		{"not available premium page", `ytInitialData YouTube Premium is not available in your country "INNERTUBE_CONTEXT_GL":"US"`, StatusUnlocked, "无会员"},
-		{"CN alone", `ytInitialData YouTube Premium "INNERTUBE_CONTEXT_GL":"CN"`, StatusError, ""},
-		{"challenge", `Just a moment ytInitialData YouTube Premium`, StatusError, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env, close := localEnv(t, 200, tc.body)
-			defer close()
-			got := detectYouTube(context.Background(), env)
-			if got.Status != tc.want || got.Note != tc.note {
-				t.Fatalf("got %+v want %v %q", got, tc.want, tc.note)
-			}
-		})
-	}
-}
-
 func TestAccuracyNetflixRateLimitWithMarker(t *testing.T) {
 	env, close := localEnv(t, 429, "nsez-403")
 	defer close()
@@ -223,7 +197,6 @@ func TestAccuracyForeignRedirects(t *testing.T) {
 	}{
 		{"Claude", detectClaude, "<title>Claude</title><form>Sign in</form>"},
 		{"Gemini", detectGemini, `[45631641,null,true,null,null,null,"XgpeRd"]`},
-		{"YouTube", detectYouTube, `<title>YouTube Premium</title>ytInitialData "INNERTUBE_CONTEXT_GL":"US"`},
 		{"Netflix", detectNetflix, `<meta property="og:title" content="title">70143836 81280792`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,47 +275,6 @@ func TestChatGPTWebComplianceBlockedCountryLocked(t *testing.T) {
 	got := detectChatGPTWeb(context.Background(), &SharedEnv{BaseTransport: tr})
 	if got.Status != StatusLocked || got.Reason != "unsupported_region" {
 		t.Fatalf("compliance blocked country got %+v", got)
-	}
-}
-
-func TestYouTubePremiumEarlyStopOnSlowBody(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "www.youtube.com" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		flusher, _ := w.(http.Flusher)
-		head := `<script>var ytInitialData = {};</script><title>YouTube Premium</title><script>ytcfg.set({"INNERTUBE_CONTEXT_GL":"TW"});</script>`
-		_, _ = io.WriteString(w, head)
-		// 写满 300KB 后，真实页面还剩约 700KB；模拟慢节点后续以极慢速度挂起
-		pad := strings.Repeat(" ", 300*1024-len(head))
-		_, _ = io.WriteString(w, pad)
-		if flusher != nil {
-			flusher.Flush()
-		}
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
-	}))
-	defer srv.Close()
-	tr := srv.Client().Transport.(*http.Transport).Clone()
-	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	tr.DialContext = redirectToLocalServer(srv)
-	defer tr.CloseIdleConnections()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	got := detectYouTube(ctx, &SharedEnv{BaseTransport: tr})
-	elapsed := time.Since(start)
-	if got.Status != StatusUnlocked || got.Region != "TW" {
-		t.Fatalf("got %+v, want unlocked TW", got)
-	}
-	if elapsed > 1200*time.Millisecond {
-		t.Fatalf("YouTube waited for full slow body instead of early stop: took %v", elapsed)
 	}
 }
 

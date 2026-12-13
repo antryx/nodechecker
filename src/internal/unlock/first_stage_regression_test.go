@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestFirstStageResultOutcomes(t *testing.T) {
@@ -36,59 +35,6 @@ func TestFirstStageResultOutcomes(t *testing.T) {
 		}
 		if got := tc.result.FormatCell("√", "×"); got != tc.cell {
 			t.Errorf("%+v cell=%s want %s", tc.result, got, tc.cell)
-		}
-	}
-}
-
-func TestFirstStageRegionalAmbiguousHTTPAndChallenge(t *testing.T) {
-	ids := []string{"bilibili_hkmctw", "bilibili_tw"}
-	for _, tc := range []struct {
-		name string
-		code int
-		body string
-	}{{"forbidden", 403, "Forbidden"}, {"rate limit", 429, "rate limited"}, {"server error", 503, "error"}, {"challenge", 200, "Just a moment... cf_chl_token"}} {
-		t.Run(tc.name, func(t *testing.T) {
-			env, close := localEnv(t, tc.code, tc.body)
-			defer close()
-			for _, id := range ids {
-				def, ok := GetPlatform(id)
-				if !ok {
-					t.Fatalf("unknown platform %s", id)
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				got := def.Detect(ctx, env)
-				cancel()
-				if got.Status != StatusError {
-					t.Errorf("%s: %+v", id, got)
-				}
-			}
-		})
-	}
-}
-
-func TestFirstStageStructuredRegionalEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		id   string
-		body string
-		want Status
-	}{
-		{"bilibili_hkmctw", `{}`, StatusError},
-		{"bilibili_hkmctw", `{"code":0}`, StatusError},
-		{"bilibili_hkmctw", `{"code":0,"result":{"play_check":{"play_detail":"PLAY_PREVIEW"},"video_info":{"is_preview":1,"accept_quality":[112,80,64,32,16],"durl":[{"url":"https://upos.example/p.flv","length":300000}]}}}`, StatusError},
-		{"bilibili_hkmctw", `{"code":-10403}`, StatusError},
-		{"bilibili_hkmctw", `{"code":-10403,"message":"抱歉您所在地区不可观看！"}`, StatusLocked},
-		{"bilibili_tw", `{"code":-10403,"message":"抱歉您所在地区不可观看！"}`, StatusLocked},
-		{"bilibili_hkmctw", `{"code":0,"result":{"play_check":{"play_detail":"PLAY_WHOLE"},"video_info":{"is_preview":0,"timelength":1420000,"dash":{"duration":1420,"video":[{"id":32,"base_url":"https://upos.example/v.m4s"}]}}}}`, StatusUnlocked},
-		{"bilibili_tw", `{"code":0,"result":{"play_check":{"play_detail":"PLAY_WHOLE"},"video_info":{"is_preview":0,"timelength":1420000,"dash":{"duration":1420,"video":[{"id":32,"base_url":"https://upos.example/v.m4s"}]}}}}`, StatusUnlocked},
-		{"bilibili_hkmctw", `{"code":-400}`, StatusError},
-		{"bilibili_hkmctw", `{"code":-412}`, StatusError},
-	} {
-		env, close := localEnv(t, 200, tc.body)
-		def, _ := GetPlatform(tc.id)
-		got := def.Detect(context.Background(), env)
-		close()
-		if got.Status != tc.want {
-			t.Errorf("%s %s: %+v", tc.id, tc.body, got)
 		}
 	}
 }
@@ -210,32 +156,5 @@ func TestFirstStageCanceledPlatformIsSkipped(t *testing.T) {
 func redirectToLocalServer(srv *httptest.Server) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
-	}
-}
-
-func TestFirstStageRegionalDiagnosticReasons(t *testing.T) {
-	for _, tc := range []struct {
-		code   int
-		body   string
-		reason string
-	}{
-		{403, "Forbidden", "forbidden_ambiguous"},
-		{429, "slow down", "rate_limited"},
-		{503, "server error", "http_error"},
-		{200, "Just a moment... cf_chl_token", "challenge"},
-		{200, `{}`, "invalid_response"},
-		{200, `{"code":0}`, "no_stream"},
-		{200, `{"code":-400}`, "business_error"},
-		{200, `{"code":-404}`, "catalog_unavailable"},
-		{200, `{"code":-352}`, "challenge"},
-		{200, `{"code":-509}`, "rate_limited"},
-		{200, `{"code":-10403}`, "business_error"},
-	} {
-		env, close := localEnv(t, tc.code, tc.body)
-		got := detectBilibiliHKMCTW(context.Background(), env)
-		close()
-		if got.Status != StatusError || got.Reason != tc.reason || got.Outcome() != "unknown" {
-			t.Errorf("code=%d body=%q got=%+v want reason=%s", tc.code, tc.body, got, tc.reason)
-		}
 	}
 }

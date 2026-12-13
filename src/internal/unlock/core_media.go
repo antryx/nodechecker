@@ -32,18 +32,6 @@ func init() {
 		Category:   "Global",
 		Detect:     detectDisney,
 	})
-	Register(PlatformDef{
-		ID:         "youtube",
-		ColumnName: "YouTube Premium",
-		Category:   "Global",
-		Detect:     detectYouTube,
-	})
-	Register(PlatformDef{
-		ID:         "tiktok",
-		ColumnName: "TikTok",
-		Category:   "Global",
-		Detect:     detectTikTok,
-	})
 }
 
 type netflixTitleKind uint8
