@@ -614,6 +614,7 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 //   - 有逗号 → 逐段检查是否每段都「像一个 URL 的开头」（带 :// 或 host 形状）。
 //     全部像才按逗号拆成多条；只要有一段不像（例如 ?token=a,b 里的 b、路径里的 y），
 //     就认为逗号属于 URL 本身，整串作为一条链接使用。
+//
 // 这样 https://host/sub?token=a,b 不会被腰斩，a.example.com/sub,b.example.com/sub 仍能拆成两条。
 func splitURLValues(value string) []string {
 	v := strings.TrimSpace(value)

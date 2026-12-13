@@ -213,6 +213,10 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 	}
 
 	if lastErr != nil {
+		// 一个字节都没下载成功时（DNS/拨号/HTTP 失败），别在后面拼「下载了 0.0 MB」这种废话。
+		if tried == 0 {
+			return nil, lastErr
+		}
 		return nil, fmt.Errorf("%w（已用 %d 个 UA 尝试、共下载 %.1f MB 仍无法解析）", lastErr, tried, float64(totalBytes)/(1<<20))
 	}
 	return nil, fmt.Errorf("未从订阅中解析到任何节点")
@@ -424,7 +428,7 @@ func dialSubscriptionTarget(allowPrivate bool) func(ctx context.Context, network
 		}
 		for _, ip := range ips {
 			if !isPublicOrLoopbackIP(ip) {
-				return nil, fmt.Errorf("订阅地址 %s 解析到内网/保留地址 %s，已拒绝拉取（订阅确实在内网时可在配置里设 inputs.allow_private_hosts: true）", host, ip.String())
+				return nil, fmt.Errorf("订阅地址 %s 解析到内网/保留地址 %s，已拒绝拉取（订阅确实在内网时可在配置里设 inputs.allow_private_hosts: true）", host, ip.Unmap().String())
 			}
 		}
 		var dialer net.Dialer
