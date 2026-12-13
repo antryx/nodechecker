@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"os"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -196,15 +197,16 @@ func main() {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()
 			o.prepareJar = resp.StatusCode
-			o.prepareBody = clip(string(b), 180)
+			o.prepareBody = string(b)
 		}()
 
 		cli.Close()
 		outs = append(outs, o)
 		fmt.Printf("--- %s\n", o.node)
 		fmt.Printf("    cookie: %s\n", o.cookieNames)
-		fmt.Printf("    me(无Cookie)=%d  me(带Cookie)=%d  prepare(带Cookie)=%d %s\n",
-			o.meNoJar, o.meJar, o.prepareJar, clip(o.prepareBody, 100))
+		fmt.Printf("    me(无Cookie)=%d  me(带Cookie)=%d  prepare(带Cookie)=%d\n",
+			o.meNoJar, o.meJar, o.prepareJar)
+		fmt.Printf("    prepare 完整响应: %s\n", clip(o.prepareBody, 2000))
 	}
 
 	// 汇总：带 Cookie 前后 /backend-anon/me 的状态码分布
@@ -221,6 +223,74 @@ func main() {
 	}
 	for _, k := range keys {
 		fmt.Printf("  %-24s n=%d\n", k, cnt[k])
+	}
+
+	// 关键：prepare 响应里到底有没有 difficulty，以及它是否区分节点
+	fmt.Println("\n=== prepare 响应字段扫描 ===")
+	hasDifficulty, hasPersona, hasToken := 0, 0, 0
+	diffVals := map[string]int{}
+	type parsed struct {
+		Persona       string `json:"persona"`
+		PrepareToken  string `json:"prepare_token"`
+		Difficulty    any    `json:"difficulty"`
+		Proofofwork   any    `json:"proofofwork"`
+		Turnstile     any    `json:"turnstile"`
+		SO            any    `json:"so"`
+	}
+	keySeen := map[string]int{}
+	deepKeySeen := map[string]int{}
+	for _, o := range outs {
+		var p parsed
+		if err := json.Unmarshal([]byte(o.prepareBody), &p); err != nil {
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(o.prepareBody), &m) == nil {
+			for k := range m {
+				keySeen[k]++
+			}
+			// 递归收集所有嵌套 key（看 difficulty 是否藏在子对象里）
+			var walk func(v any)
+			walk = func(v any) {
+				switch tv := v.(type) {
+				case map[string]any:
+					for k, vv := range tv {
+						deepKeySeen[k]++
+						walk(vv)
+					}
+				case []any:
+					for _, vv := range tv {
+						walk(vv)
+					}
+				}
+			}
+			walk("", any(m))
+		}
+		if p.Persona != "" {
+			hasPersona++
+		}
+		if p.PrepareToken != "" {
+			hasToken++
+		}
+		if p.Difficulty != nil {
+			hasDifficulty++
+			b, _ := json.Marshal(p.Difficulty)
+			diffVals[string(b)]++
+		}
+	}
+	fmt.Println("  顶层所有 key（出现次数）：")
+	for k, c := range keySeen {
+		fmt.Printf("      %-24s n=%d\n", k, c)
+	}
+	fmt.Println("  嵌套所有 key（出现次数，用于确认 difficulty 不在子对象里）：")
+	for k, c := range deepKeySeen {
+		fmt.Printf("      %-24s n=%d\n", k, c)
+	}
+	fmt.Printf("  含 persona 字段      n=%d\n", hasPersona)
+	fmt.Printf("  含 prepare_token 字段 n=%d\n", hasToken)
+	fmt.Printf("  含 difficulty 字段    n=%d\n", hasDifficulty)
+	for v, c := range diffVals {
+		fmt.Printf("      difficulty=%s n=%d\n", clip(v, 200), c)
 	}
 
 	gotCookie := 0
