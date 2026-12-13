@@ -37,7 +37,7 @@ const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 
 type pow struct {
 	Required   bool `json:"required"`
-	Difficulty json.Number `json:"difficulty"`
+	Difficulty string `json:"difficulty"`
 }
 
 type prepareResp struct {
@@ -164,8 +164,8 @@ func main() {
 		req.Header.Set("Origin", "https://chatgpt.com")
 		req.Header.Set("Referer", "https://chatgpt.com/")
 		resp, err := hc.Do(req)
-		cancel()
 		if err != nil {
+			cancel()
 			r.err = err.Error()
 			rows = append(rows, r)
 			cli.Close()
@@ -173,6 +173,7 @@ func main() {
 		}
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 		_ = resp.Body.Close()
+		cancel()
 		cli.Close()
 
 		var p prepareResp
@@ -188,9 +189,7 @@ func main() {
 		}
 		r.persona = p.Persona
 		r.required = p.Proofofwork.Required
-		if p.Proofofwork.Difficulty != "" {
-			r.difficulty = p.Proofofwork.Difficulty.String()
-		}
+		r.difficulty = p.Proofofwork.Difficulty
 		if len(p.Turnstile) > 0 {
 			r.turnstile = string(p.Turnstile)
 		}
