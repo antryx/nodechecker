@@ -3,6 +3,7 @@ package unlock
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -81,11 +82,13 @@ func TestNetflixLateErrorAndTruncation(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				select {
-				case <-time.After(10500 * time.Millisecond):
-					w.WriteHeader(http.StatusOK)
-				case <-r.Context().Done():
+				w.WriteHeader(tc.status)
+				id := strings.TrimPrefix(r.URL.Path, "/title/")
+				tpl := tc.second
+				if id == "70143836" {
+					tpl = tc.first
 				}
+				_, _ = io.WriteString(w, strings.ReplaceAll(tpl, "__ID__", id))
 			}))
 			defer srv.Close()
 			tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -163,16 +166,16 @@ func TestChatGPTWebRequiresRestrictionEvidence(t *testing.T) {
 	}
 }
 
+// TestCustomRedirectClientsRespectContextTimeout 校验自定义重定向客户端尊重 ctx 与 10s 硬上限：
+// 先用 50ms 短 ctx 验证会立刻放弃，再用 13s ctx 验证真实耗时落在 [10.2s, 13s) 区间（服务端故意睡 10.5s）。
 func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
-	// 自定义重定向客户端必须尊重 ctx 与 10s 硬上限：先用 50ms 短 ctx 验证会立刻放弃，
-	// 再用 13s ctx 验证真实耗时落在 [10.2s, 13s) 区间（服务端故意睡 10.5s）。
-	env := &SharedEnv{}
 	t.Run("Gemini", func(t *testing.T) {
 		t.Parallel()
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-time.After(10500 * time.Millisecond):
-				w.WriteHeader(http.StatusOK)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"code":-404,"message":"啥都木有"}`)
 			case <-r.Context().Done():
 			}
 		}))
@@ -181,7 +184,7 @@ func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
 		}}
 		defer tr.CloseIdleConnections()
-		env.BaseTransport = tr
+		env := &SharedEnv{BaseTransport: tr}
 
 		short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		start := time.Now()
