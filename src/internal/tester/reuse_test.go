@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/debuglog"
 	"github.com/antryx/nodechecker/internal/parser"
 )
 
@@ -112,5 +113,62 @@ func TestGroupIdenticalEntriesKeepsEveryRow(t *testing.T) {
 		if len(g) == 2 && (entries[g[0]].ParseError != "" || entries[g[1]].ParseError != "") {
 			t.Errorf("parse-error rows must not be merged: %v", g)
 		}
+	}
+}
+
+// TestRunAllWritesOneTracePerRow 验收 -debug 的承诺：每个结果行都有一份 node-traces 链路，
+// 包括「与前面某行配置完全相同、复用了同一次检测」的行（它们必须留下说明性链路，而不是凭空消失）。
+func TestRunAllWritesOneTracePerRow(t *testing.T) {
+	pHost, pPort := startLocalHTTPProxy(t)
+	proxyAddr := pHost + ":" + strconv.Itoa(pPort)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(target.Close)
+
+	cfg := config.DefaultConfig()
+	cfg.Network.Concurrent = 3
+	cfg.Network.NodeTimeoutSec = 20
+	cfg.Latency.ProbeURL = target.URL + "/generate_204"
+	cfg.Latency.FallbackProbeURL = target.URL + "/generate_204"
+	cfg.Latency.PingCount = 2
+	cfg.Latency.TimeoutMS = 1000
+	cfg.SpeedTest.Enabled = false
+	cfg.Unlock.Enabled = false
+	cfg.Advanced.Retry.Enabled = false
+
+	sink, err := debuglog.Init(debuglog.Options{Enabled: true, Dir: t.TempDir(), MaxLogLines: 20})
+	if err != nil {
+		t.Fatalf("debuglog.Init: %v", err)
+	}
+
+	entries := []parser.NodeEntry{
+		{Index: 1, Name: "复用-A", Type: "http", Server: proxyAddr,
+			RawConfig: map[string]any{"name": "复用-A", "type": "http", "server": pHost, "port": pPort}},
+		{Index: 2, Name: "复用-B", Type: "http", Server: proxyAddr,
+			RawConfig: map[string]any{"name": "复用-B", "type": "http", "server": pHost, "port": pPort}},
+		{Index: 3, Name: "不可达", Type: "http", Server: "127.0.0.1:9",
+			RawConfig: map[string]any{"name": "不可达", "type": "http", "server": "127.0.0.1", "port": 9}},
+	}
+
+	runner := NewRunner(cfg)
+	runner.SetDiagnostics(sink, true)
+	reports := runner.RunAll(context.Background(), entries, nil)
+	if len(reports) != 3 {
+		t.Fatalf("reports = %d, want 3", len(reports))
+	}
+
+	written, errs := sink.TraceStats()
+	if len(errs) != 0 {
+		t.Fatalf("链路写入失败: %v", errs)
+	}
+	var missing []int
+	for _, e := range entries {
+		if _, ok := written[e.Index]; !ok {
+			missing = append(missing, e.Index)
+		}
+	}
+	if len(missing) != 0 {
+		t.Fatalf("以下节点没有链路文件: %v（已写入 %d 份）", missing, len(written))
 	}
 }

@@ -385,6 +385,8 @@ func main() {
 		}
 	}
 
+	printTraceSelfCheck(sink, entries, debugMode)
+
 	splitRes, splitErr := exporter.WriteSplitBySource(cfg, groups, reports)
 	if splitErr != nil {
 		exporter.PrintSplitSummary(splitRes)
@@ -395,6 +397,28 @@ func main() {
 	}
 	exporter.PrintSplitSummary(splitRes)
 	closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+}
+
+// printTraceSelfCheck 在 -debug 运行结束前自检节点链路：每个被测节点都应该恰好留下一份。
+// 以前写入错误被 `_ =` 丢弃，数量对不上时只能靠人数目录；现在缺失序号和失败原因都会打出来。
+func printTraceSelfCheck(sink *debuglog.Sink, entries []parser.NodeEntry, debugMode bool) {
+	if !debugMode || sink == nil || !sink.Enabled() {
+		return
+	}
+	written, errs := sink.TraceStats()
+	var missing []string
+	for _, e := range entries {
+		if _, ok := written[e.Index]; !ok {
+			missing = append(missing, fmt.Sprintf("%03d", e.Index))
+		}
+	}
+	fmt.Printf("[诊断] 节点链路 %d/%d 份\n", len(written), len(entries))
+	if len(missing) > 0 {
+		fmt.Printf("[警告] 以下节点没有写出链路：%s\n", strings.Join(missing, ","))
+	}
+	for _, e := range errs {
+		fmt.Fprintf(os.Stderr, "[警告] 节点链路写入失败 %s\n", e)
+	}
 }
 
 func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []parser.SourceGroup, reports []tester.NodeReport, splitRes *exporter.SplitResult, debugMode bool) {

@@ -129,6 +129,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 
 	// finish 把一次检测结果按 1:1 摊回到所有同配置行上
 	finish := func(gid int, rep NodeReport, perRowDone func() int64) {
+		primaryIndex := entries[groups[gid][0]].Index
 		for _, idx := range groups[gid] {
 			out := rep
 			out.Index = entries[idx].Index
@@ -138,6 +139,23 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 			}
 			out.Source = entries[idx].Source
 			out.Unlocks = cloneUnlockResults(rep.Unlocks)
+			// 被复用的行（与上面某行配置完全相同、只是名字不同）没有真正拨号，
+			// 但 -debug 承诺「每行都有一份链路」：这里补一份说明性链路，
+			// 免得排查时打开 node-traces 只看到行数对不上、以为该节点没测。
+			if out.Index != primaryIndex && r.sink != nil && r.sink.Enabled() && r.debug {
+				stub := &debuglog.NodeTrace{
+					Index: out.Index, Name: out.Name, Type: out.Type,
+					Server: out.Server, Source: out.Source,
+					Attempts: max(out.Attempts, 1),
+					Stages: []debuglog.Stage{{
+						Name: "复用同一入口的检测结果", OK: true,
+						Detail: fmt.Sprintf("本行与 #%03d 的代理配置完全相同（仅名字不同），未重复拨号；完整链路见 node-traces/%03d_*.json", primaryIndex, primaryIndex),
+					}},
+				}
+				if err := r.sink.WriteNodeTrace(stub); err != nil {
+					r.sink.RecordTraceFailure(out.Index, out.Name, err)
+				}
+			}
 			reports[idx] = out
 			cur := int(perRowDone())
 			if onProgress != nil {
@@ -570,6 +588,17 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 	}
 
 	var rep NodeReport
+	// 链路写入放进 defer：无论是正常结束、预算提前收尾还是 panic 被兜住，
+	// 每个节点都必须留下一份 node-traces 文件，否则 -debug 的「逐节点链路」承诺就是假的。
+	// 写入错误也不再静默丢弃，交给 sink 汇总到运行结束的自检里。
+	if trace != nil {
+		defer func() {
+			trace.Attempts = max(rep.Attempts, 1)
+			if err := r.sink.WriteNodeTrace(trace); err != nil {
+				r.sink.RecordTraceFailure(entry.Index, entry.Name, err)
+			}
+		}()
+	}
 	hasRep := false
 	attemptsMade := 0
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -658,11 +687,6 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 	}
 
 	rep.Attempts = max(attemptsMade, 1)
-
-	if trace != nil {
-		trace.Attempts = rep.Attempts
-		_ = r.sink.WriteNodeTrace(trace)
-	}
 	return rep
 }
 
