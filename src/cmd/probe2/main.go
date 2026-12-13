@@ -72,7 +72,18 @@ type result struct {
 
 type sample struct {
 	node, ep, ip, loc, err string
+	warp, colo             string
 	code                   int
+}
+
+// parseField 取 trace 里的任意 key=value
+func parseField(body, key string) string {
+	for _, line := range strings.Split(body, "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), key+"="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 var traceURLs = []struct{ name, url string }{
@@ -255,6 +266,8 @@ func main() {
 					_ = resp.Body.Close()
 					s.code = resp.StatusCode
 					s.ip, s.loc = parseTrace(string(b))
+					s.warp = parseField(string(b), "warp")
+					s.colo = parseField(string(b), "colo")
 					mu.Lock()
 					samples = append(samples, s)
 					mu.Unlock()
@@ -289,7 +302,7 @@ func main() {
 				if s.err != "" {
 					return "ERR:" + s.err
 				}
-				return fmt.Sprintf("%s/%s", s.loc, s.ip)
+				return fmt.Sprintf("%s/%s colo=%s warp=%s", s.loc, s.ip, s.colo, s.warp)
 			}
 			fmt.Printf("    轮%d  chatgpt=%-24s auth=%-24s api=%-24s\n", round, cell("chatgpt"), cell("auth"), cell("api"))
 		}
