@@ -87,6 +87,10 @@ func TestFormatCellWithRegionProvenance(t *testing.T) {
 		{"disney locked hides cc", Result{Status: StatusLocked, Region: "RU", RegionSource: "disney_bam_session", Reason: "region_blocked"}, "×"},
 		{"disney ip blocked hides cc", Result{Status: StatusLocked, Region: "DE", Reason: "ip_blocked"}, "×"},
 		{"disney error hides cc", Result{Status: StatusError, Region: "IT", RegionSource: "disney_bam_session", Reason: "no_region"}, "-"},
+		{"locked never shows region", Result{Status: StatusLocked, Region: "HK", RegionSource: "openai_compliance"}, "×"},
+		{"error never shows region", Result{Status: StatusError, Region: "CN", RegionSource: "openai_compliance", Reason: "suspect_region"}, "-"},
+		{"raw value untouched", Result{Status: StatusUnlocked, Region: "US", RegionSource: "openai_compliance", RawValue: "原生 IP"}, "原生 IP"},
+		{"custom symbols", Result{Status: StatusUnlocked, Region: "TW", RegionSource: "openai_compliance"}, "√ TW"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,8 +103,10 @@ func TestFormatCellWithRegionProvenance(t *testing.T) {
 			}
 		})
 	}
+	if got := (Result{Status: StatusUnlocked, Region: "US", RegionSource: "openai_compliance"}).FormatCellWithRegion("✓", "✗", true); got != "✓ US" {
 		t.Errorf("custom unlocked symbol got %q", got)
 	}
+	if got := (Result{Status: StatusLocked, Region: "CN", RegionSource: "openai_compliance"}).FormatCellWithRegion("✓", "✗", true); got != "✗" {
 		t.Errorf("custom locked symbol got %q", got)
 	}
 }
