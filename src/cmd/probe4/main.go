@@ -11,12 +11,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
-	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -106,12 +106,12 @@ func main() {
 
 	// 关键指标：三种调用方式下 /backend-anon/me 的状态码
 	type outcome struct {
-		node       string
+		node        string
 		cookieNames string
-		meNoJar    int
-		meJar      int
-		meJarErr   string
-		prepareJar int
+		meNoJar     int
+		meJar       int
+		meJarErr    string
+		prepareJar  int
 		prepareBody string
 		sessionBody string
 	}
@@ -230,12 +230,12 @@ func main() {
 	hasDifficulty, hasPersona, hasToken := 0, 0, 0
 	diffVals := map[string]int{}
 	type parsed struct {
-		Persona       string `json:"persona"`
-		PrepareToken  string `json:"prepare_token"`
-		Difficulty    any    `json:"difficulty"`
-		Proofofwork   any    `json:"proofofwork"`
-		Turnstile     any    `json:"turnstile"`
-		SO            any    `json:"so"`
+		Persona      string `json:"persona"`
+		PrepareToken string `json:"prepare_token"`
+		Difficulty   any    `json:"difficulty"`
+		Proofofwork  any    `json:"proofofwork"`
+		Turnstile    any    `json:"turnstile"`
+		SO           any    `json:"so"`
 	}
 	keySeen := map[string]int{}
 	deepKeySeen := map[string]int{}
