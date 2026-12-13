@@ -7,12 +7,11 @@
 //   - 不带任何 API Key / Cookie，不登录、不发对话
 //   - GET /v1/models 携带假 key 与不携带假 key 各一次，用来区分
 //     「401 缺鉴权（说明地区是通的）」和「403 地区封锁」
+//   - 三域（chatgpt / auth / api）各采样 3 轮，看 loc 是稳定还是漂移
 package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,22 +46,18 @@ func endpoints() []endpoint {
 	return []endpoint{
 		// 无 key：期望 401 invalid_api_key；若 403 unsupported_country 则是地区封锁
 		{"models.nokey", "GET", "https://api.openai.com/v1/models", nil, false},
-		// 带假 key：同上，但走的是「key 解析前先过地区检查」的路径，
-		// 部分地区对无 key 请求先回 401、对带 key 请求才暴露 403
+		// 带假 key：部分地区对无 key 请求先回 401、对带 key 请求才暴露 403
 		{"models.fakekey", "GET", "https://api.openai.com/v1/models", map[string]string{
 			"Authorization": "Bearer sk-proj-000000000000000000000000000000000000000000000000",
 			"OpenAI-Beta":   "assistants=v2",
 		}, false},
-		// 对话补全：更贴近真实业务，地区封锁在此最明显
+		// 对话补全：更贴近真实业务
 		{"chat.fakekey", "POST", "https://api.openai.com/v1/chat/completions", map[string]string{
 			"Authorization": "Bearer sk-proj-000000000000000000000000000000000000000000000000",
 			"Content-Type":  "application/json",
 		}, false},
 		// 登录入口：网页端真实用户必经路径，与 chatgpt.com 走不同入口
 		{"auth.home", "GET", "https://auth.openai.com/", nil, false},
-		{"auth.trace", "GET", "https://auth.openai.com/cdn-cgi/trace", nil, true},
-		{"api.trace", "GET", "https://api.openai.com/cdn-cgi/trace", nil, true},
-		{"chatgpt.trace", "GET", "https://chatgpt.com/cdn-cgi/trace", nil, true},
 	}
 }
 
@@ -72,9 +67,18 @@ type result struct {
 	code   int
 	body   string
 	err    string
-	ip     string
-	loc    string
 	elapse float64
+}
+
+type sample struct {
+	node, ep, ip, loc, err string
+	code                   int
+}
+
+var traceURLs = []struct{ name, url string }{
+	{"chatgpt", "https://chatgpt.com/cdn-cgi/trace"},
+	{"auth", "https://auth.openai.com/cdn-cgi/trace"},
+	{"api", "https://api.openai.com/cdn-cgi/trace"},
 }
 
 func parseTrace(body string) (ip, loc string) {
@@ -99,15 +103,6 @@ func clip(s string, n int) string {
 	return s
 }
 
-func uuidFromNode(s string) string {
-	h := sha256.Sum256([]byte(s))
-	b := h[:16]
-	return fmt.Sprintf("%s-%s-%s-%s-%s",
-		hex.EncodeToString(b[0:4]), hex.EncodeToString(b[4:6]),
-		hex.EncodeToString(b[6:8]), hex.EncodeToString(b[8:10]),
-		hex.EncodeToString(b[10:16]))
-}
-
 func main() {
 	proxyclient.SetupMihomo([]string{"223.5.5.5", "1.1.1.1"}, false)
 	cfg := config.DefaultConfig()
@@ -127,8 +122,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// 第一轮：用 api.openai.com trace 判活（这一轮要用到 api 域，
-	// 所以判活就得走 api 域，否则会在别的域上通、api 域上不通的节点被误判成死节点）
+	// 第一轮：用 api.openai.com trace 判活（本轮要用到 api 域，
+	// 判活就必须走 api 域，否则「别的域通、api 域不通」的节点会被误判成死节点）
 	type alive struct {
 		entry parser.NodeEntry
 		ip    string
@@ -177,6 +172,7 @@ func main() {
 	}
 	fmt.Printf("可用节点（api.openai.com trace 有响应）= %d / %d\n\n", len(live), len(entries))
 
+	// 第二轮：业务端点
 	var all []result
 	for _, a := range live {
 		fmt.Printf("--- #%03d %s | api 落点 loc=%s ip=%s ---\n", a.entry.Index, a.entry.Name, a.loc, a.ip)
@@ -211,7 +207,7 @@ func main() {
 				r.err = err.Error()
 				cancel()
 				all = append(all, r)
-				fmt.Printf("    %-16s ERR  %s\n", ep.name, clip(r.err, 90))
+				fmt.Printf("    %-16s ERR  %s\n", ep.name, clip(r.err, 120))
 				continue
 			}
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
@@ -219,9 +215,6 @@ func main() {
 			cancel()
 			r.code = resp.StatusCode
 			r.body = string(b)
-			if ep.trace {
-				r.ip, r.loc = parseTrace(r.body)
-			}
 			all = append(all, r)
 			fmt.Printf("    %-16s %3d  %6.0fms  %s\n", ep.name, r.code, el, clip(r.body, 130))
 		}
@@ -229,63 +222,128 @@ func main() {
 		fmt.Println()
 	}
 
-	fmt.Println("=== 端点 × 状态码 分布 ===")
-	type key struct {
-		ep   string
-		code int
-	}
-	cnt := map[key]int{}
-	for _, r := range all {
-		if r.err != "" {
-			cnt[key{r.ep, -1}]++
+	// 第三轮：三域 × 3 轮采样，看 loc 是否稳定
+	fmt.Println("\n=== 三域 × 3 轮 trace 采样（看 loc/ip 是否漂移）===")
+	var samples []sample
+	for _, a := range live {
+		cli, err := proxyclient.New(a.entry.RawConfig, nil)
+		if err != nil {
 			continue
 		}
-		cnt[key{r.ep, r.code}]++
-	}
-	seen := map[string]bool{}
-	for _, r := range all {
-		if seen[r.ep] {
-			continue
-		}
-		seen[r.ep] = true
-		fmt.Printf("  %s:\n", r.ep)
-		for c := -1; c <= 600; c++ {
-			if n, ok := cnt[key{r.ep, c}]; ok {
-				label := fmt.Sprintf("%d", c)
-				if c == -1 {
-					label = "网络错误"
-				}
-				fmt.Printf("      %-8s n=%d\n", label, n)
+		for round := 1; round <= 3; round++ {
+			var mu sync.Mutex
+			var wg2 sync.WaitGroup
+			for _, t := range traceURLs {
+				wg2.Add(1)
+				go func(tname, turl string) {
+					defer wg2.Done()
+					ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+					defer cancel()
+					h := cli.HTTPClient(10*time.Second, 2)
+					req, _ := http.NewRequestWithContext(ctx, "GET", turl, nil)
+					req.Header.Set("User-Agent", ua)
+					resp, err := h.Do(req)
+					s := sample{node: a.entry.Name, ep: tname}
+					if err != nil {
+						s.err = clip(err.Error(), 60)
+						mu.Lock()
+						samples = append(samples, s)
+						mu.Unlock()
+						return
+					}
+					b, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+					_ = resp.Body.Close()
+					s.code = resp.StatusCode
+					s.ip, s.loc = parseTrace(string(b))
+					mu.Lock()
+					samples = append(samples, s)
+					mu.Unlock()
+				}(t.name, t.url)
+			}
+			wg2.Wait()
+			if round < 3 {
+				time.Sleep(2 * time.Second)
 			}
 		}
+		cli.Close()
 	}
 
-	// 关键：地区封锁特征串是否出现
-	fmt.Println("\n=== 地区封锁特征串扫描（unsupported_country / disallowed_isp / country_region）===")
-	hits := 0
-	for _, r := range all {
-		low := strings.ToLower(r.body)
-		if strings.Contains(low, "unsupported_country") || strings.Contains(low, "disallowed_isp") ||
-			strings.Contains(low, "country_region") || strings.Contains(low, "not available in your") {
-			hits++
-			fmt.Printf("  HIT %s / %s (code=%d): %s\n", r.node, r.ep, r.code, clip(r.body, 300))
+	// samples 是 [node][round][ep] 展开，每节点 3 轮 × 3 域 = 9 条
+	idx := 0
+	for _, a := range live {
+		fmt.Printf("  %s\n", a.entry.Name)
+		for round := 1; round <= 3; round++ {
+			row := map[string]sample{}
+			for range traceURLs {
+				if idx < len(samples) {
+					s := samples[idx]
+					row[s.ep] = s
+					idx++
+				}
+			}
+			cell := func(name string) string {
+				s, ok := row[name]
+				if !ok {
+					return "缺失"
+				}
+				if s.err != "" {
+					return "ERR:" + s.err
+				}
+				return fmt.Sprintf("%s/%s", s.loc, s.ip)
+			}
+			fmt.Printf("    轮%d  chatgpt=%-24s auth=%-24s api=%-24s\n", round, cell("chatgpt"), cell("auth"), cell("api"))
 		}
 	}
-	fmt.Printf("  命中数 = %d\n", hits)
 
-	// 关键：api 判 SA 的节点，业务端点到底通不通
-	fmt.Println("\n=== 按 api 落点 loc 分组，看 /v1/models 结果 ===")
-	type combo struct {
-		loc     string
-		ep      string
-		code    int
-		errFlag bool
+	fmt.Println("\n=== 三域 loc 一致性（按轮统计）===")
+	idx = 0
+	driftNodes := 0
+	for _, a := range live {
+		nodeDrift := false
+		for round := 1; round <= 3; round++ {
+			row := map[string]sample{}
+			for range traceURLs {
+				if idx < len(samples) {
+					row[samples[idx].ep] = samples[idx]
+					idx++
+				}
+			}
+			locs := map[string]bool{}
+			for _, name := range []string{"chatgpt", "auth", "api"} {
+				if s, ok := row[name]; ok && s.err == "" {
+					locs[s.loc] = true
+				}
+			}
+			if len(locs) > 1 {
+				nodeDrift = true
+				var parts []string
+				for _, name := range []string{"chatgpt", "auth", "api"} {
+					if s, ok := row[name]; ok {
+						parts = append(parts, fmt.Sprintf("%s=%s", name, s.loc))
+					}
+				}
+				fmt.Printf("  ✗ %s 轮%d: %s\n", a.entry.Name, round, strings.Join(parts, " "))
+			}
+		}
+		if nodeDrift {
+			driftNodes++
+		}
 	}
-	agg := map[combo]int{}
+	fmt.Printf("  三域 loc 不一致的节点数 = %d / %d\n", driftNodes, len(live))
+
+	// 按 api 落点 loc 分组，看 /v1/models 结果
+	fmt.Println("\n=== 按 api 首发落点 loc 分组，看 /v1/models 结果 ===")
 	nodeLoc := map[string]string{}
 	for _, a := range live {
 		nodeLoc[a.entry.Name] = a.loc
 	}
+	type combo struct {
+		loc  string
+		ep   string
+		code int
+		err  bool
+	}
+	agg := map[combo]int{}
 	for _, r := range all {
 		agg[combo{nodeLoc[r.node], r.ep, r.code, r.err != ""}]++
 	}
@@ -309,7 +367,20 @@ func main() {
 		}
 	}
 
-	out, _ := json.MarshalIndent(all, "", " ")
+	// 地区封锁特征串扫描
+	fmt.Println("\n=== 地区封锁特征串扫描 ===")
+	hits := 0
+	for _, r := range all {
+		low := strings.ToLower(r.body)
+		if strings.Contains(low, "unsupported_country") || strings.Contains(low, "disallowed_isp") ||
+			strings.Contains(low, "country_region") || strings.Contains(low, "not available in your") {
+			hits++
+			fmt.Printf("  HIT %s / %s (code=%d): %s\n", r.node, r.ep, r.code, clip(r.body, 300))
+		}
+	}
+	fmt.Printf("  命中数 = %d\n", hits)
+
+	out, _ := json.MarshalIndent(map[string]any{"results": all, "samples": samples}, "", " ")
 	_ = os.WriteFile("/tmp/probe2-results.json", out, 0644)
 	fmt.Println("\n完整结果已写入 /tmp/probe2-results.json")
 }
