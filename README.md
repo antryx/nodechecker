@@ -39,11 +39,11 @@ inputs:
 
 默认启用 10 项检测：7 项媒体/AI 解锁检测，以及 `ip_native`、`ip_usage`、`ip_badges` 三项 IP 情报。默认 CSV 为 16 列；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
 
-`output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ AT`、`√ DE`、`√(无会员) RU`、`√(会员未核实) TR`、`√ TR`、`√(网页异常) IT`、`√ HK`、`√(会员未验证) TW`（覆盖 TikTok、ChatGPT 三端、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL、YouTube `/premium` 主地区或经 `sw.js_data`/`policies.google.com` 平台自识别印证的地区、Accounts `geoLocationCountryCode` 或受印证的匿名网页市场，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合，如 `√ IT`、`√ DE`、`√(网页异常) IT`））。`×`、`-`、`核心归属` 等直接取值列不变；Claude（取落地国或边缘 `loc`）、无 `zone` 印证或 `zone` 在范围外的 B站片单标签等无独立访问者地区来源或未注明来源的结果保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不改变解锁判定。设为 `false` 可恢复只输出符号与备注。YouTube 匿名网页结论不验证账号登录、Google Payments 资料国/支付国家核验或实际视频播放。
+`output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ CH`、`√ US`、`√(网页异常) IT`。注意 `地区支持`、`风控未验证`、`仅自制` 三个备注按设计不写进 CSV（Netflix 的「仅自制」在 CSV 里就是纯 `√ IT`），因此带括号的备注实际只会出现 `网页异常`（覆盖 ChatGPT 三端、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合））。`×`、`-`、`核心归属` 等直接取值列不变；Claude（取落地国或边缘 `loc`）等无独立访问者地区来源或未注明来源的结果保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不改变解锁判定。设为 `false` 可恢复只输出符号与备注。以上结论均不验证账号登录、订阅状态或实际播放。
 
 订阅配置了 `source_names` 别名时，CSV 使用别名命名；没有别名时只用订阅域名，不包含链接路径或参数。同一次测试中域名或别名相同时会加 `_2`、`_3` 等编号。不同次运行的同名文件可能被覆盖，需要保留历史结果时请先另存。诊断日志会尽量隐藏订阅链接，但仍可能含节点或本机信息，分享前请检查。为防止 Excel/WPS 把恶意节点名当作公式，以 `=`、`+`、`-` 或 `@` 等开头的外部文本可能会添加单引号前缀（单独的 `-` 占位符不变）。
 
-随包 `config.yaml` 的 `output.csv_file` 为 `output/{source}_{time}.csv`，按来源和导出时间分别命名；未配置时程序回退到 `output/{source}_{time}.csv`。分源导出的文件名自带秒级时间戳：模板含 `{time}` 时沿用模板时间戳，模板不含（例如 `-o output/result.csv`）时会在扩展名前补 `_YYYYMMDD_HHMMSS`。相对路径基于当前工作目录；双击 `run.bat` 时工作目录为脚本所在目录。显式设置其他路径或通过 `-o` 指定路径时，以指定路径为准（但分源导出时文件名仍会补时间戳，除非模板中已含 `{time}`）。诊断日志保存在 `crash-logs`（可配置），每个来源一个 `域名或文件名_时间戳` 目录；另有 `运行_时间戳` 目录存放程序级日志和全局失败摘要。时间戳冲突时自动增加序号。逐节点诊断中的内核日志来自进程级日志流，可能包含并发测试的其他节点，不能作为节点专属记录。
+随包 `config.yaml` 的 `output.csv_file` 为 `output/{source}_{time}.csv`，按来源和导出时间分别命名；未配置时程序回退到 `output/{source}_{time}.csv`。分源导出的文件名自带秒级时间戳：模板含 `{time}` 时沿用模板时间戳，模板不含（例如 `-o output/result.csv`）时会在扩展名前补 `_YYYYMMDD_HHMMSS`。相对路径基于当前工作目录；双击 `run.bat` 时工作目录为脚本所在目录。注意分源导出会**重写文件名**：模板中不含 `{source}` 时（例如 `-o output/result.csv`），文件名会被整段替换为该来源名，而不是保留 `result.csv`。实际结果如 `output/raw.githubusercontent.com_20261213_104210.csv`；只有目录部分被保留，同名来源自动加 `_2`、`_3` 编号。想让文件名可预测，请在模板里显式写 `{source}`。分源导出时文件名还会补时间戳，除非模板中已含 `{time}`。诊断日志保存在 `crash-logs`（可配置），每个来源一个 `域名或文件名_时间戳` 目录；另有 `运行_时间戳` 目录存放程序级日志和全局失败摘要。时间戳冲突时自动增加序号。逐节点诊断中的内核日志来自进程级日志流，可能包含并发测试的其他节点，不能作为节点专属记录。
 
 ## 常用命令
 
@@ -67,9 +67,9 @@ inputs:
 - `-crash-log` 强制开启崩溃与运行日志
 - `-no-progress` 与 `-no-color` 分别关闭实时进度条与彩色输出（适合日志重定向或老旧终端）
 - `-version` 打印程序及内置 Mihomo 内核版本
-- `-validate -online` 会在静态校验之后额外实拉每个订阅，报告 HTTP 状态码、体积与可解析节点数（不加 `-online` 时完全不联网，空订阅或死链也可能显示「通过」）。`-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`
-- `-list-platforms` 可查看 ID）。若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化
-- 失败结果不代表其他网络环境一定无法使用。
+- `-validate -online` 会在静态校验之后额外实拉每个订阅，报告 HTTP 状态码、体积与可解析节点数（不加 `-online` 时完全不联网，空订阅或死链也可能显示「通过」）
+- `-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`）；`-list-platforms` 可查看全部 ID
+- 若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
 
 ## 从源码编译
 

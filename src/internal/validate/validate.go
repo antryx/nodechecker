@@ -399,7 +399,7 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		}
 		if n, dup := seen[def.ID]; dup {
 			res.add(LevelWarn, field, fmt.Sprintf("平台 %q 重复出现（第 %d 项已存在）", def.ID, n+1),
-				"重复项会在 CSV 里输出两列同名内容，删掉其中一个")
+				"CSV 只输出一列（按规范化 ID 去重），删掉其中一个以免误解")
 		} else {
 			seen[def.ID] = i
 		}
