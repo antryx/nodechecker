@@ -114,7 +114,7 @@ sha256sum -c node-checker-windows.zip.sha256
 
 维护者可通过 GitHub Actions 的 **Node Checker Run** 手动构建发布 ZIP。留空 `release_tag` 时，ZIP 和校验文件只作为 Actions artifact 保存；指定已有版本标签（如 `v1.5.0`）时，工作流会校验哈希并将两者上传到该 Release。生成文件不会提交回仓库。
 
-手动触发 **Node Checker Run** 测速时，结果以 Issue 形式发布，口径由 `publish_mode` 决定：`auto`（默认）在公开仓库只发聚合摘要——行数、存活数、带宽与 TTFB 分档、协议分布、地区分布、各平台解锁成功率与诊断分布，不含节点名、入口地址和落地 IP——私有仓库才内联 CSV；`full` 强制内联 CSV 与完整日志；`summary` 强制只发摘要；`none` 不建 Issue。无论哪种口径，CSV 明细、运行日志和逐节点诊断都作为 `node-checker-result` artifact 保留 14 天。
+手动触发 **Node Checker Run** 测速时，结果以 Issue 形式发布，正文由 `publish_mode` 决定：`full`（默认）内联 CSV 与日志，和以往行为一致；`summary` 只发聚合摘要——行数、存活数、带宽与 TTFB 分档、协议与地区分布、各平台解锁成功率，不含节点名、入口地址和落地 IP；`none` 不建 Issue。无论哪种口径，CSV 明细、运行日志和逐节点诊断都作为 `node-checker-result` artifact 保留 14 天。
 
 ## 维护者须知
 
