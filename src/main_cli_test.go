@@ -118,6 +118,9 @@ func TestSplitURLValuesKeepsCommaInsideURL(t *testing.T) {
 		{"两个链接逗号分隔", "https://a.example.com/s,https://b.example.com/s", []string{"https://a.example.com/s", "https://b.example.com/s"}},
 		{"两个裸域名逗号分隔", "a.example.com/s,b.example.com/s", []string{"a.example.com/s", "b.example.com/s"}},
 		{"带空格的多个链接", " https://a.example.com/s , https://b.example.com/s ", []string{"https://a.example.com/s", "https://b.example.com/s"}},
+		{"token 里带逗号", "https://h.example.com/sub?token=eyJhbGci,OiJIUzI1NiJ9", []string{"https://h.example.com/sub?token=eyJhbGci,OiJIUzI1NiJ9"}},
+		{"查询串带逗号（裸域名）", "127.0.0.1:8899/q?a=1,2", []string{"127.0.0.1:8899/q?a=1,2"}},
+		{"两条 localhost", "localhost:8899/a,localhost:8899/b", []string{"localhost:8899/a", "localhost:8899/b"}},
 		{"空值", "  ", nil},
 	}
 	for _, tc := range cases {

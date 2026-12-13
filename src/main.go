@@ -608,32 +608,68 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	}
 }
 
-// splitURLValues 处理 -u 的取值：与 -f 同一套思路——先把整个参数当成一条 URL，成立就整体使用，
-// 只有整体不成立时才按英文逗号拆分。这样 https://host/sub?token=a,b 这种查询串里带逗号的
-// 订阅不会被腰斩成「一条被截断的链接 + 一段必然失败的垃圾」。
+// splitURLValues 处理 -u 的取值。逗号既是「多个订阅」的分隔符，也可能是订阅 URL 自己的一部分
+// （查询串里的 token、路径里的逗号），所以不能无条件拆：
+//   - 没有逗号 → 一条链接，原样使用；
+//   - 有逗号 → 逐段检查是否每段都「像一个 URL 的开头」（带 :// 或 host 形状）。
+//     全部像才按逗号拆成多条；只要有一段不像（例如 ?token=a,b 里的 b、路径里的 y），
+//     就认为逗号属于 URL 本身，整串作为一条链接使用。
+// 这样 https://host/sub?token=a,b 不会被腰斩，a.example.com/sub,b.example.com/sub 仍能拆成两条。
 func splitURLValues(value string) []string {
 	v := strings.TrimSpace(value)
 	if v == "" {
 		return nil
 	}
-	if looksLikeSingleURL(v) {
+	if !strings.Contains(v, ",") {
 		return []string{v}
 	}
-	return splitCLIValues(v)
+	parts := splitCLIValues(v)
+	if len(parts) < 2 {
+		return parts
+	}
+	for _, part := range parts {
+		if !looksLikeURLStart(part) {
+			return []string{v}
+		}
+	}
+	return parts
 }
 
-func looksLikeSingleURL(v string) bool {
-	if strings.Count(v, "://") > 1 { // 明显是「两个链接用逗号拼在一起」
+// looksLikeURLStart 判断逗号切开后的某一段是否像一条订阅地址的开头。
+func looksLikeURLStart(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
 		return false
 	}
-	if strings.ContainsAny(v, " \t\n") {
+	if strings.Contains(s, "://") {
+		return true
+	}
+	host := s
+	if i := strings.IndexAny(host, "/?#"); i >= 0 {
+		host = host[:i]
+	}
+	host = strings.TrimSuffix(host, "]")
+	host = strings.TrimPrefix(host, "[")
+	if i := strings.LastIndex(host, ":"); i >= 0 { // 去掉端口
+		host = host[:i]
+	}
+	if host == "" {
 		return false
 	}
-	u, err := url.Parse(parser.EnsureScheme(v))
-	if err != nil || u.Host == "" {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	if !strings.Contains(host, ".") {
 		return false
 	}
-	return !strings.Contains(u.Host, ",")
+	for _, r := range host {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // probeSubscriptionsOnline 实拉每个订阅，报告 HTTP 状态、体积与可解析节点数（-validate -online）。
