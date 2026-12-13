@@ -194,7 +194,7 @@ func main() {
 				o.prepareBody = "ERR:" + clip(err.Error(), 80)
 				return
 			}
-			b, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 			_ = resp.Body.Close()
 			o.prepareJar = resp.StatusCode
 			o.prepareBody = string(b)
@@ -206,7 +206,7 @@ func main() {
 		fmt.Printf("    cookie: %s\n", o.cookieNames)
 		fmt.Printf("    me(无Cookie)=%d  me(带Cookie)=%d  prepare(带Cookie)=%d\n",
 			o.meNoJar, o.meJar, o.prepareJar)
-		fmt.Printf("    prepare 完整响应: %s\n", clip(o.prepareBody, 2000))
+		fmt.Printf("    prepare 响应长度=%d 前200字符: %s\n", len(o.prepareBody), clip(o.prepareBody, 200))
 	}
 
 	// 汇总：带 Cookie 前后 /backend-anon/me 的状态码分布
