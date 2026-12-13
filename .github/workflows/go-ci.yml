@@ -12,10 +12,10 @@ on:
         required: false
         type: string
       publish_result:
-        description: "可选：把 extra_command 的完整输出内联到结果 issue（默认只贴 exit_code 与末尾 20 行摘要）"
+        description: "是否把 extra_command 的完整输出内联到结果 issue（默认 true，与历史行为一致；置 false 只贴 exit_code 与末尾 20 行）"
         required: false
         type: boolean
-        default: false
+        default: true
   push:
     paths:
       - 'src/**'
@@ -252,10 +252,10 @@ jobs:
             printf 'commit: `%s`\nexit_code: `%s`\n\n' "${GITHUB_SHA:0:7}" "${EXIT_CODE:-n/a}"
             printf '```console\n'
             if [ "$PUBLISH_RESULT" = "true" ]; then
-              # 显式要求时才内联完整输出：scripts/remote.py 就是靠这段读回结果。
+              # 默认内联完整输出（与历史行为一致）：scripts/remote.py 就是靠这段读回结果。
               tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
             else
-              # 默认只贴结论：issue 列表里能直接扫到成败，也不把整段输出散在公开 issue 里。
+              # 只有显式 publish_result=false 才走这里：只留结论，便于在 issue 列表里扫。
               tail -n 20 "$RUNNER_TEMP/out.txt" 2>/dev/null
             fi
             printf '\n```\n'
