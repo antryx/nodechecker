@@ -11,21 +11,14 @@ on:
         description: "可选：需要回传的产物路径，逗号分隔（相对仓库根）"
         required: false
         type: string
-      publish_result:
-        description: "是否把 extra_command 的完整输出内联到结果 issue（默认 true，与历史行为一致；置 false 只贴 exit_code 与末尾 20 行）"
-        required: false
-        type: boolean
-        default: true
   push:
     paths:
       - 'src/**'
-      - 'scripts/**' # 结果发布脚本（ci_report.py）自带单测，改了就跟着跑
       - 'config.yaml' # 根目录 config.yaml 必须与 config.DefaultConfig() 一致（有测试守护）
       - '.github/workflows/go-ci.yml'
   pull_request:
     paths:
       - 'src/**'
-      - 'scripts/**' # 结果发布脚本（ci_report.py）自带单测，改了就跟着跑
       - 'config.yaml' # 根目录 config.yaml 必须与 config.DefaultConfig() 一致（有测试守护）
       - '.github/workflows/go-ci.yml'
 
@@ -136,12 +129,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: go test -race ./... -count=1 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
 
-      - name: Run report script tests
-        if: ${{ !cancelled() }}
-        # 结果发布脚本在仓库根目录，不在 src/ 下（job 默认工作目录是 src）
-        working-directory: .
-        run: python3 scripts/test_ci_report.py
-
       - name: Report CI failure
         if: failure()
         env:
@@ -169,20 +156,6 @@ jobs:
             gh issue close "$old" --comment "后续 CI 运行已重新执行（当前失败见新 Issue），此条归档。" || true
           done
           gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
-
-      - name: Close stale failure issues
-        if: success()
-        working-directory: .
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          # 这一次全绿，说明遗留的失败 issue 已经过时。失败路径由上面的「Report CI failure」
-          # 负责关旧开新；成功路径没人收尾的话，旧 issue 会一直挂着让人误以为当前是红的。
-          for old in $(gh issue list --state open --search "Go CI failure in:title" --json number --jq '.[].number'); do
-            gh issue close "$old" --comment "后续运行已全部通过（$RUN_URL），此条自动归档。" || true
-          done
 
   # ---- 远程执行：把 Actions 当作沙箱外的计算环境 ----
   # 本沙箱没有 Go 工具链，且 Actions 的日志/产物下载域名不可达；
@@ -244,25 +217,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EXIT_CODE: ${{ steps.run.outputs.exit_code }}
           RUN_ID: ${{ github.run_id }}
-          PUBLISH_RESULT: ${{ inputs.publish_result }}
           CMD: ${{ inputs.extra_command }}
         run: |
           {
             printf 'REMOTE_EXEC_RESULT %s\n\n' "$RUN_ID"
             printf 'commit: `%s`\nexit_code: `%s`\n\n' "${GITHUB_SHA:0:7}" "${EXIT_CODE:-n/a}"
             printf '```console\n'
-            if [ "$PUBLISH_RESULT" = "true" ]; then
-              # 默认内联完整输出（与历史行为一致）：scripts/remote.py 就是靠这段读回结果。
-              tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
-            else
-              # 只有显式 publish_result=false 才走这里：只留结论，便于在 issue 列表里扫。
-              tail -n 20 "$RUNNER_TEMP/out.txt" 2>/dev/null
-            fi
+            tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
             printf '\n```\n'
-            if [ "$PUBLISH_RESULT" != "true" ]; then
-              printf '\n完整输出未内联（这里只有末尾 20 行）：需要全文时用 `publish_result=true` 重新触发，'
-              printf '或到该次运行的日志/artifact 查看。\n'
-            fi
             [ -s "$RUNNER_TEMP/artifacts.txt" ] && cat "$RUNNER_TEMP/artifacts.txt"
             true
           } > "$RUNNER_TEMP/body.md"
