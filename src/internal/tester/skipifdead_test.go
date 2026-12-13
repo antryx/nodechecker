@@ -2,6 +2,7 @@ package tester
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"strconv"
@@ -103,13 +104,25 @@ func startAlwaysOKProxy(t *testing.T) (host string, port int) {
 					w.WriteHeader(http.StatusOK)
 					return
 				}
-				conn, _, err := hj.Hijack()
+				conn, brw, err := hj.Hijack()
 				if err != nil {
 					return
 				}
+				defer conn.Close()
 				_, _ = conn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
-				_ = conn.Close()
-				return
+				// 建好隧道后必须继续扮演「目标服务器」：读掉请求头，
+				// 回一个 204 再关闭。若建完隧道立刻 Close，客户端会在
+				// 发出请求前就看到对端关闭，被判成「协议或密码不匹配」。
+				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				for {
+					req, reqErr := http.ReadRequest(brw.Reader)
+					if reqErr != nil {
+						return
+					}
+					_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, 1<<20))
+					_ = req.Body.Close()
+					_, _ = conn.Write([]byte("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"))
+				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 		}),
