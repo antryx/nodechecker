@@ -1,9 +1,7 @@
-
-
 // 独立探测程序：对每个节点直接请求 ChatGPT 相关端点，打印原始响应。
 // 不经过项目的判定逻辑，只做「原样观测」，用于验证别人的说法是否成立。
 //
-// 用法：go run probe_chatgpt_nodes.go
+// 用法：go build ./cmd/probe && ./probe
 package main
 
 import (
