@@ -2,8 +2,9 @@
 //
 // 前一轮（cmd/probe5）拿到 28 个节点共 22 种不同 difficulty，看起来像有区分度。
 // 但这有两个互斥解释：
-//   A. 分级：difficulty 反映该节点被 OpenAI 风控打的分，同一节点多次请求应当稳定在同一个数；
-//   B. 随机：difficulty 是每次 prepare 现抽的 PoW 难度参数，同一节点连续请求会变。
+//
+//	A. 分级：difficulty 反映该节点被 OpenAI 风控打的分，同一节点多次请求应当稳定在同一个数；
+//	B. 随机：difficulty 是每次 prepare 现抽的 PoW 难度参数，同一节点连续请求会变。
 //
 // 只有 A 成立，「difficulty 越小风险越高」才能用作生产里的分级依据。
 //
