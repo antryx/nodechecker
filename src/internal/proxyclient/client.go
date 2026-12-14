@@ -110,12 +110,12 @@ func New(rawConfig map[string]any, bucket *ratelimit.Bucket) (cli *Client, err e
 		DialContext: func(reqCtx context.Context, network, addr string) (net.Conn, error) {
 			return c.dialContext(reqCtx, addr)
 		},
-		ForceAttemptHTTP2:     forceH2,
-		DisableKeepAlives:     false,
-		Proxy:                 nil, // 严禁走本机系统代理环境变量
-		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   6,
-		IdleConnTimeout:       8 * time.Second,
+		ForceAttemptHTTP2:   forceH2,
+		DisableKeepAlives:   false,
+		Proxy:               nil, // 严禁走本机系统代理环境变量
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 6,
+		IdleConnTimeout:     8 * time.Second,
 		// Requests are bounded by their stage contexts or HTTPClient timeout.
 		// Fixed transport limits here would silently override configured longer timeouts.
 	}
