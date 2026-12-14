@@ -173,7 +173,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 // 不更改运行时的回退策略，也不将本提示作为阻断性错误。
 func checkNormalizedNegativeValues(res *Result, raw, effective *config.Config) {
 	values := []struct {
-		field string
+		field          string
 		raw, effective int
 	}{
 		{"inputs.sub_timeout_sec", raw.Inputs.SubTimeoutSec, effective.Inputs.SubTimeoutSec},
