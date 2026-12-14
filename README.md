@@ -67,7 +67,7 @@ inputs:
 - `-crash-log` 强制开启崩溃与运行日志
 - `-no-progress` 与 `-no-color` 分别关闭实时进度条与彩色输出（适合日志重定向或老旧终端）
 - `-version` 打印程序及内置 Mihomo 内核版本
-- `-validate -online` 会在静态校验之后额外实拉每个订阅，报告 HTTP 状态码、体积与可解析节点数（不加 `-online` 时完全不联网，空订阅或死链也可能显示「通过」）
+- `-validate -online` 会在静态校验之后额外实拉每个订阅，按正常运行的 URL 清理、UA 和 flag=meta 回退策略拉取，报告最后一次尝试的 HTTP 状态码、体积与可解析节点数（不加 `-online` 时完全不联网，空订阅或死链也可能显示「通过」）
 - `-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`）；`-list-platforms` 可查看全部 ID
 - 若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
 

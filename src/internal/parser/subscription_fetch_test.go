@@ -131,7 +131,10 @@ func TestProbeSubscriptionUsesRuntimeFallbacks(t *testing.T) {
 	})
 	t.Run("user agent fallback", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.UserAgent() == "v2rayN/7.16.2" { _, _ = w.Write([]byte(fetchTestYAML)); return }
+			if r.UserAgent() == "v2rayN/7.16.2" {
+				_, _ = w.Write([]byte(fetchTestYAML))
+				return
+			}
 			w.WriteHeader(http.StatusForbidden)
 		}))
 		defer srv.Close()
@@ -144,7 +147,10 @@ func TestProbeSubscriptionUsesRuntimeFallbacks(t *testing.T) {
 	})
 	t.Run("flag meta fallback", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Get("flag") == "meta" { _, _ = w.Write([]byte(fetchTestYAML)); return }
+			if r.URL.Query().Get("flag") == "meta" {
+				_, _ = w.Write([]byte(fetchTestYAML))
+				return
+			}
 			_, _ = w.Write([]byte("empty subscription"))
 		}))
 		defer srv.Close()

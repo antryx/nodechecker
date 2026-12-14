@@ -1,8 +1,8 @@
 package parser
 
 import (
-	"net/url"
 	"net/netip"
+	"net/url"
 	"strings"
 )
 

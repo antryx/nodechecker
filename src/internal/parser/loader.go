@@ -272,7 +272,7 @@ type ProbeResult struct {
 	Err        error
 }
 
-// ProbeSubscription 真实拉取一次订阅并解析，返回 HTTP 状态码 / 字节数 / 可解析节点数。
+// ProbeSubscription 按运行时策略拉取并解析订阅，返回最后一次尝试的 HTTP 状态码 / 字节数 / 节点数。
 // 与正常流程共用同一套拉取策略（超时、前置代理、UA、内网防护），所以它的结论就是运行时会看到的结果。
 func ProbeSubscription(subURL string, cfg config.InputsConfig) ProbeResult {
 	u := EnsureScheme(CleanURL(subURL))
