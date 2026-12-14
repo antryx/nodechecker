@@ -195,8 +195,8 @@ func checkInputs(res *Result, cfg *config.Config) {
 			res.add(LevelError, field, "订阅链接无法解析（内容已隐藏）", "检查链接中是否包含空格、中文引号或未转义字符")
 			continue
 		}
-		if parsed.Host == "" {
-			res.add(LevelError, field, "订阅链接缺少域名", "格式应为 https://域名/路径?参数")
+		if !validURLAuthority(parsed) {
+			res.add(LevelError, field, "订阅链接的域名或端口无效（内容已隐藏）", "检查域名与端口（1–65535）")
 		}
 		if parsed.Scheme != "http" && parsed.Scheme != "https" {
 			res.add(LevelWarn, field, fmt.Sprintf("订阅链接使用了非常规协议 %q", parsed.Scheme), "机场订阅一般为 https，请确认没有被改坏")
@@ -565,8 +565,16 @@ func looksLikeIP(s string) bool {
 }
 
 func looksLikeDoH(s string) bool {
-	l := strings.ToLower(strings.TrimSpace(s))
-	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "tls://") || strings.HasPrefix(l, "quic://")
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || !validURLAuthority(u) {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "tls", "quic":
+		return true
+	default:
+		return false
+	}
 }
 
 func onOff(b bool) string {
@@ -612,8 +620,20 @@ func levenshtein(a, b string) int {
 	return prev[len(rb)]
 }
 
+// validURLAuthority 检查 URL 的主机和显式端口；不输出可能包含凭据的 URL。
+func validURLAuthority(u *url.URL) bool {
+	if u == nil || u.Hostname() == "" {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		return err == nil && n > 0 && n <= 65535
+	}
+	return true
+}
+
 // validHTTPURL 校验探测地址，避免只匹配前缀并泄露 URL 参数。
 func validHTTPURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && validURLAuthority(u) && u.User == nil
 }
