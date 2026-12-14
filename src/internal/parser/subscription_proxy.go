@@ -103,8 +103,8 @@ func (p *pinnedSubscriptionProxy) RoundTrip(req *http.Request) (*http.Response, 
 		}
 		tr.CloseIdleConnections()
 		last = err
-		if req.Context().Err() != nil {
-			break
+		if err := req.Context().Err(); err != nil {
+			return nil, err
 		}
 	}
 	return nil, last

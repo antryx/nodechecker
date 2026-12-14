@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -330,7 +331,7 @@ func TestProxyConnectHeaderLimitAndCancellation(t *testing.T) {
 		want    string
 	}{
 		{"oversized", "HTTP/1.1 200 OK\r\nX-Fill: " + strings.Repeat("x", 70*1024), time.Second, "64 KiB"},
-		{"cancelled", "", 50 * time.Millisecond, "deadline"},
+		{"cancelled", "", 50 * time.Millisecond, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -363,8 +364,14 @@ func TestProxyConnectHeaderLimitAndCancellation(t *testing.T) {
 				resp.Body.Close()
 				t.Fatal("expected failure")
 			}
-			if !strings.Contains(err.Error(), tc.want) {
+			if tc.want != "" && !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("unexpected error: %v", err)
+			}
+			if tc.want == "" {
+				var netErr net.Error
+				if !errors.Is(err, context.DeadlineExceeded) && (!errors.As(err, &netErr) || !netErr.Timeout()) {
+					t.Errorf("expected timeout error: %v", err)
+				}
 			}
 			select {
 			case <-done:
