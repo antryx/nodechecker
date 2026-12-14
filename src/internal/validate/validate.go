@@ -141,6 +141,9 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		applyOverrides(cfg)
 	}
 
+	// 原始负值会被 Load.Normalize 静默修正；展示最终值时要包含 CLI 覆盖。
+	checkNormalizedNegativeValues(res, &probe, cfg)
+
 	// 规范化前的原值用于提示实际截断，运行时仍保持上限 3。
 	if probe.Advanced.Retry.MaxAttempts > 3 {
 		res.add(LevelWarn, "advanced.retry.max_attempts", fmt.Sprintf("尝试次数 %d 超过上限", probe.Advanced.Retry.MaxAttempts), "程序将按 3 次执行；建议设为 2")
@@ -164,6 +167,35 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		"导出模式：始终按来源拆分为独立 CSV",
 	)
 	return res
+}
+
+// 仅提示负值：零值可能有约定含义（例如 node_timeout_sec=0 表示不限时）。
+// 不更改运行时的回退策略，也不将本提示作为阻断性错误。
+func checkNormalizedNegativeValues(res *Result, raw, effective *config.Config) {
+	values := []struct {
+		field string
+		raw, effective int
+	}{
+		{"inputs.sub_timeout_sec", raw.Inputs.SubTimeoutSec, effective.Inputs.SubTimeoutSec},
+		{"network.concurrent", raw.Network.Concurrent, effective.Network.Concurrent},
+		{"network.speed_concurrent", raw.Network.SpeedConcurrent, effective.Network.SpeedConcurrent},
+		{"network.node_timeout_sec", raw.Network.NodeTimeoutSec, effective.Network.NodeTimeoutSec},
+		{"latency.ping_count", raw.Latency.PingCount, effective.Latency.PingCount},
+		{"latency.timeout_ms", raw.Latency.TimeoutMS, effective.Latency.TimeoutMS},
+		{"speedtest.download_mb", raw.SpeedTest.DownloadMB, effective.SpeedTest.DownloadMB},
+		{"speedtest.timeout_sec", raw.SpeedTest.TimeoutSec, effective.SpeedTest.TimeoutSec},
+		{"speedtest.streams", raw.SpeedTest.Streams, effective.SpeedTest.Streams},
+		{"unlock.concurrent", raw.Unlock.Concurrent, effective.Unlock.Concurrent},
+		{"unlock.timeout_sec", raw.Unlock.TimeoutSec, effective.Unlock.TimeoutSec},
+		{"unlock.retries", raw.Unlock.Retries, effective.Unlock.Retries},
+		{"advanced.retry.max_attempts", raw.Advanced.Retry.MaxAttempts, effective.Advanced.Retry.MaxAttempts},
+		{"advanced.debug_log_max_per_node", raw.Advanced.DebugLogMaxPerNode, effective.Advanced.DebugLogMaxPerNode},
+	}
+	for _, v := range values {
+		if v.raw < 0 {
+			res.add(LevelWarn, v.field, fmt.Sprintf("配置文件中的负值 %d 会被规范化；当前实际值为 %d（含命令行覆盖）", v.raw, v.effective), "确认配置是否为笔误；需要时改为有效值")
+		}
+	}
 }
 
 func checkInputs(res *Result, cfg *config.Config) {
