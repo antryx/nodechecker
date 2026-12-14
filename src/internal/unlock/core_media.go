@@ -637,6 +637,17 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 	}
 	defer resp.Body.Close()
 
+	// CheckRedirect returns ErrUseLastResponse for unsafe locations, so
+	// resp.Request still refers to Netflix. Inspect Location itself before
+	// classifying the response as an ordinary HTTP error.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		if location, locationErr := resp.Location(); locationErr == nil && !isNetflixHTTPSURL(location) {
+			p.code = "foreign_redirect"
+			p.err = fmt.Errorf("Netflix 重定向到其他站点，无法确认可用性")
+			return p
+		}
+	}
+
 	finalURL := ""
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
