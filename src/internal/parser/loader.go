@@ -295,22 +295,30 @@ func fetchWithPolicyStatus(subURL, ua string, timeoutSec int, proxyStr string, p
 	}
 	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
+	var roundTripper http.RoundTripper = transport
 	if provider {
+		if strings.TrimSpace(proxyStr) != "" {
+			return nil, fmt.Errorf("自动展开 provider 不支持前置代理：无法验证最终拨号地址")
+		}
 		transport.DialContext = dialPublicProvider
+	} else if strings.TrimSpace(proxyStr) != "" {
+		pURL, err := parseSubscriptionProxy(proxyStr)
+		if err != nil {
+			return nil, err
+		}
+		if allowPrivate {
+			// Explicit opt-out: proxy resolves the destination as before.
+			transport.Proxy = http.ProxyURL(pURL)
+		} else {
+			roundTripper = &pinnedSubscriptionProxy{proxy: pURL, lookup: net.DefaultResolver.LookupNetIP}
+		}
 	} else {
 		transport.DialContext = dialSubscriptionTarget(allowPrivate)
-	}
-	if strings.TrimSpace(proxyStr) != "" {
-		pURL, err := url.Parse(strings.TrimSpace(proxyStr))
-		if err != nil {
-			return nil, fmt.Errorf("sub_proxy 地址不合法: %w", err)
-		}
-		transport.Proxy = http.ProxyURL(pURL)
 	}
 
 	client := &http.Client{
 		Timeout:   time.Duration(timeoutSec) * time.Second,
-		Transport: transport,
+		Transport: roundTripper,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("订阅重定向次数过多")
@@ -363,9 +371,35 @@ func validateFetchURL(raw string) error {
 	return nil
 }
 
+// Reserved and transition networks that IsGlobalUnicast alone does not reject.
+var subscriptionBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
 func isPublicProviderIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsMulticast() && !ip.IsUnspecified() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && !netip.MustParsePrefix("198.18.0.0/15").Contains(ip)
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, prefix := range subscriptionBlockedPrefixes {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 func dialPublicProvider(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
@@ -398,7 +432,7 @@ func dialPublicProvider(ctx context.Context, network, address string) (net.Conn,
 
 // isPublicOrLoopbackIP 判断订阅目标地址是否允许拨号：公网地址，或本机回环（127.0.0.1 / ::1）。
 // 回环放行是为了兼容「订阅就放在本机面板上」（如 http://127.0.0.1:9090/sub），
-// 但它不构成 SSRF 风险；链路本地（含 169.254.169.254 云元数据）、私网、CGNAT、保留段一律拒绝。
+// 回环允许访问本机服务，必须信任用户输入的订阅；链路本地、私网等地址默认拒绝。
 func isPublicOrLoopbackIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	return ip.IsValid() && (ip.IsLoopback() || isPublicProviderIP(ip))
@@ -421,7 +455,6 @@ func dialSubscriptionTarget(allowPrivate bool) func(ctx context.Context, network
 		if err != nil {
 			return nil, err
 		}
-		// 目标经 DNS 前置代理时会解析到代理地址，这里同样只校验一次；代理自己做最终拨号。
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("订阅地址无可用 IP")
 		}

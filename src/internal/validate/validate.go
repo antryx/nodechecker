@@ -263,7 +263,7 @@ func checkInputs(res *Result, cfg *config.Config) {
 			"机场订阅在国内网络下常常需要 10 秒以上，建议 20~30")
 	}
 	if in.SubProxy != "" {
-		if p, err := url.Parse(in.SubProxy); err != nil || p.Host == "" {
+		if err := parser.ValidateSubscriptionProxy(in.SubProxy); err != nil {
 			res.add(LevelError, "inputs.sub_proxy", fmt.Sprintf("前置代理地址不合法: %s", redact.Text(in.SubProxy)),
 				"格式应为 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891")
 		}

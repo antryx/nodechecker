@@ -31,7 +31,10 @@ inputs:
   sub_user_agent: "clash.meta/v1.19.34"
   # 拉取订阅超时时间（秒）
   sub_timeout_sec: 25
-  # 拉取远程订阅时使用的本地前置代理（如订阅域名被墙可填 "http://127.0.0.1:7890"，留空则直连拉取）
+  # 拉取远程订阅时使用的可信前置代理（如 "http://127.0.0.1:7890"，留空则直连拉取）
+  # 默认本地解析目标并校验/固定 IP，再交给代理连接；DNS 可能暴露于本地网络，依赖代理遵守目标地址。
+  # HTTP(S) 代理必须支持 CONNECT 到订阅目标端口（包括明文 HTTP 的 80 端口）。
+  # allow_private_hosts=true 时不做目标 IP 拦截，恢复由代理解析；自动展开 provider 不支持前置代理。
   sub_proxy: ""
   # 若 Clash YAML 中包含 proxy-providers 远程订阅集合，是否自动展开拉取
   expand_providers: true
