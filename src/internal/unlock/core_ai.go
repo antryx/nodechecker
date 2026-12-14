@@ -162,11 +162,11 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 		err  error
 	}
 	ch := make(chan complianceResp, 1)
-	go func() {
+	goSafeSend(ch, complianceResp{err: fmt.Errorf("合规探测异常")}, func() complianceResp {
 		cli := e.NewClient(3)
 		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
-		ch <- complianceResp{code: code, body: body, err: err}
-	}()
+		return complianceResp{code: code, body: body, err: err}
+	})
 	traceRegion, traceErr := e.getChatGPTTrace(ctx)
 	resp := <-ch
 	if resp.err != nil {
@@ -516,7 +516,7 @@ func isTimeoutErr(err error) bool {
 //   - ×：OpenAI 明确返回不支持国家/地区、合规国家在不支持名单或明确 IP/代理限制。
 func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 	regCh := make(chan chatGPTRegionEvidence, 1)
-	go func() { regCh <- env.assessChatGPTRegion(ctx) }()
+	goSafeSend(regCh, chatGPTRegionEvidence{reason: "request_error", err: fmt.Errorf("地区探测异常")}, func() chatGPTRegionEvidence { return env.assessChatGPTRegion(ctx) })
 	web := env.assessChatGPTWeb(ctx)
 	reg := <-regCh
 
@@ -624,7 +624,7 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 // Play Integrity / App Attest 设备校验。CSV 按用户关心的访问结果显示为 √。
 func detectChatGPTMobile(ctx context.Context, env *SharedEnv, statusURL string, headers map[string]string) Result {
 	regCh := make(chan chatGPTRegionEvidence, 1)
-	go func() { regCh <- env.assessChatGPTRegion(ctx) }()
+	goSafeSend(regCh, chatGPTRegionEvidence{reason: "request_error", err: fmt.Errorf("地区探测异常")}, func() chatGPTRegionEvidence { return env.assessChatGPTRegion(ctx) })
 
 	cli := env.NewClient(3)
 	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, statusURL, headers, nil, 64*1024)
@@ -691,13 +691,14 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 	}
 	ch := make(chan probeItem, len(targets))
 	for i, target := range targets {
-		go func(idx int, target string) {
+		idx, target := i, target
+		goSafeSend(ch, probeItem{idx: idx, o: geminiInconclusive("request_error", fmt.Errorf("页面探测异常"))}, func() probeItem {
 			o := probeGeminiPage(waveCtx, env, target)
 			if waveCtx.Err() != nil && ctx.Err() == nil && o.result.Reason == "request_error" && !o.conclusive {
 				o = geminiInconclusive("skipped", nil)
 			}
-			ch <- probeItem{idx: idx, o: o}
-		}(i, target)
+			return probeItem{idx: idx, o: o}
+		})
 	}
 	ordered := make([]geminiPageOutcome, len(targets))
 	var grace *time.Timer

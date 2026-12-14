@@ -206,14 +206,19 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 				conv["down"] = down
 			}
 			if ports, ok := m["server_ports"]; ok {
-				conv["ports"] = ports
+				if value, first := singBoxPortRanges(ports); value != "" {
+					conv["ports"] = value
+					if ToIntPort(conv["port"]) == 0 {
+						conv["port"] = first
+					}
+				}
 			}
 
 		case "tuic":
 			conv["type"] = "tuic"
 			conv["uuid"] = m["uuid"]
 			conv["password"] = m["password"]
-			if cc := strField(m, "congestion_controller"); cc != "" {
+			if cc := strField(m, "congestion_control", "congestion_controller"); cc != "" {
 				conv["congestion-controller"] = cc
 			}
 			if urm := strField(m, "udp_relay_mode"); urm != "" {
@@ -432,12 +437,8 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 				}
 				if ech, ok := tlsMap["ech"].(map[string]any); ok && ToBool(ech["enabled"]) {
 					echOpts := map[string]any{"enable": true}
-					if cfg, ok := ech["config"].(string); ok && cfg != "" {
+					if cfg := singBoxECHConfig(ech["config"]); cfg != "" {
 						echOpts["config"] = cfg
-					} else if cfgList, ok := ech["config"].([]any); ok && len(cfgList) > 0 {
-						if s, ok := cfgList[0].(string); ok && s != "" {
-							echOpts["config"] = s
-						}
 					}
 					if qsn := strField(ech, "query_server_name"); qsn != "" {
 						echOpts["query-server-name"] = qsn
@@ -454,6 +455,32 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 		}
 	}
 	return res
+}
+
+// singBoxPortRanges 转换 Listable 端口及冒号范围到 Mihomo 的逗号/连字符格式。
+func singBoxPortRanges(value any) (string, int) {
+	var parts []string
+	switch v := value.(type) {
+	case []any:
+		for _, x := range v { parts = append(parts, fmt.Sprint(x)) }
+	case []string:
+		parts = append(parts, v...)
+	case string:
+		parts = strings.Split(v, ",")
+	default:
+		return "", 0
+	}
+	var result []string
+	first := 0
+	for _, item := range parts {
+		item = strings.TrimSpace(strings.ReplaceAll(item, ":", "-"))
+		bounds := strings.Split(item, "-")
+		if len(bounds) < 1 || len(bounds) > 2 { return "", 0 }
+		lo, err := strconv.Atoi(bounds[0]); if err != nil || lo < 1 || lo > 65535 { return "", 0 }
+		if len(bounds) == 2 { hi, err := strconv.Atoi(bounds[1]); if err != nil || hi < lo || hi > 65535 { return "", 0 } }
+		if first == 0 { first = lo }; result = append(result, item)
+	}
+	return strings.Join(result, ","), first
 }
 
 func invalidOutbound(m map[string]any, typ string, i int) map[string]any {

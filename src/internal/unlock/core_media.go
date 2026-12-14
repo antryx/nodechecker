@@ -239,15 +239,16 @@ func probeNetflixWave(ctx context.Context, env *SharedEnv, pool []netflixTitleSp
 	}
 	ch := make(chan indexedProbe, len(pool))
 	for i, spec := range pool {
-		go func(idx int, spec netflixTitleSpec) {
+		idx, spec := i, spec
+		goSafeSend(ch, indexedProbe{idx: idx, p: netflixTitleProbe{spec: spec, code: "neterr", err: fmt.Errorf("Netflix 探测异常")}}, func() indexedProbe {
 			p := probeNetflixTitle(waveCtx, cli, spec)
 			redirectMu.Lock()
 			if p.region == "" && redirectRegion != "" {
 				p.region, p.regionSource = redirectRegion, "netflix_redirect"
 			}
 			redirectMu.Unlock()
-			ch <- indexedProbe{idx: idx, p: p}
-		}(i, spec)
+			return indexedProbe{idx: idx, p: p}
+		})
 	}
 	out := make([]netflixTitleProbe, len(pool))
 	for i := range out {
@@ -560,7 +561,8 @@ func netflixBufferVerdict(buf []byte, id string, httpCode int, truncated, final 
 		return "pending", 0, strongPlay, 0, false
 	}
 
-	if (httpCode == http.StatusNotFound || httpCode == http.StatusForbidden) && (final || headEnd >= 0 || len(buf) >= 128*1024) {
+	if (httpCode == http.StatusNotFound && (final || headEnd >= 0 || len(buf) >= 128*1024)) ||
+		(httpCode == http.StatusForbidden && (final || len(buf) >= 128*1024)) {
 		if httpCode == http.StatusNotFound {
 			return "http_404", http.StatusNotFound, false, min(len(buf), max(headEnd, 0)), true
 		}

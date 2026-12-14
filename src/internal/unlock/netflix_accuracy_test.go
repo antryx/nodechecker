@@ -410,3 +410,16 @@ func TestNetflixWaveCanceledSiblingsAreSkippedNotNetErr(t *testing.T) {
 		t.Fatalf("skipped siblings must not produce request_error: %s %v", reason, cause)
 	}
 }
+
+func TestNetflix403ReadsPastHeadForSplitMarker(t *testing.T) {
+	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "<html><head></head>")
+		w.(http.Flusher).Flush()
+		time.Sleep(50 * time.Millisecond)
+		_, _ = io.WriteString(w, "<body>nsez-403</body></html>")
+	})
+	defer cleanup()
+	p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id:"70143836"})
+	if p.code != "nsez_403" || p.status != http.StatusForbidden { t.Fatalf("split marker missed: %+v", p) }
+}

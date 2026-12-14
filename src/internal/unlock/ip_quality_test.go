@@ -3,6 +3,7 @@ package unlock
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -748,5 +749,26 @@ func TestCheckIsBogonExtendedAndLargeRIPEStatResponse(t *testing.T) {
 	cli := &http.Client{Transport: tr}
 	if c, n, _ := queryRIPEStatWHOIS(context.Background(), cli, "198.51.100.1"); c != "US" || n != "LARGE-US" {
 		t.Fatalf("large WHOIS response >64KB failed: got (%q, %q)", c, n)
+	}
+}
+
+func TestIPAPIDoesNotEraseIPInfoFields(t *testing.T) {
+	for _, apiFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("apiFirst=%v", apiFirst), func(t *testing.T) {
+			tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Host {
+				case "ipinfo.test":
+					if apiFirst { time.Sleep(100*time.Millisecond) }
+					_, _ = io.WriteString(w, `{"ip":"203.0.113.123","org":"AS123 Example Org","hostname":"ptr.example"}`)
+				case "ipapi.test":
+					if !apiFirst { time.Sleep(100*time.Millisecond) }
+					_, _ = io.WriteString(w, `{"status":"success","query":"203.0.113.123","org":"","reverse":"","isp":""}`)
+				default: w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			env := &SharedEnv{BaseTransport:tr, IPApiURL:"https://ipapi.test/json", IPHTTPSURL:"https://ipinfo.test/json"}
+			p := env.buildIPProfile(context.Background())
+			if p.OrgName != "Example Org" || p.ReverseDNS != "ptr.example" || p.ISPName != "Example Org" { t.Fatalf("fields lost: %+v", p) }
+		})
 	}
 }

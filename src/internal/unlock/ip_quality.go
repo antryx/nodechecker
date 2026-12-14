@@ -333,6 +333,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 					defer close(entry.done)
 					defer func() {
 						if recovered := recover(); recovered != nil {
+							ipProfileCache.CompareAndDelete(cacheKey, entry)
 							reportSubtaskPanic(recovered)
 						}
 					}()
@@ -421,7 +422,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 
 	// 数据源 1：my.ippure.com/v1/info（走节点出口自查：获取 isResidential、isBroadcast、fraudScore、ASN）
 	wg.Add(1)
-	go func() {
+	goSafe(func() {
 		defer wg.Done()
 		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://my.ippure.com/v1/info", map[string]string{
 			"Accept": "application/json",
@@ -469,7 +470,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			p.RawBroadcast = *res.IsBroadcast
 			p.HasRawBcast = true
 		}
-	}()
+	})
 
 	// 数据源 2：ip-api.com（含 reverse 反向域名 PTR、isp、org、mobile、proxy、hosting）
 	// 端点可通过 UnlockConfig.IPApiURL 覆盖（如付费 Pro HTTPS 端点），默认免费明文 HTTP。
@@ -478,7 +479,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		apiURL = config.DefaultIPAPIURL
 	}
 	wg.Add(1)
-	go func() {
+	goSafe(func() {
 		defer wg.Done()
 		if initialIP != "" && ipapiCoolingDown(initialIP) {
 			return
@@ -542,13 +543,14 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 				p.ASOrg = strings.TrimSpace(res.AS[idx+1:])
 			}
 		}
-		p.ISPName = strings.TrimSpace(res.ISP)
-		p.OrgName = strings.TrimSpace(res.Org)
-		p.ReverseDNS = strings.ToLower(strings.TrimSpace(res.Reverse))
+		// ip-api 的非空字段优先于 ipinfo；空值不能抹掉先到的伴生源。
+		if value := strings.TrimSpace(res.ISP); value != "" { p.ISPName = value }
+		if value := strings.TrimSpace(res.Org); value != "" { p.OrgName = value }
+		if value := strings.ToLower(strings.TrimSpace(res.Reverse)); value != "" { p.ReverseDNS = value }
 		p.RawMobile = res.Mobile
 		p.RawHosting = res.Hosting
 		p.RawProxy = res.Proxy
-	}()
+	})
 
 	// 数据源 2b：ipinfo.io（免费 HTTPS 伴生源，约 5 万次/月，无需 key）
 	// 与 ip-api 并发双查，互相印证；响应缺 ip/country/org 视为本源无数据，不影响 ip-api 结果。
@@ -568,7 +570,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 		if enabled {
 			wg.Add(1)
-			go func() {
+			goSafe(func() {
 				defer wg.Done()
 				code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, ipInfoURL, map[string]string{
 					"Accept": "application/json",
@@ -628,14 +630,15 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 						}
 					}
 				}
-			}()
+			})
 		}
 	}
 
 	// 数据源 3：RIPEstat 全球 RIR 官方分配资料 WHOIS（若已知 LandingIP，直接并发拉取权威登记国与网段持有机构）
 	if initialIP != "" {
 		wg.Add(1)
-		go func(targetIP string) {
+		goSafe(func() {
+			targetIP := initialIP
 			defer wg.Done()
 			wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, e.RootCtx, cli, targetIP)
 			if wCountry == "" && wNet == "" && wDescr == "" {
@@ -647,11 +650,12 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			p.WHOISCountry = wCountry
 			p.WHOISNetName = wNet
 			p.WHOISDescr = wDescr
-		}(initialIP)
+		})
 
 		// 数据源 4：Scamalytics 欺诈分兜底（与前置源并发，避免阻塞额外一轮超时）
 		wg.Add(1)
-		go func(targetIP string) {
+		goSafe(func() {
+			targetIP := initialIP
 			defer wg.Done()
 			sc := queryScamalyticsScore(ctx, cli, targetIP)
 			if sc < 0 {
@@ -660,7 +664,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			mu.Lock()
 			scamScore = sc
 			mu.Unlock()
-		}(initialIP)
+		})
 	}
 
 	wg.Wait()
@@ -790,7 +794,11 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 		if sharedCtx == nil {
 			sharedCtx = context.Background()
 		}
-		go func() {
+		goSafe(func() {
+			defer func() {
+				if !entry.ok { ripeWHOISCache.CompareAndDelete(key, entry) }
+				close(entry.done)
+			}()
 			qctx, cancel := context.WithTimeout(sharedCtx, 7*time.Second)
 			defer cancel()
 			if isProdProxyClient(cli) {
@@ -804,11 +812,7 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 				entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, cli, ip)
 			}
 			entry.ok = entry.country != "" || entry.netname != "" || entry.descr != ""
-			if !entry.ok {
-				ripeWHOISCache.CompareAndDelete(key, entry)
-			}
-			close(entry.done)
-		}()
+		})
 	}
 	select {
 	case <-entry.done:

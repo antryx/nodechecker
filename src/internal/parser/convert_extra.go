@@ -2,6 +2,8 @@ package parser
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -435,8 +437,7 @@ func parseECHParam(raw string) map[string]any {
 		return map[string]any{"enable": true}
 	}
 	// Xray DNS 格式: "<query-domain>+<doh-or-dns-url>"
-	if strings.Contains(raw, "+") {
-		domain, _, _ := strings.Cut(raw, "+")
+	if domain, resolver, ok := strings.Cut(raw, "+"); ok && strings.Contains(resolver, "://") {
 		domain = strings.TrimSpace(domain)
 		opts := map[string]any{"enable": true}
 		if domain != "" && !strings.Contains(domain, "://") {
@@ -453,6 +454,26 @@ func parseECHParam(raw string) map[string]any {
 		"enable": true,
 		"config": raw,
 	}
+}
+
+// sing-box 的 ECH config 支持 PEM 文本或分行数组；Mihomo 接受 Base64 DER。
+func singBoxECHConfig(value any) string {
+	var text string
+	switch v := value.(type) {
+	case string:
+		text = v
+	case []any:
+		var lines []string
+		for _, item := range v { if s, ok := item.(string); ok { lines = append(lines, s) } }
+		text = strings.Join(lines, "\n")
+	case []string:
+		text = strings.Join(v, "\n")
+	}
+	text = strings.TrimSpace(text)
+	if block, _ := pem.Decode([]byte(text)); block != nil {
+		return base64.StdEncoding.EncodeToString(block.Bytes)
+	}
+	return text
 }
 
 // buildXhttpOptsFromQuery 将 XHTTP/SplitHTTP 分享链接的 query 与 extra JSON 转为 Mihomo xhttp-opts
