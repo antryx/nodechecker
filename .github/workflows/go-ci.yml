@@ -1,10 +1,15 @@
 name: Go CI
+run-name: ${{ inputs.dispatch_id && format('REMOTE_EXEC {0}', inputs.dispatch_id) || github.workflow }}
 
 on:
   workflow_dispatch:
     inputs:
       extra_command:
         description: "可选：在 src/ 下执行的任意命令（填了则只跑它，跳过常规 CI 步骤）"
+        required: false
+        type: string
+      dispatch_id:
+        description: "远程执行唯一标识（由工具生成）"
         required: false
         type: string
       artifact_paths:

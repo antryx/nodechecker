@@ -27,6 +27,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 
 WORKFLOW = os.environ.get("NC_WORKFLOW", "go-ci.yml")
 ISSUE_MARK = "REMOTE_EXEC_RESULT"
@@ -87,10 +88,11 @@ def ensure_branch_exists(branch):
     )
 
 
-def dispatch(command, artifact, timeout_min, branch):
+def dispatch(command, artifact, timeout_min, branch, dispatch_id):
     args = [
         "workflow", "run", WORKFLOW, "--ref", branch,
         "-f", f"extra_command={command}",
+        "-f", f"dispatch_id={dispatch_id}",
     ]
     if artifact:
         args += ["-f", f"artifact_paths={','.join(artifact)}"]
@@ -99,18 +101,24 @@ def dispatch(command, artifact, timeout_min, branch):
         sys.exit(f"dispatch 失败：{r.stderr.strip()}")
 
 
-def latest_run_id(before_ids):
-    """找到刚触发的 run：取最新一条不在 before_ids 里的。"""
-    for _ in range(30):
-        r = gh("run", "list", "--workflow=" + WORKFLOW, "--limit", "10",
-               "--json", "databaseId,createdAt")
+def latest_run_id(branch, dispatch_id):
+    """Match the random dispatch marker, never an unrelated concurrent run."""
+    title = f"REMOTE_EXEC {dispatch_id}"
+    for _ in range(60):
+        r = gh("run", "list", "--workflow=" + WORKFLOW, "--branch", branch,
+               "--limit", "100", "--json", "databaseId,displayTitle,event,headBranch")
         if r.returncode == 0:
             runs = json.loads(r.stdout or "[]")
-            for run in runs:
-                if run["databaseId"] not in before_ids:
-                    return run["databaseId"]
+            matches = [run["databaseId"] for run in runs
+                       if run.get("displayTitle") == title
+                       and run.get("event") == "workflow_dispatch"
+                       and run.get("headBranch") == branch]
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                sys.exit("多个 run 使用了同一标识，拒绝选择")
         time.sleep(2)
-    sys.exit("找不到刚触发的 run")
+    sys.exit("找不到带唯一标识的 run（确认 workflow 支持 dispatch_id）")
 
 
 def wait_run(run_id, quiet=False):
@@ -139,7 +147,7 @@ def find_result_issue(run_id):
                "--limit", "10", "--json", "number,title")
         if r.returncode == 0:
             for it in json.loads(r.stdout or "[]"):
-                if pat in it["title"]:
+                if pat == it["title"]:
                     return it["number"]
         time.sleep(3)
     return None
@@ -215,12 +223,6 @@ def main():
     if not inner:
         sys.exit("缺少命令参数")
 
-    before = set()
-    r = gh("run", "list", "--workflow=" + WORKFLOW, "--limit", "10",
-           "--json", "databaseId")
-    if r.returncode == 0:
-        before = {x["databaseId"] for x in json.loads(r.stdout or "[]")}
-
     branch, origin = resolve_branch(ns.branch)
     print(f"→ 分支：{branch}（来源：{origin}）", file=sys.stderr)
     if ns.dry_run:
@@ -228,8 +230,9 @@ def main():
         return
     ensure_branch_exists(branch)
     print(f"→ 派发：{inner}", file=sys.stderr)
-    dispatch(inner, ns.artifact, ns.timeout_min, branch)
-    run_id = latest_run_id(before)
+    dispatch_id = uuid.uuid4().hex
+    dispatch(inner, ns.artifact, ns.timeout_min, branch, dispatch_id)
+    run_id = latest_run_id(branch, dispatch_id)
     print(f"→ run {run_id}", file=sys.stderr)
     conclusion = wait_run(run_id)
     print(f"→ 结论：{conclusion}", file=sys.stderr)

@@ -962,6 +962,14 @@ func ParseWireGuardURI(link string) map[string]any {
 	}
 
 	q := u.Query()
+	// Base64 keys often appear unescaped in sharing URLs: Query converts '+' to space.
+	for _, key := range []string{"privatekey", "private_key", "secretkey", "publickey", "public_key", "pub", "presharedkey", "pre_shared_key", "psk", "reserved"} {
+		if values, ok := q[key]; ok {
+			for i := range values {
+				values[i] = strings.ReplaceAll(values[i], " ", "+")
+			}
+		}
+	}
 	privKey := ""
 	if u.User != nil {
 		privKey = u.User.Username()
@@ -1014,11 +1022,18 @@ func ParseWireGuardURI(link string) map[string]any {
 
 	if res := q.Get("reserved"); res != "" {
 		var reserved []int
-		for p := range strings.SplitSeq(res, ",") {
-			// 处理可能的 URL 编码
-			if i, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
-				reserved = append(reserved, i)
+		if strings.Contains(res, ",") {
+			for p := range strings.SplitSeq(res, ",") {
+				if i, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
+					reserved = append(reserved, i)
+				}
 			}
+		} else if decoded, err := decodeBase64Bytes([]byte(res)); err == nil && len(decoded) == 3 {
+			for _, b := range decoded {
+				reserved = append(reserved, int(b))
+			}
+		} else if i, err := strconv.Atoi(strings.TrimSpace(res)); err == nil {
+			reserved = append(reserved, i)
 		}
 		if len(reserved) > 0 {
 			node["reserved"] = reserved

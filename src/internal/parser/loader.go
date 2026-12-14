@@ -123,8 +123,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 	}
 
 	// 3. 配置文件中手动填写的单行节点（合并为一个分组）
-	if len(cfg.ManualNodes) > 0 {
-		joined := strings.Join(cfg.ManualNodes, "\n")
+	if joined := strings.Join(cfg.ManualNodes, "\n"); strings.TrimSpace(joined) != "" {
 		g := SourceGroup{Kind: "manual", Source: "manual_nodes", Alias: cfg.SourceNames["manual_nodes"]}
 		entries, err := ParseContentOrderPreserving([]byte(joined), "manual_nodes", cfg.ExpandProviders, fetcher)
 		if err != nil {
@@ -588,7 +587,7 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	// 4. 混合内容：顶级 proxies: 块与块外分享链接交错（例如订阅里同时贴了 Clash 片段和 v2ray 链接，
 	//    或文件尾部混进一批 ss:// 链接导致整份内容不再是合法 YAML）。
 	//    严格按文档顺序分段解析，块内节点与块外链接都不丢。
-	if bytes.Contains(data, []byte("proxies:")) {
+	if hasTopLevelProxies(data) {
 		if mixed := parseMixedProxiesAndLinks(data, source); len(mixed) > 0 {
 			return mixed, nil
 		}
@@ -606,6 +605,19 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	}
 
 	return nil, fmt.Errorf("未能识别订阅内容格式")
+}
+
+// A comment or scalar mentioning proxies: is not a top-level proxies block.
+func hasTopLevelProxies(data []byte) bool {
+	found := false
+	forEachLine(data, func(line []byte) bool {
+		if bytes.HasPrefix(line, []byte("proxies:")) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 // parseMixedProxiesAndLinks 按文档顺序解析「Clash proxies: 块 + 块外分享链接」交错混排的内容。
@@ -741,7 +753,7 @@ func looksLikeNodeLine(raw []byte) bool {
 	if len(line) == 0 {
 		return false
 	}
-	if idx := bytes.Index(line, []byte("://")); idx > 0 && isValidSchemePrefix(string(line[:idx])) {
+	if idx := bytes.Index(line, []byte("://")); idx > 0 && !bytes.ContainsAny(line, " \t") && isValidSchemePrefix(string(line[:idx])) {
 		return true
 	}
 	if line[0] == '{' && line[len(line)-1] == '}' {
@@ -1232,6 +1244,16 @@ func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {
 	}
 	typ := strings.ToLower(strings.TrimSpace(toString(n["type"])))
 	srv := formatHostPort(toString(n["server"]), toString(n["port"]))
+	if typ == "wireguard" && (strField(n, "server") == "" || ToIntPort(n["port"]) <= 0) {
+		if peers, ok := n["peers"].([]any); ok {
+			for _, peer := range peers {
+				if pm, ok := peer.(map[string]any); ok && strField(pm, "server") != "" && ToIntPort(pm["port"]) > 0 && ToIntPort(pm["port"]) <= 65535 {
+					srv = formatHostPort(strField(pm, "server"), toString(pm["port"]))
+					break
+				}
+			}
+		}
+	}
 	if name == "" {
 		name = fmt.Sprintf("%s-%s", typ, srv)
 		n["name"] = name

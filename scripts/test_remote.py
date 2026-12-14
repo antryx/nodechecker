@@ -55,5 +55,25 @@ class ArtifactSafetyTest(unittest.TestCase):
                 os.chdir(old)
 
 
+class RemoteIdentityTest(unittest.TestCase):
+    def test_concurrent_runs_are_matched_by_nonce_branch_and_event(self):
+        import json
+        runs = [
+            {"databaseId": 1, "displayTitle": "REMOTE_EXEC other", "event": "workflow_dispatch", "headBranch": "branch"},
+            {"databaseId": 2, "displayTitle": "REMOTE_EXEC token", "event": "push", "headBranch": "branch"},
+            {"databaseId": 3, "displayTitle": "REMOTE_EXEC token", "event": "workflow_dispatch", "headBranch": "other"},
+            {"databaseId": 4, "displayTitle": "REMOTE_EXEC token", "event": "workflow_dispatch", "headBranch": "branch"},
+        ]
+        with mock.patch.object(remote, "gh", return_value=mock.Mock(returncode=0, stdout=json.dumps(runs))):
+            self.assertEqual(remote.latest_run_id("branch", "token"), 4)
+
+    def test_duplicate_marker_fails_closed(self):
+        import json
+        item = {"databaseId": 1, "displayTitle": "REMOTE_EXEC token", "event": "workflow_dispatch", "headBranch": "branch"}
+        with mock.patch.object(remote, "gh", return_value=mock.Mock(returncode=0, stdout=json.dumps([item, item]))):
+            with self.assertRaises(SystemExit):
+                remote.latest_run_id("branch", "token")
+
+
 if __name__ == "__main__":
     unittest.main()
