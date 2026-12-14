@@ -323,57 +323,136 @@ func TestPinnedProxyRejectsDNSRebindingOnRedirect(t *testing.T) {
 }
 
 func TestProxyConnectHeaderLimitAndCancellation(t *testing.T) {
-	for _, tc := range []struct { name string; payload string; timeout time.Duration; want string }{
+	for _, tc := range []struct {
+		name    string
+		payload string
+		timeout time.Duration
+		want    string
+	}{
 		{"oversized", "HTTP/1.1 200 OK\r\nX-Fill: " + strings.Repeat("x", 70*1024), time.Second, "64 KiB"},
 		{"cancelled", "", 50 * time.Millisecond, "deadline"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			defer ln.Close()
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
 				c, err := ln.Accept()
-				if err != nil { return }
+				if err != nil {
+					return
+				}
 				defer c.Close()
-				if _, err = http.ReadRequest(bufio.NewReader(c)); err != nil { return }
-				if tc.payload != "" { _, _ = io.WriteString(c, tc.payload) }
+				if _, err = http.ReadRequest(bufio.NewReader(c)); err != nil {
+					return
+				}
+				if tc.payload != "" {
+					_, _ = io.WriteString(c, tc.payload)
+				}
 				_, _ = io.Copy(io.Discard, c)
 			}()
-			lookup := func(context.Context, string, string) ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil }
+			lookup := func(context.Context, string, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+			}
 			client := &http.Client{Transport: testPinnedProxy(t, "http://"+ln.Addr().String(), lookup), Timeout: tc.timeout}
 			resp, err := client.Get("http://public.example/sub")
-			if err == nil { resp.Body.Close(); t.Fatal("expected failure") }
-			if !strings.Contains(err.Error(), tc.want) { t.Errorf("unexpected error: %v", err) }
-			select { case <-done: case <-time.After(2*time.Second): t.Fatal("proxy connection not closed") }
+			if err == nil {
+				resp.Body.Close()
+				t.Fatal("expected failure")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("unexpected error: %v", err)
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("proxy connection not closed")
+			}
 		})
 	}
 }
 
 func TestExplicitLANProxyAccepted(t *testing.T) {
 	addrs, err := net.InterfaceAddrs()
-	if err != nil { t.Skip(err) }
+	if err != nil {
+		t.Skip(err)
+	}
 	var ln net.Listener
 	for _, addr := range addrs {
 		p, err := netip.ParsePrefix(addr.String())
-		if err != nil || !p.Addr().Is4() || !p.Addr().IsPrivate() { continue }
+		if err != nil || !p.Addr().Is4() || !p.Addr().IsPrivate() {
+			continue
+		}
 		ln, err = net.Listen("tcp", net.JoinHostPort(p.Addr().String(), "0"))
-		if err == nil { break }
+		if err == nil {
+			break
+		}
 	}
-	if ln == nil { t.Skip("no bindable LAN address") }
+	if ln == nil {
+		t.Skip("no bindable LAN address")
+	}
 	defer ln.Close()
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodConnect { w.WriteHeader(http.StatusBadRequest); return }
+		if r.Method != http.MethodConnect {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		conn, rw, err := w.(http.Hijacker).Hijack()
-		if err != nil { return }
+		if err != nil {
+			return
+		}
 		defer conn.Close()
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-		if _, err := http.ReadRequest(rw.Reader); err != nil { return }
+		if _, err := http.ReadRequest(rw.Reader); err != nil {
+			return
+		}
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 	data, err := fetchWithPolicyStatus("http://127.0.0.1/sub", "test", 3, "http://"+ln.Addr().String(), false, false, nil)
-	if err != nil || string(data) != "ok" { t.Fatalf("trusted LAN proxy rejected: %q %v", data, err) }
+	if err != nil || string(data) != "ok" {
+		t.Fatalf("trusted LAN proxy rejected: %q %v", data, err)
+	}
+}
+
+func TestPinnedProxyFallsBackToNextCheckedIP(t *testing.T) {
+	var hits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Host == "8.8.8.8:80" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		if r.Method != http.MethodConnect || r.Host != "1.1.1.1:80" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		if _, err := http.ReadRequest(rw.Reader); err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+	}))
+	defer proxy.Close()
+	lookup := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}, nil
+	}
+	client := &http.Client{Transport: testPinnedProxy(t, proxy.URL, lookup), Timeout: 2 * time.Second}
+	resp, err := client.Get("http://public.example/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if hits.Load() != 2 {
+		t.Fatalf("second checked IP not attempted: %d", hits.Load())
+	}
 }
