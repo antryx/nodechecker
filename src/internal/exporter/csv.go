@@ -25,6 +25,12 @@ func SanitizeSourceName(name string) string {
 		return "source"
 	}
 	n = unsafeFileNameChars.Replace(n)
+	n = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return '_'
+		}
+		return r
+	}, n)
 	n = strings.Join(strings.Fields(n), "_")
 	n = strings.Trim(n, "._-")
 	// 限制长度，避免 Windows 路径超长
@@ -48,6 +54,12 @@ func SanitizeSourceName(name string) string {
 
 // WriteCSVToPath 把指定节点集合写入指定路径的 CSV（用于按订阅源拆分导出）
 func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath string) (string, error) {
+	return writeCSVToPath(cfg, reports, outPath, false)
+}
+
+// noReplace 用于分源导出：先完整写入私有临时文件，再以硬链接原子创建目标，
+// 存在同名文件时递增后缀重试；绝不回退到可能覆盖原文件的 Rename。
+func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath string, noReplace bool) (string, error) {
 	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return "", fmt.Errorf("创建输出目录失败: %w", err)
@@ -162,15 +174,29 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	if err := f.Close(); err != nil {
 		return "", fmt.Errorf("关闭 CSV 文件失败: %w", err)
 	}
-	// os.CreateTemp 建出来的临时文件是 0600，Rename 会把这个权限带到最终 CSV 上，
-	// 导致 Linux/macOS 下别的用户或 web 服务读不到结果（Windows 无影响）。
-	// 覆盖既有文件时沿用原权限，不擅自放大。
-	finalMode := os.FileMode(0o644)
-	if info, statErr := os.Stat(outPath); statErr == nil {
-		finalMode = info.Mode().Perm()
+	if noReplace {
+		ext := filepath.Ext(outPath)
+		base := strings.TrimSuffix(outPath, ext)
+		for n := 1; n <= 10000; n++ {
+			candidate := outPath
+			if n > 1 {
+				candidate = fmt.Sprintf("%s_%d%s", base, n, ext)
+			}
+			if err := os.Link(tempPath, candidate); err == nil {
+				return candidate, nil
+			} else if !os.IsExist(err) {
+				return "", fmt.Errorf("安全创建 CSV 失败（文件系统须支持硬链接）: %w", err)
+			}
+		}
+		return "", fmt.Errorf("CSV 同名冲突次数过多")
 	}
-	if err := os.Chmod(tempPath, finalMode); err != nil {
-		return "", fmt.Errorf("设置 CSV 文件权限失败: %w", err)
+
+	// 新文件保留 CreateTemp 的 0600（及更严格 umask）；显式覆盖已有文件时
+	// 沿用原权限，避免无意放宽原文件。Windows 的 Unix 权限位不适用。
+	if info, statErr := os.Stat(outPath); statErr == nil {
+		if err := os.Chmod(tempPath, info.Mode().Perm()); err != nil {
+			return "", fmt.Errorf("设置 CSV 文件权限失败: %w", err)
+		}
 	}
 	if err := os.Rename(tempPath, outPath); err != nil {
 		return "", fmt.Errorf("替换 CSV 文件失败: %w", err)

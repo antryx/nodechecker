@@ -206,14 +206,22 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 				conv["down"] = down
 			}
 			if ports, ok := m["server_ports"]; ok {
-				conv["ports"] = ports
+				value, first := singBoxPortRanges(ports)
+				if value == "" {
+					res = append(res, invalidOutbound(m, typ, i))
+					continue
+				}
+				conv["ports"] = value
+				if ToIntPort(conv["port"]) == 0 {
+					conv["port"] = first
+				}
 			}
 
 		case "tuic":
 			conv["type"] = "tuic"
 			conv["uuid"] = m["uuid"]
 			conv["password"] = m["password"]
-			if cc := strField(m, "congestion_controller"); cc != "" {
+			if cc := strField(m, "congestion_control", "congestion_controller"); cc != "" {
 				conv["congestion-controller"] = cc
 			}
 			if urm := strField(m, "udp_relay_mode"); urm != "" {
@@ -432,12 +440,8 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 				}
 				if ech, ok := tlsMap["ech"].(map[string]any); ok && ToBool(ech["enabled"]) {
 					echOpts := map[string]any{"enable": true}
-					if cfg, ok := ech["config"].(string); ok && cfg != "" {
+					if cfg := singBoxECHConfig(ech["config"]); cfg != "" {
 						echOpts["config"] = cfg
-					} else if cfgList, ok := ech["config"].([]any); ok && len(cfgList) > 0 {
-						if s, ok := cfgList[0].(string); ok && s != "" {
-							echOpts["config"] = s
-						}
 					}
 					if qsn := strField(ech, "query_server_name"); qsn != "" {
 						echOpts["query-server-name"] = qsn
@@ -454,6 +458,47 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 		}
 	}
 	return res
+}
+
+// singBoxPortRanges 转换 Listable 端口及冒号范围到 Mihomo 的逗号/连字符格式。
+func singBoxPortRanges(value any) (string, int) {
+	var parts []string
+	switch v := value.(type) {
+	case []any:
+		for _, x := range v {
+			parts = append(parts, fmt.Sprint(x))
+		}
+	case []string:
+		parts = append(parts, v...)
+	case string:
+		parts = strings.Split(v, ",")
+	default:
+		return "", 0
+	}
+	var result []string
+	first := 0
+	for _, item := range parts {
+		item = strings.TrimSpace(strings.ReplaceAll(item, ":", "-"))
+		bounds := strings.Split(item, "-")
+		if len(bounds) < 1 || len(bounds) > 2 {
+			return "", 0
+		}
+		lo, err := strconv.Atoi(bounds[0])
+		if err != nil || lo < 1 || lo > 65535 {
+			return "", 0
+		}
+		if len(bounds) == 2 {
+			hi, err := strconv.Atoi(bounds[1])
+			if err != nil || hi < lo || hi > 65535 {
+				return "", 0
+			}
+		}
+		if first == 0 {
+			first = lo
+		}
+		result = append(result, item)
+	}
+	return strings.Join(result, ","), first
 }
 
 func invalidOutbound(m map[string]any, typ string, i int) map[string]any {
@@ -917,6 +962,14 @@ func ParseWireGuardURI(link string) map[string]any {
 	}
 
 	q := u.Query()
+	// Base64 keys often appear unescaped in sharing URLs: Query converts '+' to space.
+	for _, key := range []string{"privatekey", "private_key", "secretkey", "publickey", "public_key", "pub", "presharedkey", "pre_shared_key", "psk", "reserved"} {
+		if values, ok := q[key]; ok {
+			for i := range values {
+				values[i] = strings.ReplaceAll(values[i], " ", "+")
+			}
+		}
+	}
 	privKey := ""
 	if u.User != nil {
 		privKey = u.User.Username()
@@ -969,11 +1022,18 @@ func ParseWireGuardURI(link string) map[string]any {
 
 	if res := q.Get("reserved"); res != "" {
 		var reserved []int
-		for p := range strings.SplitSeq(res, ",") {
-			// 处理可能的 URL 编码
-			if i, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
-				reserved = append(reserved, i)
+		if strings.Contains(res, ",") {
+			for p := range strings.SplitSeq(res, ",") {
+				if i, err := strconv.Atoi(strings.TrimSpace(p)); err == nil {
+					reserved = append(reserved, i)
+				}
 			}
+		} else if decoded, err := decodeBase64Bytes([]byte(res)); err == nil && len(decoded) == 3 {
+			for _, b := range decoded {
+				reserved = append(reserved, int(b))
+			}
+		} else if i, err := strconv.Atoi(strings.TrimSpace(res)); err == nil {
+			reserved = append(reserved, i)
 		}
 		if len(reserved) > 0 {
 			node["reserved"] = reserved
@@ -986,6 +1046,16 @@ func ParseWireGuardURI(link string) map[string]any {
 }
 
 // ParseSSRURI 解析 ssr:// 链接 (Base64解码 + 参数提取)
+// SSR 字段按协议明确是 Base64，不使用整段订阅的长度启发式。
+// 解码失败时保留原值，兼容非标准分享链接。
+func decodeSSRField(value string) string {
+	decoded, err := decodeBase64Bytes([]byte(value))
+	if err != nil {
+		return value
+	}
+	return string(decoded)
+}
+
 func ParseSSRURI(link string) map[string]any {
 	content := link
 	if len(link) >= 6 && strings.EqualFold(link[:6], "ssr://") {
@@ -1011,7 +1081,7 @@ func ParseSSRURI(link string) map[string]any {
 		"server":   strings.Join(fields[:n-5], ":"),
 		"port":     ToIntPort(fields[n-5]),
 		"cipher":   fields[n-3],
-		"password": string(TryDecodeBase64([]byte(fields[n-1]))),
+		"password": decodeSSRField(fields[n-1]),
 		"protocol": fields[n-4],
 		"obfs":     fields[n-2],
 	}
@@ -1020,7 +1090,7 @@ func ParseSSRURI(link string) map[string]any {
 		for pair := range strings.SplitSeq(parts[1], "&") {
 			kv := strings.SplitN(pair, "=", 2)
 			if len(kv) == 2 {
-				val := string(TryDecodeBase64([]byte(kv[1])))
+				val := decodeSSRField(kv[1])
 				switch kv[0] {
 				case "remarks":
 					node["name"] = val
@@ -1194,6 +1264,45 @@ func isQuanXType(t string) bool {
 	return false
 }
 
+// splitBracketArgs preserves commas inside quoted values and common unquoted ALPN lists.
+func splitBracketArgs(input string) []string {
+	var args []string
+	start := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(input); i++ {
+		c := input[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 && c == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 && c == quote {
+			quote = 0
+		} else if quote == 0 && (c == '\'' || c == '"') {
+			quote = c
+		} else if quote == 0 && c == ',' {
+			args = append(args, input[start:i])
+			start = i + 1
+		}
+	}
+	args = append(args, input[start:])
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		value := strings.TrimSpace(arg)
+		if len(out) > 0 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(out[len(out)-1])), "alpn=") &&
+			(value == "h2" || value == "h3" || value == "http/1.1") {
+			out[len(out)-1] += "," + value
+		} else {
+			out = append(out, arg)
+		}
+	}
+	return out
+}
+
 // ParseBracketKVProxies 解析 Surge / Surfboard / Loon / Shadowrocket / Quantumult X 配置
 func ParseBracketKVProxies(data []byte) []map[string]any {
 	if bytes.IndexByte(data, '=') < 0 {
@@ -1240,7 +1349,7 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 			return true
 		}
 
-		args := strings.Split(right, ",")
+		args := splitBracketArgs(right)
 		leftLower := strings.ToLower(left)
 
 		// ── 分支 A: Quantumult X [server_local] 格式:
@@ -1370,6 +1479,8 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 
 func applyBracketKVParams(node map[string]any, params []string) {
 	var pendingHost string
+	ssWebsocket := false
+	ssWebsocketTLS := false
 
 	for _, kv := range params {
 		kv = strings.TrimSpace(kv)
@@ -1420,11 +1531,16 @@ func applyBracketKVParams(node map[string]any, params []string) {
 			node["skip-cert-verify"] = !ToBool(val)
 		case "obfs":
 			switch strings.ToLower(val) {
-			case "ws":
-				node["network"] = "ws"
-			case "wss":
-				node["network"] = "ws"
-				node["tls"] = true
+			case "ws", "wss":
+				if node["type"] == "ss" || node["type"] == "shadowsocks" {
+					ssWebsocket = true
+					ssWebsocketTLS = strings.EqualFold(val, "wss")
+				} else {
+					node["network"] = "ws"
+					if strings.EqualFold(val, "wss") {
+						node["tls"] = true
+					}
+				}
 			case "http", "tls":
 				if node["type"] == "ss" || node["type"] == "shadowsocks" {
 					node["plugin"] = "obfs"
@@ -1471,7 +1587,13 @@ func applyBracketKVParams(node map[string]any, params []string) {
 		case "flow":
 			node["flow"] = val
 		case "alpn":
-			node["alpn"] = strings.Split(val, ",")
+			var protocols []string
+			for _, protocol := range strings.Split(val, ",") {
+				if protocol = strings.TrimSpace(protocol); protocol != "" {
+					protocols = append(protocols, protocol)
+				}
+			}
+			node["alpn"] = protocols
 		case "reality-public-key", "public-key":
 			rOpts, _ := node["reality-opts"].(map[string]any)
 			if rOpts == nil {
@@ -1487,6 +1609,33 @@ func applyBracketKVParams(node map[string]any, params []string) {
 			}
 			rOpts["short-id"] = val
 			node["reality-opts"] = rOpts
+		}
+	}
+
+	if ssWebsocket {
+		opts := map[string]any{"mode": "websocket"}
+		if ssWebsocketTLS || ToBool(node["tls"]) {
+			opts["tls"] = true
+		}
+		if value, ok := node["skip-cert-verify"]; ok {
+			opts["skip-cert-verify"] = value
+		}
+		if path, ok := node["ws-path"]; ok {
+			opts["path"] = path
+		}
+		if headers, ok := node["ws-headers"]; ok {
+			if parsed := parseHeadersValue(headers); parsed != nil {
+				opts["headers"] = parsed
+			}
+		}
+		if pendingHost != "" {
+			opts["host"] = pendingHost
+			pendingHost = ""
+		}
+		node["plugin"] = "v2ray-plugin"
+		node["plugin-opts"] = opts
+		for _, key := range []string{"network", "tls", "skip-cert-verify", "ws-path", "ws-headers"} {
+			delete(node, key)
 		}
 	}
 

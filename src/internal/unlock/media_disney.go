@@ -1420,15 +1420,15 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 	webCh := make(chan disneyWebProbe, 1)
 	regCh := make(chan regOutcome, 1)
 	goSafeSend(webCh, disneyWebProbe{}, func() disneyWebProbe { return probeDisneyWeb(workCtx, cli) })
-	go func() {
+	goSafeSend(regCh, regOutcome{reg: emptyDisneyAPI("request_error"), pub: emptyDisneyAPI("skip")}, func() regOutcome {
 		reg := probeDisneyRegister(workCtx, cli, disneyBrowserPubKey, "builtin", disneyWebClientID)
 		pub := emptyDisneyAPI("skip")
 		// reg 一旦成立立即查只读 globalization，不等待可能较慢的营销首页。
 		if disneySessionPositive(reg) && reg.accessTok != "" && workCtx.Err() == nil {
 			pub = probeDisneyPublic(workCtx, cli, reg.accessTok)
 		}
-		regCh <- regOutcome{reg: reg, pub: pub}
-	}()
+		return regOutcome{reg: reg, pub: pub}
+	})
 	set.web = <-webCh
 	ro := <-regCh
 	set.reg, set.pub = ro.reg, ro.pub

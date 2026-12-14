@@ -119,3 +119,44 @@ func TestSubscriptionFetchAllowsLoopback(t *testing.T) {
 		t.Fatalf("解析结果 = %+v, want 1 个来源 2 个节点", groups)
 	}
 }
+
+func TestProbeSubscriptionUsesRuntimeFallbacks(t *testing.T) {
+	t.Run("bare loopback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(fetchTestYAML)) }))
+		defer srv.Close()
+		res := ProbeSubscription(strings.TrimPrefix(srv.URL, "http://")+"/sub", config.DefaultConfig().Inputs)
+		if res.Err != nil || res.Nodes != 2 || res.StatusCode != http.StatusOK {
+			t.Fatalf("bare loopback: %+v", res)
+		}
+	})
+	t.Run("user agent fallback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.UserAgent() == "v2rayN/7.16.2" {
+				_, _ = w.Write([]byte(fetchTestYAML))
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer srv.Close()
+		cfg := config.DefaultConfig().Inputs
+		res := ProbeSubscription(srv.URL, cfg)
+		groups, warnings := ParseSources(config.InputsConfig{Subscriptions: []string{srv.URL}, SubTimeoutSec: cfg.SubTimeoutSec, SubUserAgent: cfg.SubUserAgent})
+		if res.Err != nil || res.Nodes != 2 || res.StatusCode != http.StatusOK || len(warnings) != 0 || len(groups[0].Entries) != 2 {
+			t.Fatalf("fallback differs: probe=%+v groups=%+v warnings=%v", res, groups, warnings)
+		}
+	})
+	t.Run("flag meta fallback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("flag") == "meta" {
+				_, _ = w.Write([]byte(fetchTestYAML))
+				return
+			}
+			_, _ = w.Write([]byte("empty subscription"))
+		}))
+		defer srv.Close()
+		res := ProbeSubscription(srv.URL+"/sub", config.DefaultConfig().Inputs)
+		if res.Err != nil || res.Nodes != 2 || res.StatusCode != http.StatusOK || res.Bytes != len(fetchTestYAML) {
+			t.Fatalf("flag meta fallback: %+v", res)
+		}
+	})
+}

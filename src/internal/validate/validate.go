@@ -141,6 +141,9 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		applyOverrides(cfg)
 	}
 
+	// 原始负值会被 Load.Normalize 静默修正；展示最终值时要包含 CLI 覆盖。
+	checkNormalizedNegativeValues(res, &probe, cfg)
+
 	// 规范化前的原值用于提示实际截断，运行时仍保持上限 3。
 	if probe.Advanced.Retry.MaxAttempts > 3 {
 		res.add(LevelWarn, "advanced.retry.max_attempts", fmt.Sprintf("尝试次数 %d 超过上限", probe.Advanced.Retry.MaxAttempts), "程序将按 3 次执行；建议设为 2")
@@ -164,6 +167,35 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		"导出模式：始终按来源拆分为独立 CSV",
 	)
 	return res
+}
+
+// 仅提示负值：零值可能有约定含义（例如 node_timeout_sec=0 表示不限时）。
+// 不更改运行时的回退策略，也不将本提示作为阻断性错误。
+func checkNormalizedNegativeValues(res *Result, raw, effective *config.Config) {
+	values := []struct {
+		field          string
+		raw, effective int
+	}{
+		{"inputs.sub_timeout_sec", raw.Inputs.SubTimeoutSec, effective.Inputs.SubTimeoutSec},
+		{"network.concurrent", raw.Network.Concurrent, effective.Network.Concurrent},
+		{"network.speed_concurrent", raw.Network.SpeedConcurrent, effective.Network.SpeedConcurrent},
+		{"network.node_timeout_sec", raw.Network.NodeTimeoutSec, effective.Network.NodeTimeoutSec},
+		{"latency.ping_count", raw.Latency.PingCount, effective.Latency.PingCount},
+		{"latency.timeout_ms", raw.Latency.TimeoutMS, effective.Latency.TimeoutMS},
+		{"speedtest.download_mb", raw.SpeedTest.DownloadMB, effective.SpeedTest.DownloadMB},
+		{"speedtest.timeout_sec", raw.SpeedTest.TimeoutSec, effective.SpeedTest.TimeoutSec},
+		{"speedtest.streams", raw.SpeedTest.Streams, effective.SpeedTest.Streams},
+		{"unlock.concurrent", raw.Unlock.Concurrent, effective.Unlock.Concurrent},
+		{"unlock.timeout_sec", raw.Unlock.TimeoutSec, effective.Unlock.TimeoutSec},
+		{"unlock.retries", raw.Unlock.Retries, effective.Unlock.Retries},
+		{"advanced.retry.max_attempts", raw.Advanced.Retry.MaxAttempts, effective.Advanced.Retry.MaxAttempts},
+		{"advanced.debug_log_max_per_node", raw.Advanced.DebugLogMaxPerNode, effective.Advanced.DebugLogMaxPerNode},
+	}
+	for _, v := range values {
+		if v.raw < 0 {
+			res.add(LevelWarn, v.field, fmt.Sprintf("配置文件中的负值 %d 会被规范化；当前实际值为 %d（含命令行覆盖）", v.raw, v.effective), "确认配置是否为笔误；需要时改为有效值")
+		}
+	}
 }
 
 func checkInputs(res *Result, cfg *config.Config) {
@@ -195,8 +227,8 @@ func checkInputs(res *Result, cfg *config.Config) {
 			res.add(LevelError, field, "订阅链接无法解析（内容已隐藏）", "检查链接中是否包含空格、中文引号或未转义字符")
 			continue
 		}
-		if parsed.Host == "" {
-			res.add(LevelError, field, "订阅链接缺少域名", "格式应为 https://域名/路径?参数")
+		if !validURLAuthority(parsed) {
+			res.add(LevelError, field, "订阅链接的域名或端口无效（内容已隐藏）", "检查域名与端口（1–65535）")
 		}
 		if parsed.Scheme != "http" && parsed.Scheme != "https" {
 			res.add(LevelWarn, field, fmt.Sprintf("订阅链接使用了非常规协议 %q", parsed.Scheme), "机场订阅一般为 https，请确认没有被改坏")
@@ -263,7 +295,7 @@ func checkInputs(res *Result, cfg *config.Config) {
 			"机场订阅在国内网络下常常需要 10 秒以上，建议 20~30")
 	}
 	if in.SubProxy != "" {
-		if p, err := url.Parse(in.SubProxy); err != nil || p.Host == "" {
+		if err := parser.ValidateSubscriptionProxy(in.SubProxy); err != nil {
 			res.add(LevelError, "inputs.sub_proxy", fmt.Sprintf("前置代理地址不合法: %s", redact.Text(in.SubProxy)),
 				"格式应为 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891")
 		}
@@ -565,8 +597,16 @@ func looksLikeIP(s string) bool {
 }
 
 func looksLikeDoH(s string) bool {
-	l := strings.ToLower(strings.TrimSpace(s))
-	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "tls://") || strings.HasPrefix(l, "quic://")
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || !validURLAuthority(u) {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "tls", "quic":
+		return true
+	default:
+		return false
+	}
 }
 
 func onOff(b bool) string {
@@ -612,8 +652,20 @@ func levenshtein(a, b string) int {
 	return prev[len(rb)]
 }
 
+// validURLAuthority 检查 URL 的主机和显式端口；不输出可能包含凭据的 URL。
+func validURLAuthority(u *url.URL) bool {
+	if u == nil || u.Hostname() == "" {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		return err == nil && n > 0 && n <= 65535
+	}
+	return true
+}
+
 // validHTTPURL 校验探测地址，避免只匹配前缀并泄露 URL 参数。
 func validHTTPURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && validURLAuthority(u) && u.User == nil
 }

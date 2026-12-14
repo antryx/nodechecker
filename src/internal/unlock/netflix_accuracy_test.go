@@ -149,7 +149,7 @@ func TestNetflixStreamEarlyStopPositiveAndNegative(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"positive stops after jawbone scan without trailing megabytes", false, 200, "ok_strong"},
+		{"complete positive page stops without trailing megabytes", false, 200, "ok_strong"},
 		{"body oh no stops before slow trailer", true, 404, "oh_no"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,7 +170,7 @@ func TestNetflixStreamEarlyStopPositiveAndNegative(t *testing.T) {
 				if tc.negative {
 					_, _ = io.WriteString(w, strings.Repeat("x", target-len(head)-7)+"Oh no!")
 				} else {
-					_, _ = io.WriteString(w, strings.Repeat("x", target-len(head)))
+					_, _ = io.WriteString(w, strings.Repeat("x", target-len(head))+"</body></html>")
 				}
 				if fl != nil {
 					fl.Flush()
@@ -408,5 +408,31 @@ func TestNetflixWaveCanceledSiblingsAreSkippedNotNetErr(t *testing.T) {
 	}
 	if reason, cause := netflixUncertainReason(probes); reason != "insufficient_evidence" || cause != nil {
 		t.Fatalf("skipped siblings must not produce request_error: %s %v", reason, cause)
+	}
+}
+
+func TestNetflix403ReadsPastHeadForSplitMarker(t *testing.T) {
+	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "<html><head></head>")
+		w.(http.Flusher).Flush()
+		time.Sleep(50 * time.Millisecond)
+		_, _ = io.WriteString(w, "<body>nsez-403</body></html>")
+	})
+	defer cleanup()
+	p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id: "70143836"})
+	if p.code != "nsez_403" || p.status != http.StatusForbidden {
+		t.Fatalf("split marker missed: %+v", p)
+	}
+}
+
+func TestNetflixForeignRedirectDiagnostic(t *testing.T) {
+	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://outside.example/landing", http.StatusFound)
+	})
+	defer cleanup()
+	got := detectNetflix(context.Background(), env)
+	if got.Status != StatusError || got.Reason != "foreign_redirect" {
+		t.Fatalf("foreign redirect must be diagnosed without following it: %+v", got)
 	}
 }

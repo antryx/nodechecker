@@ -129,7 +129,7 @@ type UnlockConfig struct {
 	Retries            int      `yaml:"retries"`              // 网络瞬时抖动重试次数
 	Platforms          []string `yaml:"platforms"`            // 按顺序启用并输出到 CSV 的平台 ID 列表
 	// IPApiURL IP 情报端点（ip-api.com 协议兼容）。免费版 ip-api.com 仅支持明文 HTTP（HTTPS 需付费 Pro），
-	// 介意中间人可见/篡改时，改为 https://pro.ip-api.com/json/?key=你的KEY&fields=... 或兼容镜像。
+	// 介意中间人可见/篡改时，可设为 "off" 关闭，或改为 HTTPS 付费端点/兼容镜像。
 	// 端点返回的 JSON 必须包含 status/countryCode/isp/org/as/reverse/mobile/proxy/hosting/query 字段。
 	IPApiURL string `yaml:"ip_api_url"`
 	// IPHTTPSURL 免费 HTTPS 伴生查询端点（ipinfo.io 协议兼容，默认 https://ipinfo.io/json，无需 key，

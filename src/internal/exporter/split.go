@@ -41,6 +41,10 @@ func WriteSplitBySource(
 	groups []parser.SourceGroup,
 	reports []tester.NodeReport,
 ) (*SplitResult, error) {
+	return writeSplitBySourceAt(cfg, groups, reports, time.Now())
+}
+
+func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, reports []tester.NodeReport, now time.Time) (*SplitResult, error) {
 	if len(groups) == 0 {
 		return &SplitResult{}, nil
 	}
@@ -56,7 +60,7 @@ func WriteSplitBySource(
 	if rawTemplate == "" {
 		rawTemplate = "output/{source}_{time}.csv"
 	}
-	ts := time.Now().Format("20060102_150405")
+	ts := now.Format("20060102_150405")
 	hasSourcePlaceholder := strings.Contains(rawTemplate, "{source}")
 
 	// 分源导出的文件名默认自带时间戳：即使模板不含 {time}（例如 -o output/result.csv），
@@ -155,11 +159,13 @@ func WriteSplitBySource(
 			res.Files = append(res.Files, f)
 			continue
 		}
-		if _, err := WriteCSVToPath(cfg, sub, f.Path); err != nil {
+		written, err := writeCSVToPath(cfg, sub, f.Path, true)
+		if err != nil {
 			f.Err = err
 			res.Files = append(res.Files, f)
 			continue
 		}
+		f.Path = written
 		f.Rows = len(sub)
 		res.TotalFiles++
 		res.Files = append(res.Files, f)

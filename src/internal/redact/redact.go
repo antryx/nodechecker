@@ -11,8 +11,8 @@ import (
 
 var urls = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
 var headerSecrets = regexp.MustCompile(`(?im)\b(authorization|proxy-authorization|x-api-key|x-auth-token|cookie|set-cookie)\s*:\s*[^\r\n]+`)
-var structuredSecrets = regexp.MustCompile(`(?i)(["']?(?:token|access_token|api_key|apikey|secret|password|passwd|authorization|cookie|uuid|private[_-]?key)["']?\s*:\s*["']?)([^\s,}"']+)`)
-var secrets = regexp.MustCompile(`(?i)\b(token|access_token|api_key|apikey|key|secret|password|passwd|auth|authorization|uuid|sign)=([^\s&"']+)`)
+var structuredSecrets = regexp.MustCompile(`(?i)(["']?(?:token|access_token|auth_token|api_key|apikey|secret|password|passwd|authorization|cookie|uuid|private[_-]?key)["']?\s*:\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,}]+)`)
+var secrets = regexp.MustCompile(`(?i)\b(token|access_token|auth_token|api_key|apikey|key|secret|password|passwd|auth|authorization|uuid|sign)=([^\s&"']+)`)
 
 // subscriptionMasker is replaced atomically before requests start; it is used
 // only for diagnostics, never to mutate source data or exported node names.
@@ -87,7 +87,7 @@ func Text(s string) string {
 	s = urls.ReplaceAllStringFunc(s, URL)
 	s = headerSecrets.ReplaceAllString(s, "$1: [已隐藏]")
 	s = secrets.ReplaceAllString(s, "$1=[已隐藏]")
-	s = structuredSecrets.ReplaceAllString(s, "$1[已隐藏]")
+	s = structuredSecrets.ReplaceAllString(s, "${1}[已隐藏]")
 	if masker := subscriptionMasker.Load(); masker != nil {
 		s = masker.Replace(s)
 	}

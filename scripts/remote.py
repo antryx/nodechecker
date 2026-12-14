@@ -20,11 +20,14 @@
 import argparse
 import base64
 import json
+import ntpath
+import shlex
 import os
 import re
 import subprocess
 import sys
 import time
+import uuid
 
 WORKFLOW = os.environ.get("NC_WORKFLOW", "go-ci.yml")
 ISSUE_MARK = "REMOTE_EXEC_RESULT"
@@ -85,10 +88,11 @@ def ensure_branch_exists(branch):
     )
 
 
-def dispatch(command, artifact, timeout_min, branch):
+def dispatch(command, artifact, timeout_min, branch, dispatch_id):
     args = [
         "workflow", "run", WORKFLOW, "--ref", branch,
         "-f", f"extra_command={command}",
+        "-f", f"dispatch_id={dispatch_id}",
     ]
     if artifact:
         args += ["-f", f"artifact_paths={','.join(artifact)}"]
@@ -97,18 +101,24 @@ def dispatch(command, artifact, timeout_min, branch):
         sys.exit(f"dispatch 失败：{r.stderr.strip()}")
 
 
-def latest_run_id(before_ids):
-    """找到刚触发的 run：取最新一条不在 before_ids 里的。"""
-    for _ in range(30):
-        r = gh("run", "list", "--workflow=" + WORKFLOW, "--limit", "10",
-               "--json", "databaseId,createdAt")
+def latest_run_id(branch, dispatch_id):
+    """Match the random dispatch marker, never an unrelated concurrent run."""
+    title = f"REMOTE_EXEC {dispatch_id}"
+    for _ in range(60):
+        r = gh("run", "list", "--workflow=" + WORKFLOW, "--branch", branch,
+               "--limit", "100", "--json", "databaseId,displayTitle,event,headBranch")
         if r.returncode == 0:
             runs = json.loads(r.stdout or "[]")
-            for run in runs:
-                if run["databaseId"] not in before_ids:
-                    return run["databaseId"]
+            matches = [run["databaseId"] for run in runs
+                       if run.get("displayTitle") == title
+                       and run.get("event") == "workflow_dispatch"
+                       and run.get("headBranch") == branch]
+            if len(matches) == 1:
+                return matches[0]
+            if len(matches) > 1:
+                sys.exit("多个 run 使用了同一标识，拒绝选择")
         time.sleep(2)
-    sys.exit("找不到刚触发的 run")
+    sys.exit("找不到带唯一标识的 run（确认 workflow 支持 dispatch_id）")
 
 
 def wait_run(run_id, quiet=False):
@@ -137,7 +147,7 @@ def find_result_issue(run_id):
                "--limit", "10", "--json", "number,title")
         if r.returncode == 0:
             for it in json.loads(r.stdout or "[]"):
-                if pat in it["title"]:
+                if pat == it["title"]:
                     return it["number"]
         time.sleep(3)
     return None
@@ -148,6 +158,37 @@ def read_issue(number):
     if r.returncode != 0:
         sys.exit(f"读取 issue #{number} 失败：{r.stderr.strip()}")
     return json.loads(r.stdout)["body"]
+
+
+def restore_artifact(path, size, encoded, allowed):
+    """Restore only requested relative paths without following symlinks (POSIX)."""
+    if path not in allowed or not path or "\\" in path or ntpath.isabs(path) or ntpath.splitdrive(path)[0]:
+        raise ValueError("unexpected or absolute artifact path")
+    parts = path.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise ValueError("invalid artifact path")
+    data = base64.b64decode(encoded, validate=True)
+    if len(data) != int(size):
+        raise ValueError("artifact size mismatch")
+    # Directory FDs plus O_NOFOLLOW prevent symlink swaps and traversal.
+    if not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd:
+        raise ValueError("safe artifact restoration is unsupported on this platform")
+    fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        out = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        with os.fdopen(out, "wb") as f:
+            f.write(data)
+    finally:
+        os.close(fd)
+    return len(data)
 
 
 def main():
@@ -170,23 +211,17 @@ def main():
     if ns.mode == "sh":
         inner = " ".join(ns.args).strip()
     elif ns.mode == "test":
-        inner = "go test " + " ".join(ns.args)
+        inner = "go test " + shlex.join(ns.args)
     elif ns.mode == "fuzz":
-        inner = "go test " + " ".join(ns.args)
+        inner = "go test " + shlex.join(ns.args)
     elif ns.mode == "bench":
-        inner = "go test " + " ".join(ns.args)
+        inner = "go test " + shlex.join(ns.args)
     elif ns.mode == "build":
-        inner = "go build " + " ".join(ns.args)
+        inner = "go build " + shlex.join(ns.args)
     else:
         sys.exit("unknown mode")
     if not inner:
         sys.exit("缺少命令参数")
-
-    before = set()
-    r = gh("run", "list", "--workflow=" + WORKFLOW, "--limit", "10",
-           "--json", "databaseId")
-    if r.returncode == 0:
-        before = {x["databaseId"] for x in json.loads(r.stdout or "[]")}
 
     branch, origin = resolve_branch(ns.branch)
     print(f"→ 分支：{branch}（来源：{origin}）", file=sys.stderr)
@@ -195,8 +230,9 @@ def main():
         return
     ensure_branch_exists(branch)
     print(f"→ 派发：{inner}", file=sys.stderr)
-    dispatch(inner, ns.artifact, ns.timeout_min, branch)
-    run_id = latest_run_id(before)
+    dispatch_id = uuid.uuid4().hex
+    dispatch(inner, ns.artifact, ns.timeout_min, branch, dispatch_id)
+    run_id = latest_run_id(branch, dispatch_id)
     print(f"→ run {run_id}", file=sys.stderr)
     conclusion = wait_run(run_id)
     print(f"→ 结论：{conclusion}", file=sys.stderr)
@@ -206,27 +242,33 @@ def main():
         sys.exit("runner 没有写回结果 issue（workflow 可能未生效或权限不足）")
 
     body = read_issue(number)
-    # 正文结构：说明 → ```console 输出 ``` → ARTIFACT manifest
-    m = re.search(r"```console\n(.*?)\n```", body, re.S)
-    if m:
-        print(m.group(1))
+    # 正文结构：说明 → ```console 输出 ``` → ARTIFACT manifest。
+    # The command may print Markdown fences and ARTIFACT-like lines itself.
+    # The workflow's closing fence is the last one; manifests follow it.
+    m = re.search(r"```console\n(.*)\n```(?:\n|$)", body, re.S)
+    if not m:
+        sys.exit("结果缺少完整的输出代码块")
+    header = body[:m.start()]
+    # Do not mistake a status line printed by the command for workflow metadata.
+    exit_match = re.search(r"(?m)^exit_code: `(\d+)`$", header)
+    command_ok = exit_match is not None and int(exit_match.group(1)) == 0
+    if not command_ok:
+        print("→ 命令失败或结果缺少有效退出码", file=sys.stderr)
+    if "输出超过 50000 字节，仅显示最后 50000 字节。" in header:
+        print("→ 输出超过 50000 字节，仅显示最后 50000 字节。", file=sys.stderr)
+    print(m.group(1))
 
-    artifacts = re.findall(r"ARTIFACT (\S+) (\d+) ([A-Za-z0-9+/=]+)", body)
+    artifacts = re.findall(r"(?m)^ARTIFACT (\S+) (\d+) ([A-Za-z0-9+/=]+)$", body[m.end():])
     for path, size, b64 in artifacts:
-        data = base64.b64decode(b64)
-        # 远程 job 的工作目录是 src/，产物路径相对 src；还原时若仓库根下没有该文件、
-        # 而 src/ 下有，就落到 src/，否则会在仓库根多出一层 internal/ 之类的副本。
-        target = path
-        if not os.path.exists(path) and os.path.exists(os.path.join("src", path)):
-            target = os.path.join("src", path)
-        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-        with open(target, "wb") as f:
-            f.write(data)
-        print(f"\n[已还原产物] {target} ({len(data)} B)", file=sys.stderr)
+        try:
+            length = restore_artifact(path, size, b64, set(ns.artifact))
+        except (ValueError, OSError) as exc:
+            sys.exit(f"拒绝还原产物 {path!r}: {exc}")
+        print(f"\n[已还原产物] {path} ({length} B)", file=sys.stderr)
 
     if not ns.keep_issue:
         gh("issue", "close", str(number), "--comment", "remote-exec 结果已读回，自动归档。")
-    sys.exit(0 if conclusion == "success" else 1)
+    sys.exit(0 if conclusion == "success" and command_ok else 1)
 
 
 if __name__ == "__main__":

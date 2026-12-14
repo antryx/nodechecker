@@ -123,8 +123,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 	}
 
 	// 3. 配置文件中手动填写的单行节点（合并为一个分组）
-	if len(cfg.ManualNodes) > 0 {
-		joined := strings.Join(cfg.ManualNodes, "\n")
+	if joined := strings.Join(cfg.ManualNodes, "\n"); strings.TrimSpace(joined) != "" {
 		g := SourceGroup{Kind: "manual", Source: "manual_nodes", Alias: cfg.SourceNames["manual_nodes"]}
 		entries, err := ParseContentOrderPreserving([]byte(joined), "manual_nodes", cfg.ExpandProviders, fetcher)
 		if err != nil {
@@ -148,6 +147,20 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 }
 
 func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
+	return loadFromRemoteURLStatus(subURL, cfg, fetcher, nil)
+}
+
+// loadFromRemoteURLStatus 为运行和在线校验共用相同的 UA/flag 回退策略。
+// status 中记录最后一次尝试的 HTTP 状态和响应字节数（成功时即成功的那次）。
+func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error), status *ProbeResult) ([]NodeEntry, error) {
+	fetch := func(target, ua string) ([]byte, error) {
+		var code int
+		data, err := fetchWithPolicyStatus(target, ua, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, &code)
+		if status != nil {
+			status.StatusCode, status.Bytes = code, len(data)
+		}
+		return data, err
+	}
 	uaCandidates := []string{
 		cfg.SubUserAgent,
 		config.DefaultSubUserAgent, // 与默认 UA 相同则会在下方 seenUA 去重，无副作用
@@ -176,7 +189,7 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 		}
 		seenUA[ua] = true
 
-		data, err := fetchWithUA(subURL, ua, cfg)
+		data, err := fetch(subURL, ua)
 		if err != nil {
 			lastErr = err
 			continue
@@ -203,7 +216,7 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 
 	// 若原始 URL 未带 flag=meta 且未解析出节点，尝试追加 flag=meta（兼容部分机场面板）
 	if metaURL, ok := appendFlagMetaURL(subURL); ok {
-		if data, err := fetchWithUA(metaURL, config.DefaultSubUserAgent, cfg); err == nil {
+		if data, err := fetch(metaURL, config.DefaultSubUserAgent); err == nil {
 			tried++
 			totalBytes += len(data)
 			if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
@@ -258,29 +271,15 @@ type ProbeResult struct {
 	Err        error
 }
 
-// ProbeSubscription 真实拉取一次订阅并解析，返回 HTTP 状态码 / 字节数 / 可解析节点数。
+// ProbeSubscription 按运行时策略拉取并解析订阅，返回最后一次尝试的 HTTP 状态码 / 字节数 / 节点数。
 // 与正常流程共用同一套拉取策略（超时、前置代理、UA、内网防护），所以它的结论就是运行时会看到的结果。
 func ProbeSubscription(subURL string, cfg config.InputsConfig) ProbeResult {
-	res := ProbeResult{URL: subURL}
-	var status int
-	data, err := fetchWithPolicyStatus(subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, &status)
-	res.StatusCode = status
-	res.Bytes = len(data)
-	if err != nil {
-		res.Err = err
-		return res
-	}
-	entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, func(u string) ([]byte, error) {
-		return fetchProvider(u, cfg)
-	})
-	if parseErr != nil {
-		res.Err = parseErr
-		return res
-	}
-	res.Nodes = len(entries)
-	if res.Nodes == 0 {
-		res.Err = fmt.Errorf("订阅可访问但没有解析出任何节点")
-	}
+	u := EnsureScheme(CleanURL(subURL))
+	res := ProbeResult{URL: u}
+	entries, err := loadFromRemoteURLStatus(u, cfg, func(providerURL string) ([]byte, error) {
+		return fetchProvider(providerURL, cfg)
+	}, &res)
+	res.Nodes, res.Err = len(entries), err
 	return res
 }
 
@@ -296,22 +295,30 @@ func fetchWithPolicyStatus(subURL, ua string, timeoutSec int, proxyStr string, p
 	}
 	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
+	var roundTripper http.RoundTripper = transport
 	if provider {
+		if strings.TrimSpace(proxyStr) != "" {
+			return nil, fmt.Errorf("自动展开 provider 不支持前置代理：无法验证最终拨号地址")
+		}
 		transport.DialContext = dialPublicProvider
+	} else if strings.TrimSpace(proxyStr) != "" {
+		pURL, err := parseSubscriptionProxy(proxyStr)
+		if err != nil {
+			return nil, err
+		}
+		if allowPrivate {
+			// Explicit opt-out: proxy resolves the destination as before.
+			transport.Proxy = http.ProxyURL(pURL)
+		} else {
+			roundTripper = &pinnedSubscriptionProxy{proxy: pURL, lookup: net.DefaultResolver.LookupNetIP}
+		}
 	} else {
 		transport.DialContext = dialSubscriptionTarget(allowPrivate)
-	}
-	if strings.TrimSpace(proxyStr) != "" {
-		pURL, err := url.Parse(strings.TrimSpace(proxyStr))
-		if err != nil {
-			return nil, fmt.Errorf("sub_proxy 地址不合法: %w", err)
-		}
-		transport.Proxy = http.ProxyURL(pURL)
 	}
 
 	client := &http.Client{
 		Timeout:   time.Duration(timeoutSec) * time.Second,
-		Transport: transport,
+		Transport: roundTripper,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return fmt.Errorf("订阅重定向次数过多")
@@ -364,9 +371,35 @@ func validateFetchURL(raw string) error {
 	return nil
 }
 
+// Reserved and transition networks that IsGlobalUnicast alone does not reject.
+var subscriptionBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"),
+}
+
 func isPublicProviderIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
-	return ip.IsValid() && ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsMulticast() && !ip.IsUnspecified() && !netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && !netip.MustParsePrefix("198.18.0.0/15").Contains(ip)
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	for _, prefix := range subscriptionBlockedPrefixes {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 func dialPublicProvider(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
@@ -399,7 +432,7 @@ func dialPublicProvider(ctx context.Context, network, address string) (net.Conn,
 
 // isPublicOrLoopbackIP 判断订阅目标地址是否允许拨号：公网地址，或本机回环（127.0.0.1 / ::1）。
 // 回环放行是为了兼容「订阅就放在本机面板上」（如 http://127.0.0.1:9090/sub），
-// 但它不构成 SSRF 风险；链路本地（含 169.254.169.254 云元数据）、私网、CGNAT、保留段一律拒绝。
+// 回环允许访问本机服务，必须信任用户输入的订阅；链路本地、私网等地址默认拒绝。
 func isPublicOrLoopbackIP(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	return ip.IsValid() && (ip.IsLoopback() || isPublicProviderIP(ip))
@@ -422,7 +455,6 @@ func dialSubscriptionTarget(allowPrivate bool) func(ctx context.Context, network
 		if err != nil {
 			return nil, err
 		}
-		// 目标经 DNS 前置代理时会解析到代理地址，这里同样只校验一次；代理自己做最终拨号。
 		if len(ips) == 0 {
 			return nil, fmt.Errorf("订阅地址无可用 IP")
 		}
@@ -588,7 +620,7 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	// 4. 混合内容：顶级 proxies: 块与块外分享链接交错（例如订阅里同时贴了 Clash 片段和 v2ray 链接，
 	//    或文件尾部混进一批 ss:// 链接导致整份内容不再是合法 YAML）。
 	//    严格按文档顺序分段解析，块内节点与块外链接都不丢。
-	if bytes.Contains(data, []byte("proxies:")) {
+	if hasTopLevelProxies(data) {
 		if mixed := parseMixedProxiesAndLinks(data, source); len(mixed) > 0 {
 			return mixed, nil
 		}
@@ -608,6 +640,19 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	return nil, fmt.Errorf("未能识别订阅内容格式")
 }
 
+// A comment or scalar mentioning proxies: is not a top-level proxies block.
+func hasTopLevelProxies(data []byte) bool {
+	found := false
+	forEachLine(data, func(line []byte) bool {
+		if bytes.HasPrefix(line, []byte("proxies:")) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 // parseMixedProxiesAndLinks 按文档顺序解析「Clash proxies: 块 + 块外分享链接」交错混排的内容。
 // 典型场景：订阅尾部混入若干 ss:// / vless:// 链接导致整份 YAML 不再合法，
 // 旧逻辑只抽取 proxies: 块并直接 return，块外链接被静默丢弃。这里逐段解析，任一方向都不丢行。
@@ -619,10 +664,14 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 	flushBlock := func() {
 		if block.Len() > 0 {
 			raw := block.Bytes()
-			if nodes := ExtractAndParseProxies(raw); len(nodes) > 0 {
-				out = append(out, mapsToEntries(nodes, source)...)
+			var parsed struct {
+				Proxies []any `yaml:"proxies"`
+			}
+			if err := safeYAMLUnmarshal(raw, &parsed); err == nil && parsed.Proxies != nil {
+				// 与结构化 YAML 走同一条路径，保留损坏节点及其原始位置。
+				out = append(out, parseClashProxySliceOrderPreserving(parsed.Proxies, source)...)
 			} else if entries, err := parseLinesOrderPreserving(raw, source); err == nil {
-				// proxies: 块本身也损坏时，逐行保底，仍不静默丢弃
+				// proxies: 块本身也损坏时，逐行保底。
 				out = append(out, entries...)
 			}
 			block.Reset()
@@ -737,7 +786,7 @@ func looksLikeNodeLine(raw []byte) bool {
 	if len(line) == 0 {
 		return false
 	}
-	if idx := bytes.Index(line, []byte("://")); idx > 0 && isValidSchemePrefix(string(line[:idx])) {
+	if idx := bytes.Index(line, []byte("://")); idx > 0 && !bytes.ContainsAny(line, " \t") && isValidSchemePrefix(string(line[:idx])) {
 		return true
 	}
 	if line[0] == '{' && line[len(line)-1] == '}' {
@@ -1228,6 +1277,16 @@ func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {
 	}
 	typ := strings.ToLower(strings.TrimSpace(toString(n["type"])))
 	srv := formatHostPort(toString(n["server"]), toString(n["port"]))
+	if typ == "wireguard" && (strField(n, "server") == "" || ToIntPort(n["port"]) <= 0) {
+		if peers, ok := n["peers"].([]any); ok {
+			for _, peer := range peers {
+				if pm, ok := peer.(map[string]any); ok && strField(pm, "server") != "" && ToIntPort(pm["port"]) > 0 && ToIntPort(pm["port"]) <= 65535 {
+					srv = formatHostPort(strField(pm, "server"), toString(pm["port"]))
+					break
+				}
+			}
+		}
+	}
 	if name == "" {
 		name = fmt.Sprintf("%s-%s", typ, srv)
 		n["name"] = name

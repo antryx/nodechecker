@@ -1,10 +1,15 @@
 name: Go CI
+run-name: ${{ inputs.dispatch_id && format('REMOTE_EXEC {0}', inputs.dispatch_id) || github.workflow }}
 
 on:
   workflow_dispatch:
     inputs:
       extra_command:
         description: "可选：在 src/ 下执行的任意命令（填了则只跑它，跳过常规 CI 步骤）"
+        required: false
+        type: string
+      dispatch_id:
+        description: "远程执行唯一标识（由工具生成）"
         required: false
         type: string
       artifact_paths:
@@ -51,7 +56,7 @@ jobs:
 
       - name: Compile and vet
         working-directory: src
-        shell: bash -o pipefail {0}
+        shell: bash -eo pipefail {0}
         run: |
           go build ./... 2>&1 | tee "$RUNNER_TEMP/ci-build.txt"
           go vet ./... 2>&1 | tee "$RUNNER_TEMP/ci-vet.txt"
@@ -95,6 +100,9 @@ jobs:
           go-version-file: src/go.mod
           cache: true
           cache-dependency-path: src/go.sum
+
+      - name: Test remote helper
+        run: python3 -m unittest discover -s ../scripts -p 'test_*.py' -v
 
       - name: Verify modules
         run: go mod verify 2>&1 | tee "$RUNNER_TEMP/ci-modverify.txt"
@@ -157,6 +165,24 @@ jobs:
           done
           gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
 
+  windows-exporter:
+    if: ${{ !inputs.extra_command }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Test atomic CSV export on Windows
+        working-directory: src
+        run: go test ./internal/exporter -count=1
+
   # ---- 远程执行：把 Actions 当作沙箱外的计算环境 ----
   # 本沙箱没有 Go 工具链，且 Actions 的日志/产物下载域名不可达；
   # 但 issue 正文可以读回，因此把命令输出写进 issue，由 scripts/remote.py 取回。
@@ -195,7 +221,9 @@ jobs:
         run: |
           set +e
           timeout 50m bash -c "$CMD" > "$RUNNER_TEMP/out.txt" 2>&1
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
 
       - name: Collect artifacts
         if: ${{ always() && inputs.artifact_paths != '' }}
@@ -222,6 +250,9 @@ jobs:
           {
             printf 'REMOTE_EXEC_RESULT %s\n\n' "$RUN_ID"
             printf 'commit: `%s`\nexit_code: `%s`\n\n' "${GITHUB_SHA:0:7}" "${EXIT_CODE:-n/a}"
+            if [ -f "$RUNNER_TEMP/out.txt" ] && [ "$(wc -c < "$RUNNER_TEMP/out.txt")" -gt 50000 ]; then
+              printf '输出超过 50000 字节，仅显示最后 50000 字节。\n\n'
+            fi
             printf '```console\n'
             tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
             printf '\n```\n'

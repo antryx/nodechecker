@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -26,7 +27,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.14.0 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.15.0 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files        []string
@@ -141,7 +142,7 @@ func main() {
 		}
 		errCount := printValidation(validate.ConfigWith(path, func(cfg *config.Config) {
 			applyCLIOverrides(cfg, overrides)
-			redact.SetSubscriptionSecrets(cfg.Inputs.Subscriptions)
+			redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 		}))
 		failedSubs := 0
 		if validateOnline {
@@ -172,7 +173,7 @@ func main() {
 	}
 
 	applyCLIOverrides(cfg, overrides)
-	redact.SetSubscriptionSecrets(cfg.Inputs.Subscriptions)
+	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 
 	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常
 	sink, sinkErr := debuglog.Init(debuglog.Options{
@@ -642,6 +643,7 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 //     全部像才按逗号拆成多条；只要有一段不像（例如 ?token=a,b 里的 b、路径里的 y），
 //     就认为逗号属于 URL 本身，整串作为一条链接使用。
 //
+// 查询串或片段中的逗号后若是无协议主机名，保守地视为 URL 一部分；多个 URL 可显式写协议。
 // 这样 https://host/sub?token=a,b 不会被腰斩，a.example.com/sub,b.example.com/sub 仍能拆成两条。
 func splitURLValues(value string) []string {
 	v := strings.TrimSpace(value)
@@ -655,8 +657,13 @@ func splitURLValues(value string) []string {
 	if len(parts) < 2 {
 		return parts
 	}
-	for _, part := range parts {
+	for i, part := range parts {
 		if !looksLikeURLStart(part) {
+			return []string{v}
+		}
+		// A comma followed by a bare domain inside a query/fragment is ambiguous.
+		// Keep it in the URL unless the next URL has an explicit HTTP(S) scheme.
+		if i > 0 && strings.ContainsAny(parts[i-1], "?#") && !strings.HasPrefix(strings.ToLower(part), "http://") && !strings.HasPrefix(strings.ToLower(part), "https://") {
 			return []string{v}
 		}
 	}
@@ -670,16 +677,16 @@ func looksLikeURLStart(s string) bool {
 		return false
 	}
 	if strings.Contains(s, "://") {
-		return true
+		u, err := url.Parse(s)
+		return err == nil && (strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && u.Hostname() != ""
 	}
-	host := s
-	if i := strings.IndexAny(host, "/?#"); i >= 0 {
-		host = host[:i]
+	u, err := url.Parse("http://" + s)
+	if err != nil || u.Hostname() == "" {
+		return false
 	}
-	host = strings.TrimSuffix(host, "]")
-	host = strings.TrimPrefix(host, "[")
-	if i := strings.LastIndex(host, ":"); i >= 0 { // 去掉端口
-		host = host[:i]
+	host := u.Hostname()
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.IsValid()
 	}
 	if host == "" {
 		return false

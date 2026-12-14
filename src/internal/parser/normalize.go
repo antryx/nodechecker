@@ -106,6 +106,23 @@ func NormalizeNode(m map[string]any) bool {
 	}
 	m["type"] = t
 
+	// Mihomo 使用不同的 TLS 主机字段：VMess/VLESS 使用 servername，
+	// Trojan/Hy/TUIC/AnyTLS/HTTP 使用 sni。显式目标字段优先，避免覆盖用户配置。
+	switch t {
+	case "trojan", "hysteria", "hysteria2", "tuic", "anytls", "http":
+		if strField(m, "sni") == "" {
+			if name := strField(m, "servername"); name != "" && name != "<nil>" {
+				m["sni"] = name
+			}
+		}
+	case "vmess", "vless":
+		if strField(m, "servername") == "" {
+			if name := strField(m, "sni"); name != "" && name != "<nil>" {
+				m["servername"] = name
+			}
+		}
+	}
+
 	// 4. 协议特定的必要修正
 	switch t {
 	case "trojan":

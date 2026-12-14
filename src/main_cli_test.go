@@ -137,3 +137,24 @@ func TestSplitURLValuesKeepsCommaInsideURL(t *testing.T) {
 		})
 	}
 }
+
+func TestBatch9SplitIPv6AndQueryComma(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  []string
+	}{
+		{"[::1]:8080/a,[2001:db8::1]/b", []string{"[::1]:8080/a", "[2001:db8::1]/b"}},
+		{"https://example.com/sub?hosts=a.example,b.example", []string{"https://example.com/sub?hosts=a.example,b.example"}},
+	} {
+		got := splitURLValues(tc.input)
+		if len(got) != len(tc.want) {
+			t.Errorf("%q: %#v, want %#v", tc.input, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("%q: %#v, want %#v", tc.input, got, tc.want)
+			}
+		}
+	}
+}

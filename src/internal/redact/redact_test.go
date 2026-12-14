@@ -40,3 +40,20 @@ func TestKnownSubscriptionSecretsInDiagnosticText(t *testing.T) {
 		t.Errorf("unexpected change %q", got)
 	}
 }
+
+func TestQuotedStructuredAndAuthToken(t *testing.T) {
+	for _, input := range []string{`{"password": "alpha beta"}`, `password: 'alpha beta'`, `auth_token=alphaBeta123`, `{"password":"alpha\" beta"}`} {
+		got := Text(input)
+		if strings.Contains(got, "alpha") || strings.Contains(got, "beta") || strings.Contains(got, "Beta") {
+			t.Errorf("credential leaked from %q: %q", input, got)
+		}
+	}
+}
+
+func TestProxyPasswordRegistered(t *testing.T) {
+	defer SetSubscriptionSecrets(nil)
+	SetSubscriptionSecrets([]string{"http://user:ProxyPassword123@proxy.example:8080"})
+	if got := Text("proxy error ProxyPassword123"); strings.Contains(got, "ProxyPassword123") {
+		t.Fatalf("proxy password leaked: %s", got)
+	}
+}
