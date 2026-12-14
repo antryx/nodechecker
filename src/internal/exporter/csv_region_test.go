@@ -76,8 +76,8 @@ func TestCSVKeepsUnlockResultWhenRegionUnknown(t *testing.T) {
 	}
 }
 
-// TestCSVFileModeIsReadable 锁住「产出 CSV 权限是 0600」的回归（Windows 无 Unix 权限位，跳过）。
-func TestCSVFileModeIsReadable(t *testing.T) {
+// TestCSVFileModeIsPrivate 新建 CSV 不应对其他用户开放（Windows 跳过）。
+func TestCSVFileModeIsPrivate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 不使用 Unix 权限位")
 	}
@@ -93,8 +93,8 @@ func TestCSVFileModeIsReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o644 {
-		t.Fatalf("CSV 权限 = %04o, want 0644", mode)
+	if mode := info.Mode().Perm(); mode&0o077 != 0 {
+		t.Fatalf("CSV 权限 = %04o, 不应对组或其他用户开放", mode)
 	}
 }
 

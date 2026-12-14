@@ -51,7 +51,7 @@ jobs:
 
       - name: Compile and vet
         working-directory: src
-        shell: bash -o pipefail {0}
+        shell: bash -eo pipefail {0}
         run: |
           go build ./... 2>&1 | tee "$RUNNER_TEMP/ci-build.txt"
           go vet ./... 2>&1 | tee "$RUNNER_TEMP/ci-vet.txt"
