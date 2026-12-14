@@ -141,7 +141,7 @@ func main() {
 		}
 		errCount := printValidation(validate.ConfigWith(path, func(cfg *config.Config) {
 			applyCLIOverrides(cfg, overrides)
-			redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Network.SubProxy))
+			redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 		}))
 		failedSubs := 0
 		if validateOnline {
@@ -172,7 +172,7 @@ func main() {
 	}
 
 	applyCLIOverrides(cfg, overrides)
-	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Network.SubProxy))
+	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 
 	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常
 	sink, sinkErr := debuglog.Init(debuglog.Options{
