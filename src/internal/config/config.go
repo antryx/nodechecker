@@ -116,7 +116,7 @@ type SpeedTestConfig struct {
 	TimeoutSec          int      `yaml:"timeout_sec"`            // 单节点测速超时时间（秒）
 	Streams             int      `yaml:"streams"`                // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
 	TotalSpeedLimitMBps float64  `yaml:"total_speed_limit_mbps"` // 全局总带宽限速（MB/s，0 表示不限速）
-	SkipIfDead          bool     `yaml:"skip_if_dead"`           // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁为 ×（仍保留输出行，仅省去无效等待）
+	SkipIfDead          bool     `yaml:"skip_if_dead"`           // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
 	RandomSpeedURL      bool     `yaml:"random_speed_url"`       // 为每个节点从 download_url + fallback_urls 池中随机选一个测速源，避免整批节点压同一 CDN（失败后仍按原回退链）
 }
 
