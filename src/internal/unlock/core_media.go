@@ -357,7 +357,7 @@ func validNetflixCountry(cc string) bool {
 
 const (
 	maxNetflixBody         = 4 * 1024 * 1024
-	minNetflixPositiveScan = 512 * 1024 // <head> 后仍需覆盖 jawbone 区域，避免漏掉「Oh no! 本国不可看」软不可用
+	minNetflixPositiveScan = 512 * 1024 // 较大页面进入完整扫描；正向结论仍需完整响应
 	netflixStreamChunk     = 32 * 1024
 	netflixStreamOverlap   = 256
 )
@@ -543,17 +543,14 @@ func netflixBufferVerdict(buf []byte, id string, httpCode int, truncated, final 
 	}
 
 	if httpCode == http.StatusOK && head.hasOGTitle && !head.genericTitle && head.boundID {
-		if strongPlay && (len(buf) >= minNetflixPositiveScan || htmlEnd >= 0) {
-			return "ok_strong", http.StatusOK, true, min(len(buf), max(headEnd, 0)), true
-		}
 		if final && !truncated && !netflixUpcomingOnly(lower) {
 			if strongPlay {
 				return "ok_strong", http.StatusOK, true, len(buf), true
 			}
 			return "ok_meta", http.StatusOK, false, len(buf), true
 		}
-		if final && truncated && strongPlay {
-			return "ok_strong", http.StatusOK, true, len(buf), true
+		if final && truncated {
+			return "truncated", 0, false, len(buf), true
 		}
 		if final && netflixUpcomingOnly(lower) {
 			return "remind_me", 0, false, len(buf), true
@@ -659,7 +656,8 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 	}
 
 	var reader io.Reader = resp.Body
-	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
+	encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	switch encoding {
 	case "gzip":
 		gz, gzErr := gzip.NewReader(resp.Body)
 		if gzErr != nil {
@@ -687,7 +685,8 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 			tailStart := max(0, len(buf)-netflixStreamOverlap)
 			window := strings.ToLower(string(buf[tailStart:]) + string(chunk[:n]))
 			buf = append(buf, chunk[:n]...)
-			completeEntity := resp.ContentLength > 0 && int64(len(buf)) >= resp.ContentLength
+			// Content-Length is the encoded length; buf contains decoded bytes.
+			completeEntity := (encoding == "" || encoding == "identity") && !resp.Uncompressed && resp.ContentLength > 0 && int64(len(buf)) >= resp.ContentLength
 			nonHTMLStatus := resp.StatusCode != http.StatusOK
 			if completeEntity || nonHTMLStatus || netflixWindowNeedsScan(window, len(buf)) {
 				code, status, strong, markerAt, stop := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, completeEntity)
@@ -703,8 +702,8 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 				return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
 			}
 			// 对端中途断流：已确证的正负证据不因尾部读取失败被抹掉。
-			code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, true)
-			if (status == http.StatusOK && strong) || status == http.StatusForbidden || status == http.StatusNotFound || code == "challenge" || code == "rate_limited" {
+			code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, true, true)
+			if status == http.StatusForbidden || status == http.StatusNotFound || code == "challenge" || code == "rate_limited" {
 				return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
 			}
 			p.code = "read_error"

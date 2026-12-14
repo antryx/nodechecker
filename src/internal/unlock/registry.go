@@ -351,7 +351,7 @@ type SharedEnv struct {
 	RootCtx        context.Context
 	LandingIP      string
 	LandingCountry string
-	// IPApiURL ip-api.com 兼容端点（为空时回退到免费明文 HTTP 端点）
+	// IPApiURL ip-api.com 兼容端点（为空时使用默认明文 HTTP；"off" 关闭）
 	IPApiURL string
 	// IPHTTPSURL 免费 HTTPS 伴生查询端点（"off" 关闭；为空回退到 ipinfo.io 默认）
 	IPHTTPSURL string
@@ -770,10 +770,11 @@ func doRequestRead(
 	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
 	case "gzip":
 		gz, gzErr := gzip.NewReader(resp.Body)
-		if gzErr == nil {
-			defer gz.Close()
-			reader = gz
+		if gzErr != nil {
+			return resp.StatusCode, nil, finalURL, fmt.Errorf("gzip 解压失败: %w", gzErr)
 		}
+		defer gz.Close()
+		reader = gz
 	case "br":
 		reader = brotli.NewReader(resp.Body)
 	}

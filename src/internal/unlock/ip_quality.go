@@ -91,7 +91,8 @@ type cachedIPProfile struct {
 
 var ipProfileCache sync.Map // key: "ip|country" -> *cachedIPProfile
 
-var directWHOISClient = &http.Client{Timeout: 6 * time.Second}
+// RIPEstat fallback is explicitly direct: ignore environment proxy settings.
+var directWHOISClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
 // cachedWHOIS 按路由前缀（IPv4 /24、IPv6 /48）合并 RIPEstat WHOIS 查询：
 // RIR 登记国/网段持有机构是被测网段的客观属性，不随取路出口变化；
@@ -418,6 +419,12 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	var mu sync.Mutex
 
 	initialIP := p.IP // 启动并发请求前固定目标，避免并发读取 p.IP
+	// Field precedence must not depend on which concurrent response arrives first.
+	// Explicit landing country > ippure > ip-api > ipinfo, with empty values ignored.
+	countryPriority, asnPriority, asOrgPriority := 0, 0, 0
+	if p.LandingCountry != "" {
+		countryPriority = 4
+	}
 	scamScore := -1
 
 	// 数据源 1：my.ippure.com/v1/info（走节点出口自查：获取 isResidential、isBroadcast、fraudScore、ASN）
@@ -451,14 +458,14 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		if p.IP == "" && res.IP != "" {
 			p.IP = res.IP
 		}
-		if p.LandingCountry == "" && res.CountryCode != "" {
-			p.LandingCountry = strings.ToUpper(res.CountryCode)
+		if country := strings.TrimSpace(res.CountryCode); country != "" && countryPriority < 3 {
+			p.LandingCountry, countryPriority = strings.ToUpper(country), 3
 		}
-		if res.ASN > 0 {
-			p.ASN = res.ASN
+		if res.ASN > 0 && asnPriority < 3 {
+			p.ASN, asnPriority = res.ASN, 3
 		}
-		if res.ASOrg != "" {
-			p.ASOrg = res.ASOrg
+		if org := strings.TrimSpace(res.ASOrg); org != "" && asOrgPriority < 3 {
+			p.ASOrg, asOrgPriority = org, 3
 		}
 		if res.FraudScore != nil && *res.FraudScore >= 0 {
 			p.FraudScore = *res.FraudScore
@@ -481,6 +488,9 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	wg.Add(1)
 	goSafe(func() {
 		defer wg.Done()
+		if strings.EqualFold(apiURL, "off") {
+			return
+		}
 		if initialIP != "" && ipapiCoolingDown(initialIP) {
 			return
 		}
@@ -530,17 +540,21 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		if p.IP == "" && res.Query != "" {
 			p.IP = res.Query
 		}
-		if p.LandingCountry == "" && res.CountryCode != "" {
-			p.LandingCountry = strings.ToUpper(res.CountryCode)
+		if country := strings.TrimSpace(res.CountryCode); country != "" && countryPriority < 2 {
+			p.LandingCountry, countryPriority = strings.ToUpper(country), 2
 		}
-		if p.ASN == 0 && res.AS != "" {
+		if asnPriority < 2 && res.AS != "" {
 			if m := reASNNum.FindStringSubmatch(res.AS); len(m) > 1 {
-				p.ASN, _ = strconv.Atoi(m[1])
+				if asn, err := strconv.Atoi(m[1]); err == nil && asn > 0 {
+					p.ASN, asnPriority = asn, 2
+				}
 			}
 		}
-		if p.ASOrg == "" && res.AS != "" {
+		if asOrgPriority < 2 && res.AS != "" {
 			if idx := strings.IndexByte(res.AS, ' '); idx > 0 {
-				p.ASOrg = strings.TrimSpace(res.AS[idx+1:])
+				if org := strings.TrimSpace(res.AS[idx+1:]); org != "" {
+					p.ASOrg, asOrgPriority = org, 2
+				}
 			}
 		}
 		// ip-api 的非空字段优先于 ipinfo；空值不能抹掉先到的伴生源。
@@ -608,8 +622,8 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 				if p.IP == "" && res.IP != "" {
 					p.IP = strings.TrimSpace(res.IP)
 				}
-				if p.LandingCountry == "" && res.Country != "" {
-					p.LandingCountry = strings.ToUpper(strings.TrimSpace(res.Country))
+				if country := strings.TrimSpace(res.Country); country != "" && countryPriority < 1 {
+					p.LandingCountry, countryPriority = strings.ToUpper(country), 1
 				}
 				if p.ReverseDNS == "" && res.Hostname != "" {
 					p.ReverseDNS = strings.ToLower(strings.TrimSpace(res.Hostname))
@@ -617,16 +631,18 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 				if org := strings.TrimSpace(res.Org); org != "" {
 					rest := org
 					if idx := strings.IndexByte(org, ' '); idx > 0 && reASNNum.MatchString(org[:idx]) {
-						if p.ASN == 0 {
+						if asnPriority < 1 {
 							if m := reASNNum.FindStringSubmatch(org[:idx]); len(m) > 1 {
-								p.ASN, _ = strconv.Atoi(m[1])
+								if asn, err := strconv.Atoi(m[1]); err == nil && asn > 0 {
+									p.ASN, asnPriority = asn, 1
+								}
 							}
 						}
 						rest = strings.TrimSpace(org[idx+1:])
 					}
 					if rest != "" {
-						if p.ASOrg == "" {
-							p.ASOrg = rest
+						if asOrgPriority < 1 {
+							p.ASOrg, asOrgPriority = rest, 1
 						}
 						if p.OrgName == "" {
 							p.OrgName = rest

@@ -149,7 +149,7 @@ func TestNetflixStreamEarlyStopPositiveAndNegative(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"positive stops after jawbone scan without trailing megabytes", false, 200, "ok_strong"},
+		{"complete positive page stops without trailing megabytes", false, 200, "ok_strong"},
 		{"body oh no stops before slow trailer", true, 404, "oh_no"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,7 +170,7 @@ func TestNetflixStreamEarlyStopPositiveAndNegative(t *testing.T) {
 				if tc.negative {
 					_, _ = io.WriteString(w, strings.Repeat("x", target-len(head)-7)+"Oh no!")
 				} else {
-					_, _ = io.WriteString(w, strings.Repeat("x", target-len(head)))
+					_, _ = io.WriteString(w, strings.Repeat("x", target-len(head))+"</body></html>")
 				}
 				if fl != nil {
 					fl.Flush()
