@@ -20,6 +20,8 @@
 import argparse
 import base64
 import json
+import ntpath
+import shlex
 import os
 import re
 import subprocess
@@ -150,6 +152,37 @@ def read_issue(number):
     return json.loads(r.stdout)["body"]
 
 
+def restore_artifact(path, size, encoded, allowed):
+    """Restore only requested relative paths without following symlinks (POSIX)."""
+    if path not in allowed or not path or "\\" in path or ntpath.isabs(path) or ntpath.splitdrive(path)[0]:
+        raise ValueError("unexpected or absolute artifact path")
+    parts = path.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise ValueError("invalid artifact path")
+    data = base64.b64decode(encoded, validate=True)
+    if len(data) != int(size):
+        raise ValueError("artifact size mismatch")
+    # Directory FDs plus O_NOFOLLOW prevent symlink swaps and traversal.
+    if not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd:
+        raise ValueError("safe artifact restoration is unsupported on this platform")
+    fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        out = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        with os.fdopen(out, "wb") as f:
+            f.write(data)
+    finally:
+        os.close(fd)
+    return len(data)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="在 GitHub Actions 上执行命令并把结果读回沙箱",
@@ -170,13 +203,13 @@ def main():
     if ns.mode == "sh":
         inner = " ".join(ns.args).strip()
     elif ns.mode == "test":
-        inner = "go test " + " ".join(ns.args)
+        inner = "go test " + shlex.join(ns.args)
     elif ns.mode == "fuzz":
-        inner = "go test " + " ".join(ns.args)
+        inner = "go test " + shlex.join(ns.args)
     elif ns.mode == "bench":
-        inner = "go test " + " ".join(ns.args)
+        inner = "go test " + shlex.join(ns.args)
     elif ns.mode == "build":
-        inner = "go build " + " ".join(ns.args)
+        inner = "go build " + shlex.join(ns.args)
     else:
         sys.exit("unknown mode")
     if not inner:
@@ -218,16 +251,11 @@ def main():
 
     artifacts = re.findall(r"ARTIFACT (\S+) (\d+) ([A-Za-z0-9+/=]+)", body)
     for path, size, b64 in artifacts:
-        data = base64.b64decode(b64)
-        # 远程 job 的工作目录是 src/，产物路径相对 src；还原时若仓库根下没有该文件、
-        # 而 src/ 下有，就落到 src/，否则会在仓库根多出一层 internal/ 之类的副本。
-        target = path
-        if not os.path.exists(path) and os.path.exists(os.path.join("src", path)):
-            target = os.path.join("src", path)
-        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
-        with open(target, "wb") as f:
-            f.write(data)
-        print(f"\n[已还原产物] {target} ({len(data)} B)", file=sys.stderr)
+        try:
+            length = restore_artifact(path, size, b64, set(ns.artifact))
+        except (ValueError, OSError) as exc:
+            sys.exit(f"拒绝还原产物 {path!r}: {exc}")
+        print(f"\n[已还原产物] {path} ({length} B)", file=sys.stderr)
 
     if not ns.keep_issue:
         gh("issue", "close", str(number), "--comment", "remote-exec 结果已读回，自动归档。")

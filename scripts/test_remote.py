@@ -34,3 +34,26 @@ class RemoteExitTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ArtifactSafetyTest(unittest.TestCase):
+    def test_paths_size_and_symlinks(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.getcwd()
+            os.chdir(tmp)
+            try:
+                self.assertEqual(remote.restore_artifact('dir/file', '3', 'YWJj', {'dir/file'}), 3)
+                with open('dir/file', 'rb') as f:
+                    self.assertEqual(f.read(), b'abc')
+                for path, size, allowed in [('../escape','3',{'../escape'}), ('/tmp/escape','3',{'/tmp/escape'}), ('dir/file','4',{'dir/file'}), ('dir/file','3',set())]:
+                    with self.subTest(path=path, size=size), self.assertRaises(ValueError):
+                        remote.restore_artifact(path, size, 'YWJj', allowed)
+                os.symlink('dir', 'link')
+                with self.assertRaises(OSError):
+                    remote.restore_artifact('link/file', '3', 'YWJj', {'link/file'})
+                os.symlink('file', 'dir/link')
+                with self.assertRaises(OSError):
+                    remote.restore_artifact('dir/link', '3', 'YWJj', {'dir/link'})
+            finally:
+                os.chdir(old)

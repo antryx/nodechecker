@@ -1453,9 +1453,22 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	return api
 }
 
+// Never send Claude browser headers to an untrusted redirect destination.
+func claudeRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 || !strings.EqualFold(req.URL.Scheme, "https") {
+		return http.ErrUseLastResponse
+	}
+	host := req.URL.Hostname()
+	if strings.EqualFold(host, "claude.ai") || (strings.EqualFold(host, "claude.com") && strings.EqualFold(strings.TrimSuffix(req.URL.Path, "/"), "/app-unavailable-in-region")) {
+		return nil
+	}
+	return http.ErrUseLastResponse
+}
+
 // detectClaudeWeb 走 claude.ai 网页登录页判定（会受人机验证影响）。
 func detectClaudeWeb(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewBrowserClient(5)
+	cli.CheckRedirect = claudeRedirectPolicy
 	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
 	headers := map[string]string{
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
