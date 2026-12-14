@@ -31,10 +31,6 @@ class RemoteExitTest(unittest.TestCase):
                 self.assertEqual(self.run_main(conclusion, f"exit_code: `{status}`\n"), expected)
         self.assertEqual(self.run_main("success", "no status"), 1)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
 class ArtifactSafetyTest(unittest.TestCase):
     def test_paths_size_and_symlinks(self):
         import os
@@ -57,3 +53,7 @@ class ArtifactSafetyTest(unittest.TestCase):
                     remote.restore_artifact('dir/link', '3', 'YWJj', {'dir/link'})
             finally:
                 os.chdir(old)
+
+
+if __name__ == "__main__":
+    unittest.main()

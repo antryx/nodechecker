@@ -307,15 +307,23 @@ func TestUncertainCategoryNormalization(t *testing.T) {
 }
 
 func TestClaudeRedirectPolicy(t *testing.T) {
-	for _, tc := range []struct { target string; allow bool }{
+	for _, tc := range []struct {
+		target string
+		allow  bool
+	}{
 		{"https://claude.ai/login", true},
 		{"https://claude.com/app-unavailable-in-region?locale=en", true},
 		{"https://claude.com/other", false},
 		{"https://claude.ai.evil.example/login", false},
 		{"http://claude.ai/login", false},
+		{"https://claude.ai:8443/login", false},
 	} {
 		req, err := http.NewRequest(http.MethodGet, tc.target, nil)
-		if err != nil { t.Fatal(err) }
-		if got := claudeRedirectPolicy(req, []*http.Request{{}}); (got == nil) != tc.allow { t.Errorf("%s: %v", tc.target, got) }
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := claudeRedirectPolicy(req, []*http.Request{{}}); (got == nil) != tc.allow {
+			t.Errorf("%s: %v", tc.target, got)
+		}
 	}
 }

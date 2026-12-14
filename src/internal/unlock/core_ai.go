@@ -1455,7 +1455,7 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 
 // Never send Claude browser headers to an untrusted redirect destination.
 func claudeRedirectPolicy(req *http.Request, via []*http.Request) error {
-	if len(via) >= 5 || !strings.EqualFold(req.URL.Scheme, "https") {
+	if len(via) >= 5 || !strings.EqualFold(req.URL.Scheme, "https") || (req.URL.Port() != "" && req.URL.Port() != "443") {
 		return http.ErrUseLastResponse
 	}
 	host := req.URL.Hostname()
