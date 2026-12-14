@@ -544,9 +544,15 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			}
 		}
 		// ip-api 的非空字段优先于 ipinfo；空值不能抹掉先到的伴生源。
-		if value := strings.TrimSpace(res.ISP); value != "" { p.ISPName = value }
-		if value := strings.TrimSpace(res.Org); value != "" { p.OrgName = value }
-		if value := strings.ToLower(strings.TrimSpace(res.Reverse)); value != "" { p.ReverseDNS = value }
+		if value := strings.TrimSpace(res.ISP); value != "" {
+			p.ISPName = value
+		}
+		if value := strings.TrimSpace(res.Org); value != "" {
+			p.OrgName = value
+		}
+		if value := strings.ToLower(strings.TrimSpace(res.Reverse)); value != "" {
+			p.ReverseDNS = value
+		}
 		p.RawMobile = res.Mobile
 		p.RawHosting = res.Hosting
 		p.RawProxy = res.Proxy
@@ -796,7 +802,9 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 		}
 		goSafe(func() {
 			defer func() {
-				if !entry.ok { ripeWHOISCache.CompareAndDelete(key, entry) }
+				if !entry.ok {
+					ripeWHOISCache.CompareAndDelete(key, entry)
+				}
 				close(entry.done)
 			}()
 			qctx, cancel := context.WithTimeout(sharedCtx, 7*time.Second)

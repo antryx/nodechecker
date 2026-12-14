@@ -206,11 +206,14 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 				conv["down"] = down
 			}
 			if ports, ok := m["server_ports"]; ok {
-				if value, first := singBoxPortRanges(ports); value != "" {
-					conv["ports"] = value
-					if ToIntPort(conv["port"]) == 0 {
-						conv["port"] = first
-					}
+				value, first := singBoxPortRanges(ports)
+				if value == "" {
+					res = append(res, invalidOutbound(m, typ, i))
+					continue
+				}
+				conv["ports"] = value
+				if ToIntPort(conv["port"]) == 0 {
+					conv["port"] = first
 				}
 			}
 
@@ -462,7 +465,9 @@ func singBoxPortRanges(value any) (string, int) {
 	var parts []string
 	switch v := value.(type) {
 	case []any:
-		for _, x := range v { parts = append(parts, fmt.Sprint(x)) }
+		for _, x := range v {
+			parts = append(parts, fmt.Sprint(x))
+		}
 	case []string:
 		parts = append(parts, v...)
 	case string:
@@ -475,10 +480,23 @@ func singBoxPortRanges(value any) (string, int) {
 	for _, item := range parts {
 		item = strings.TrimSpace(strings.ReplaceAll(item, ":", "-"))
 		bounds := strings.Split(item, "-")
-		if len(bounds) < 1 || len(bounds) > 2 { return "", 0 }
-		lo, err := strconv.Atoi(bounds[0]); if err != nil || lo < 1 || lo > 65535 { return "", 0 }
-		if len(bounds) == 2 { hi, err := strconv.Atoi(bounds[1]); if err != nil || hi < lo || hi > 65535 { return "", 0 } }
-		if first == 0 { first = lo }; result = append(result, item)
+		if len(bounds) < 1 || len(bounds) > 2 {
+			return "", 0
+		}
+		lo, err := strconv.Atoi(bounds[0])
+		if err != nil || lo < 1 || lo > 65535 {
+			return "", 0
+		}
+		if len(bounds) == 2 {
+			hi, err := strconv.Atoi(bounds[1])
+			if err != nil || hi < lo || hi > 65535 {
+				return "", 0
+			}
+		}
+		if first == 0 {
+			first = lo
+		}
+		result = append(result, item)
 	}
 	return strings.Join(result, ","), first
 }

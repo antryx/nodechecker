@@ -690,19 +690,27 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 // ColdTiming 拼在一起。带宽取最大；已知出口不一致时不合并地区和解锁结果。
 // 任一轮发生预算截断都保留截断标记，避免把未完成的重测误报为完整。
 func mergeLiveRetry(rep *NodeReport, cur NodeReport) {
-	if cur.BandwidthMBps > rep.BandwidthMBps { rep.BandwidthMBps = cur.BandwidthMBps }
-	if rep.BandwidthMBps > 0 { rep.SpeedFailed = false }
+	if cur.BandwidthMBps > rep.BandwidthMBps {
+		rep.BandwidthMBps = cur.BandwidthMBps
+	}
+	if rep.BandwidthMBps > 0 {
+		rep.SpeedFailed = false
+	}
 	if cur.Truncated && !rep.Truncated {
 		rep.Truncated, rep.TruncatedStage = true, cur.TruncatedStage
 	}
 	sameExit := rep.LandingIP == "" || cur.LandingIP == "" || rep.LandingIP == cur.LandingIP
-	if !sameExit { return }
+	if !sameExit {
+		return
+	}
 	if rep.LandingIP == "" && cur.LandingIP != "" {
 		rep.LandingIP, rep.Region = cur.LandingIP, cur.Region
 	} else if rep.LandingIP != "" && rep.LandingIP == cur.LandingIP && (rep.Region == "" || rep.Region == "-") && cur.Region != "" && cur.Region != "-" {
 		rep.Region = cur.Region
 	}
-	if rep.Unlocks == nil { rep.Unlocks = make(map[string]unlock.Result, len(cur.Unlocks)) }
+	if rep.Unlocks == nil {
+		rep.Unlocks = make(map[string]unlock.Result, len(cur.Unlocks))
+	}
 	mergeUnlockResults(rep.Unlocks, cur.Unlocks)
 }
 

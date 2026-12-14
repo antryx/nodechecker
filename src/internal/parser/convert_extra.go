@@ -464,7 +464,11 @@ func singBoxECHConfig(value any) string {
 		text = v
 	case []any:
 		var lines []string
-		for _, item := range v { if s, ok := item.(string); ok { lines = append(lines, s) } }
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				lines = append(lines, s)
+			}
+		}
 		text = strings.Join(lines, "\n")
 	case []string:
 		text = strings.Join(v, "\n")

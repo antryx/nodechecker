@@ -420,6 +420,8 @@ func TestNetflix403ReadsPastHeadForSplitMarker(t *testing.T) {
 		_, _ = io.WriteString(w, "<body>nsez-403</body></html>")
 	})
 	defer cleanup()
-	p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id:"70143836"})
-	if p.code != "nsez_403" || p.status != http.StatusForbidden { t.Fatalf("split marker missed: %+v", p) }
+	p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id: "70143836"})
+	if p.code != "nsez_403" || p.status != http.StatusForbidden {
+		t.Fatalf("split marker missed: %+v", p)
+	}
 }
