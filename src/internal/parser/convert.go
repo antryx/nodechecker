@@ -1479,6 +1479,8 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 
 func applyBracketKVParams(node map[string]any, params []string) {
 	var pendingHost string
+	ssWebsocket := false
+	ssWebsocketTLS := false
 
 	for _, kv := range params {
 		kv = strings.TrimSpace(kv)
@@ -1529,11 +1531,16 @@ func applyBracketKVParams(node map[string]any, params []string) {
 			node["skip-cert-verify"] = !ToBool(val)
 		case "obfs":
 			switch strings.ToLower(val) {
-			case "ws":
-				node["network"] = "ws"
-			case "wss":
-				node["network"] = "ws"
-				node["tls"] = true
+			case "ws", "wss":
+				if node["type"] == "ss" || node["type"] == "shadowsocks" {
+					ssWebsocket = true
+					ssWebsocketTLS = strings.EqualFold(val, "wss")
+				} else {
+					node["network"] = "ws"
+					if strings.EqualFold(val, "wss") {
+						node["tls"] = true
+					}
+				}
 			case "http", "tls":
 				if node["type"] == "ss" || node["type"] == "shadowsocks" {
 					node["plugin"] = "obfs"
@@ -1602,6 +1609,33 @@ func applyBracketKVParams(node map[string]any, params []string) {
 			}
 			rOpts["short-id"] = val
 			node["reality-opts"] = rOpts
+		}
+	}
+
+	if ssWebsocket {
+		opts := map[string]any{"mode": "websocket"}
+		if ssWebsocketTLS || ToBool(node["tls"]) {
+			opts["tls"] = true
+		}
+		if value, ok := node["skip-cert-verify"]; ok {
+			opts["skip-cert-verify"] = value
+		}
+		if path, ok := node["ws-path"]; ok {
+			opts["path"] = path
+		}
+		if headers, ok := node["ws-headers"]; ok {
+			if parsed := parseHeadersValue(headers); parsed != nil {
+				opts["headers"] = parsed
+			}
+		}
+		if pendingHost != "" {
+			opts["host"] = pendingHost
+			pendingHost = ""
+		}
+		node["plugin"] = "v2ray-plugin"
+		node["plugin-opts"] = opts
+		for _, key := range []string{"network", "tls", "skip-cert-verify", "ws-path", "ws-headers"} {
+			delete(node, key)
 		}
 	}
 

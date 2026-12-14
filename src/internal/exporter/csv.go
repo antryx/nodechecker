@@ -25,6 +25,12 @@ func SanitizeSourceName(name string) string {
 		return "source"
 	}
 	n = unsafeFileNameChars.Replace(n)
+	n = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return '_'
+		}
+		return r
+	}, n)
 	n = strings.Join(strings.Fields(n), "_")
 	n = strings.Trim(n, "._-")
 	// 限制长度，避免 Windows 路径超长
