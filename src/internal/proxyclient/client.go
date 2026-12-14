@@ -116,8 +116,8 @@ func New(rawConfig map[string]any, bucket *ratelimit.Bucket) (cli *Client, err e
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   6,
 		IdleConnTimeout:       8 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 15 * time.Second,
+		// Requests are bounded by their stage contexts or HTTPClient timeout.
+		// Fixed transport limits here would silently override configured longer timeouts.
 	}
 
 	return c, nil

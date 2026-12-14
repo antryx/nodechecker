@@ -134,9 +134,9 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 	close(jobCh)
 
 	// finish 把一次检测结果按 1:1 摊回到所有同配置行上
-	finish := func(gid int, rep NodeReport, perRowDone func() int64) {
+	finish := func(gid int, rep NodeReport, skipped bool, perRowDone func() int64) {
 		primaryIndex := entries[groups[gid][0]].Index
-		if extra := len(groups[gid]) - 1; extra > 0 {
+		if extra := len(groups[gid]) - 1; extra > 0 && !skipped {
 			r.reused.Add(int64(extra))
 		}
 		for _, idx := range groups[gid] {
@@ -151,7 +151,16 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 			// 被复用的行（与上面某行配置完全相同、只是名字不同）没有真正拨号，
 			// 但 -debug 承诺「每行都有一份链路」：这里补一份说明性链路，
 			// 免得排查时打开 node-traces 只看到行数对不上、以为该节点没测。
-			if out.Index != primaryIndex && r.sink != nil && r.sink.Enabled() && r.debug {
+			if skipped && r.sink != nil && r.sink.Enabled() && r.debug {
+				trace := &debuglog.NodeTrace{
+					Index: out.Index, Name: out.Name, Type: out.Type,
+					Server: out.Server, Source: out.Source, Attempts: 0,
+					Stages: []debuglog.Stage{{Name: "任务取消", OK: false, Detail: "排队期间任务已取消，未开始检测"}},
+				}
+				if err := r.sink.WriteNodeTrace(trace); err != nil {
+					r.sink.RecordTraceFailure(out.Index, out.Name, err)
+				}
+			} else if out.Index != primaryIndex && r.sink != nil && r.sink.Enabled() && r.debug {
 				stub := &debuglog.NodeTrace{
 					Index: out.Index, Name: out.Name, Type: out.Type,
 					Server: out.Server, Source: out.Source,
@@ -183,11 +192,11 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 			for gid := range jobCh {
 				if ctx.Err() != nil {
 					rep := deadReportKind(entries[groups[gid][0]], "任务已取消", "cancelled")
-					finish(gid, rep, func() int64 { return doneCount.Add(1) })
+					finish(gid, rep, true, func() int64 { return doneCount.Add(1) })
 					continue
 				}
 				rep := r.testSingleNodeSafely(ctx, entries[groups[gid][0]])
-				finish(gid, rep, func() int64 { return doneCount.Add(1) })
+				finish(gid, rep, false, func() int64 { return doneCount.Add(1) })
 			}
 		}()
 	}
@@ -442,8 +451,57 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	}
 	budget.settle(time.Since(geoStart))
 	addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
-	if rep.Alive && budget.markTruncated(&rep, "落地识别", tr, geoStart) {
+	if budget.exhausted() {
+		if !rep.Alive {
+			rep.FailureKind = "budget"
+			rep.ErrorMsg = "单节点总预算耗尽，落地识别未完成"
+		}
+		budget.markTruncated(&rep, "落地识别", tr, geoStart)
 		return rep
+	}
+
+	// 关闭延迟检测时，单凭 IP 服务失败不能认定节点不可达。
+	// 启用 skip_if_dead 且尚无连通证据时，用主/备用探测地址做轻量连通检查，
+	// 不记录延迟数值；两者失败才按现有延迟探测策略跳过后续阶段。
+	if !r.cfg.Latency.Enabled && !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
+		start := time.Now()
+		probeCtx, cancelProbe := budget.context(ctx)
+		timeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+		cli := pClient.HTTPClient(timeout, 3)
+		first := probeHTTPOnceTimed(probeCtx, cli, r.cfg.Latency.ProbeURL, timeout, false)
+		ok := first.OK
+		if !ok && probeCtx.Err() == nil {
+			fallback := r.cfg.Latency.FallbackProbeURL
+			if fallback == "" {
+				fallback = r.cfg.Latency.ProbeURL
+			}
+			ok = probeHTTPOnceTimed(probeCtx, cli, fallback, timeout, false).OK
+		}
+		cancelProbe()
+		budget.settle(time.Since(start))
+		rep.Alive = ok
+		addStage(tr, "连通性确认（未采样延迟）", start, ok, "落地识别未成功，使用主/备用探测地址确认")
+		if budget.exhausted() {
+			if !ok {
+				rep.FailureKind = "budget"
+				rep.ErrorMsg = "单节点总预算耗尽，连通性确认未完成"
+			}
+			budget.markTruncated(&rep, "连通性确认", tr, start)
+			return rep
+		}
+		if ctx.Err() != nil {
+			rep.FailureKind = "cancelled"
+			rep.ErrorMsg = "任务已取消"
+			return rep
+		}
+		if !ok {
+			rep.FailureKind = "network"
+			rep.ErrorMsg = first.Err
+			if rep.ErrorMsg == "" {
+				rep.ErrorMsg = "连通性确认失败"
+			}
+			return rep
+		}
 	}
 
 	// 阶段 3：流媒体与 AI 多平台并发解锁检测
