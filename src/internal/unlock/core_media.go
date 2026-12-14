@@ -690,7 +690,11 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 			nonHTMLStatus := resp.StatusCode != http.StatusOK
 			if completeEntity || nonHTMLStatus || netflixWindowNeedsScan(window, len(buf)) {
 				code, status, strong, markerAt, stop := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, completeEntity)
-				if stop {
+				// Positive evidence from compressed content is not complete until EOF validates
+				// the stream (including gzip checksum). Negative markers can stop early.
+				compressed := (encoding != "" && encoding != "identity") || resp.Uncompressed
+				incompletePositive := status == http.StatusOK && ((compressed && !errors.Is(readErr, io.EOF)) || (readErr != nil && !errors.Is(readErr, io.EOF)))
+				if stop && !incompletePositive {
 					return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
 				}
 			}
