@@ -160,6 +160,24 @@ jobs:
           done
           gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
 
+  windows-exporter:
+    if: ${{ !inputs.extra_command }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/go.mod
+          cache: true
+          cache-dependency-path: src/go.sum
+      - name: Test atomic CSV export on Windows
+        working-directory: src
+        run: go test ./internal/exporter -count=1
+
   # ---- 远程执行：把 Actions 当作沙箱外的计算环境 ----
   # 本沙箱没有 Go 工具链，且 Actions 的日志/产物下载域名不可达；
   # 但 issue 正文可以读回，因此把命令输出写进 issue，由 scripts/remote.py 取回。
