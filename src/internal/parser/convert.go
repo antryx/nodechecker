@@ -1264,6 +1264,45 @@ func isQuanXType(t string) bool {
 	return false
 }
 
+// splitBracketArgs preserves commas inside quoted values and common unquoted ALPN lists.
+func splitBracketArgs(input string) []string {
+	var args []string
+	start := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(input); i++ {
+		c := input[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 && c == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 && c == quote {
+			quote = 0
+		} else if quote == 0 && (c == '\'' || c == '"') {
+			quote = c
+		} else if quote == 0 && c == ',' {
+			args = append(args, input[start:i])
+			start = i + 1
+		}
+	}
+	args = append(args, input[start:])
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		value := strings.TrimSpace(arg)
+		if len(out) > 0 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(out[len(out)-1])), "alpn=") &&
+			(value == "h2" || value == "h3" || value == "http/1.1") {
+			out[len(out)-1] += "," + value
+		} else {
+			out = append(out, arg)
+		}
+	}
+	return out
+}
+
 // ParseBracketKVProxies 解析 Surge / Surfboard / Loon / Shadowrocket / Quantumult X 配置
 func ParseBracketKVProxies(data []byte) []map[string]any {
 	if bytes.IndexByte(data, '=') < 0 {
@@ -1310,7 +1349,7 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 			return true
 		}
 
-		args := strings.Split(right, ",")
+		args := splitBracketArgs(right)
 		leftLower := strings.ToLower(left)
 
 		// ── 分支 A: Quantumult X [server_local] 格式:
@@ -1541,7 +1580,13 @@ func applyBracketKVParams(node map[string]any, params []string) {
 		case "flow":
 			node["flow"] = val
 		case "alpn":
-			node["alpn"] = strings.Split(val, ",")
+			var protocols []string
+			for _, protocol := range strings.Split(val, ",") {
+				if protocol = strings.TrimSpace(protocol); protocol != "" {
+					protocols = append(protocols, protocol)
+				}
+			}
+			node["alpn"] = protocols
 		case "reality-public-key", "public-key":
 			rOpts, _ := node["reality-opts"].(map[string]any)
 			if rOpts == nil {

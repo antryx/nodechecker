@@ -40,3 +40,23 @@ func TestWireGuardBase64AndPeerEndpoint(t *testing.T) {
 		t.Fatalf("peer endpoint missing: %+v", entry)
 	}
 }
+
+func TestBracketALPNAndQuotedComma(t *testing.T) {
+	for _, line := range []string{
+		`node = trojan, example.com, 443, password=p, alpn=h2,http/1.1, ws-headers="X-Test:a,b"`,
+		`node = trojan, example.com, 443, password=p, alpn="h2,http/1.1", ws-headers="X-Test:a,b"`,
+	} {
+		nodes := ParseBracketKVProxies([]byte(line))
+		if len(nodes) != 1 || !reflect.DeepEqual(nodes[0]["alpn"], []string{"h2", "http/1.1"}) {
+			t.Fatalf("ALPN lost: %#v", nodes)
+		}
+		ws, ok := nodes[0]["ws-opts"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing ws options: %#v", nodes[0])
+		}
+		headers, ok := ws["headers"].(map[string]any)
+		if !ok || headers["X-Test"] != "a,b" {
+			t.Fatalf("quoted header lost: %#v", ws)
+		}
+	}
+}
