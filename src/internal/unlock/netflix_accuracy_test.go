@@ -425,3 +425,14 @@ func TestNetflix403ReadsPastHeadForSplitMarker(t *testing.T) {
 		t.Fatalf("split marker missed: %+v", p)
 	}
 }
+
+func TestNetflixForeignRedirectDiagnostic(t *testing.T) {
+	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://outside.example/landing", http.StatusFound)
+	})
+	defer cleanup()
+	got := detectNetflix(context.Background(), env)
+	if got.Status != StatusError || got.Reason != "foreign_redirect" {
+		t.Fatalf("foreign redirect must be diagnosed without following it: %+v", got)
+	}
+}
