@@ -148,6 +148,20 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 }
 
 func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
+	return loadFromRemoteURLStatus(subURL, cfg, fetcher, nil)
+}
+
+// loadFromRemoteURLStatus 为运行和在线校验共用相同的 UA/flag 回退策略。
+// status 中记录最后一次尝试的 HTTP 状态和响应字节数（成功时即成功的那次）。
+func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error), status *ProbeResult) ([]NodeEntry, error) {
+	fetch := func(target, ua string) ([]byte, error) {
+		var code int
+		data, err := fetchWithPolicyStatus(target, ua, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, &code)
+		if status != nil {
+			status.StatusCode, status.Bytes = code, len(data)
+		}
+		return data, err
+	}
 	uaCandidates := []string{
 		cfg.SubUserAgent,
 		config.DefaultSubUserAgent, // 与默认 UA 相同则会在下方 seenUA 去重，无副作用
@@ -176,7 +190,7 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 		}
 		seenUA[ua] = true
 
-		data, err := fetchWithUA(subURL, ua, cfg)
+		data, err := fetch(subURL, ua)
 		if err != nil {
 			lastErr = err
 			continue
@@ -203,7 +217,7 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 
 	// 若原始 URL 未带 flag=meta 且未解析出节点，尝试追加 flag=meta（兼容部分机场面板）
 	if metaURL, ok := appendFlagMetaURL(subURL); ok {
-		if data, err := fetchWithUA(metaURL, config.DefaultSubUserAgent, cfg); err == nil {
+		if data, err := fetch(metaURL, config.DefaultSubUserAgent); err == nil {
 			tried++
 			totalBytes += len(data)
 			if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
@@ -261,26 +275,12 @@ type ProbeResult struct {
 // ProbeSubscription 真实拉取一次订阅并解析，返回 HTTP 状态码 / 字节数 / 可解析节点数。
 // 与正常流程共用同一套拉取策略（超时、前置代理、UA、内网防护），所以它的结论就是运行时会看到的结果。
 func ProbeSubscription(subURL string, cfg config.InputsConfig) ProbeResult {
-	res := ProbeResult{URL: subURL}
-	var status int
-	data, err := fetchWithPolicyStatus(subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, &status)
-	res.StatusCode = status
-	res.Bytes = len(data)
-	if err != nil {
-		res.Err = err
-		return res
-	}
-	entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, func(u string) ([]byte, error) {
-		return fetchProvider(u, cfg)
-	})
-	if parseErr != nil {
-		res.Err = parseErr
-		return res
-	}
-	res.Nodes = len(entries)
-	if res.Nodes == 0 {
-		res.Err = fmt.Errorf("订阅可访问但没有解析出任何节点")
-	}
+	u := EnsureScheme(CleanURL(subURL))
+	res := ProbeResult{URL: u}
+	entries, err := loadFromRemoteURLStatus(u, cfg, func(providerURL string) ([]byte, error) {
+		return fetchProvider(providerURL, cfg)
+	}, &res)
+	res.Nodes, res.Err = len(entries), err
 	return res
 }
 
@@ -619,10 +619,14 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 	flushBlock := func() {
 		if block.Len() > 0 {
 			raw := block.Bytes()
-			if nodes := ExtractAndParseProxies(raw); len(nodes) > 0 {
-				out = append(out, mapsToEntries(nodes, source)...)
+			var parsed struct {
+				Proxies []any `yaml:"proxies"`
+			}
+			if err := safeYAMLUnmarshal(raw, &parsed); err == nil && parsed.Proxies != nil {
+				// 与结构化 YAML 走同一条路径，保留损坏节点及其原始位置。
+				out = append(out, parseClashProxySliceOrderPreserving(parsed.Proxies, source)...)
 			} else if entries, err := parseLinesOrderPreserving(raw, source); err == nil {
-				// proxies: 块本身也损坏时，逐行保底，仍不静默丢弃
+				// proxies: 块本身也损坏时，逐行保底。
 				out = append(out, entries...)
 			}
 			block.Reset()

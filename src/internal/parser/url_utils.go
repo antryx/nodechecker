@@ -2,6 +2,7 @@ package parser
 
 import (
 	"net/url"
+	"net/netip"
 	"strings"
 )
 
@@ -12,28 +13,21 @@ import (
 //   - 其余一律 https——订阅 URL 普遍带 token，默认 http 会让凭据明文过链路；
 //     确实只有 http 的站点请在配置里显式写 http://。
 func EnsureScheme(s string) string {
-	// 常见路径（已带协议头）零分配返回：订阅与 provider 地址都会经过这里。
+	s = strings.TrimSpace(s)
 	if strings.Contains(s, "://") {
-		return strings.TrimSpace(s)
-	}
-	if s = strings.TrimSpace(s); strings.Contains(s, "://") {
 		return s
 	}
 
-	// 只切出 host 段（到 / ? # 或第一个冒号为止），避免 net.SplitHostPort 的分配。
-	host := s
-	if i := strings.IndexAny(host, "/?#"); i >= 0 {
-		host = host[:i]
-	}
-	hostPort := host
-	if i := strings.LastIndexByte(host, ':'); i > 0 && !strings.Contains(host[i:], "]") {
-		host = host[:i]
-	}
-	host = strings.Trim(host, "[]")
-	// 本机地址保持 http（本地面板 / 自建订阅），其余一律 https。
-	if strings.EqualFold(host, "localhost") || host == "::1" ||
-		strings.HasPrefix(strings.TrimPrefix(hostPort, "["), "127.") {
-		return "http://" + s
+	// 只对显式 localhost 或实际的回环 IP 默认使用 HTTP；域名即使以
+	// 127. 开头也不是 IP，必须默认 HTTPS。通过 URL 解析兼容端口和 IPv6。
+	if u, err := url.Parse("https://" + s); err == nil {
+		host := u.Hostname()
+		if strings.EqualFold(host, "localhost") {
+			return "http://" + s
+		}
+		if ip, err := netip.ParseAddr(host); err == nil && ip.Unmap().IsLoopback() {
+			return "http://" + s
+		}
 	}
 
 	return "https://" + s

@@ -191,3 +191,21 @@ func namesOf(entries []NodeEntry) []string {
 	}
 	return out
 }
+
+func TestMixedProxyBlockPreservesInvalidSlots(t *testing.T) {
+	doc := `proxies:
+  - {name: first, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: hello}
+  - {name: broken, server: example.com, port: 443}
+  - invalid-entry
+  - {name: policy, type: select}
+  - {name: last, type: trojan, server: example.com, port: 443, password: hello}
+ss://YWVzLTEyOC1nY206aGVsbG8@example.net:443#tail
+`
+	entries, err := ParseContentOrderPreserving([]byte(doc), "mixed", false, nil)
+	if err != nil || len(entries) != 5 {
+		t.Fatalf("got %d entries, err=%v: %+v", len(entries), err, entries)
+	}
+	if entries[0].Name != "first" || entries[1].Name != "broken" || entries[1].ParseError == "" || entries[2].ParseError == "" || entries[3].Name != "last" || entries[4].Name != "tail" {
+		t.Fatalf("invalid slots or order not preserved: %+v", entries)
+	}
+}

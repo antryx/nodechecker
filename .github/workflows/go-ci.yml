@@ -96,6 +96,9 @@ jobs:
           cache: true
           cache-dependency-path: src/go.sum
 
+      - name: Test remote helper
+        run: python3 -m unittest discover -s ../scripts -p 'test_*.py' -v
+
       - name: Verify modules
         run: go mod verify 2>&1 | tee "$RUNNER_TEMP/ci-modverify.txt"
 
@@ -195,7 +198,9 @@ jobs:
         run: |
           set +e
           timeout 50m bash -c "$CMD" > "$RUNNER_TEMP/out.txt" 2>&1
-          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
 
       - name: Collect artifacts
         if: ${{ always() && inputs.artifact_paths != '' }}

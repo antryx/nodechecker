@@ -19,6 +19,11 @@ func TestEnsureSchemeMatchesValidate(t *testing.T) {
 		"example.com/sub?token=abc":     "https://example.com/sub?token=abc",
 		"raw.githubusercontent.com/a/b": "https://raw.githubusercontent.com/a/b",
 		"github.com/a/b":                "https://github.com/a/b",
+		"127.example.com/sub":           "https://127.example.com/sub",
+		"127.0.0.1.example.com/sub":     "https://127.0.0.1.example.com/sub",
+		"127.123.1.2:80/sub":             "http://127.123.1.2:80/sub",
+		"[::ffff:127.0.0.1]:8080/sub":   "http://[::ffff:127.0.0.1]:8080/sub",
+		"user:pass@127.example.com/sub":  "https://user:pass@127.example.com/sub",
 		"sub.example.com:8443/x":        "https://sub.example.com:8443/x",
 		"  example.com/x  ":             "https://example.com/x",
 	}

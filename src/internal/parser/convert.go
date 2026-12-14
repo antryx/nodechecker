@@ -986,6 +986,16 @@ func ParseWireGuardURI(link string) map[string]any {
 }
 
 // ParseSSRURI 解析 ssr:// 链接 (Base64解码 + 参数提取)
+// SSR 字段按协议明确是 Base64，不使用整段订阅的长度启发式。
+// 解码失败时保留原值，兼容非标准分享链接。
+func decodeSSRField(value string) string {
+	decoded, err := decodeBase64Bytes([]byte(value))
+	if err != nil {
+		return value
+	}
+	return string(decoded)
+}
+
 func ParseSSRURI(link string) map[string]any {
 	content := link
 	if len(link) >= 6 && strings.EqualFold(link[:6], "ssr://") {
@@ -1011,7 +1021,7 @@ func ParseSSRURI(link string) map[string]any {
 		"server":   strings.Join(fields[:n-5], ":"),
 		"port":     ToIntPort(fields[n-5]),
 		"cipher":   fields[n-3],
-		"password": string(TryDecodeBase64([]byte(fields[n-1]))),
+		"password": decodeSSRField(fields[n-1]),
 		"protocol": fields[n-4],
 		"obfs":     fields[n-2],
 	}
@@ -1020,7 +1030,7 @@ func ParseSSRURI(link string) map[string]any {
 		for pair := range strings.SplitSeq(parts[1], "&") {
 			kv := strings.SplitN(pair, "=", 2)
 			if len(kv) == 2 {
-				val := string(TryDecodeBase64([]byte(kv[1])))
+				val := decodeSSRField(kv[1])
 				switch kv[0] {
 				case "remarks":
 					node["name"] = val

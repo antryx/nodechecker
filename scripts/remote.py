@@ -206,6 +206,11 @@ def main():
         sys.exit("runner 没有写回结果 issue（workflow 可能未生效或权限不足）")
 
     body = read_issue(number)
+    # 双重检查：workflow/job 结论与命令退出码必须都成功，缺失或损坏时保守失败。
+    exit_match = re.search(r"(?m)^exit_code: `(\d+)`$", body)
+    command_ok = exit_match is not None and int(exit_match.group(1)) == 0
+    if not command_ok:
+        print("→ 命令失败或结果缺少有效退出码", file=sys.stderr)
     # 正文结构：说明 → ```console 输出 ``` → ARTIFACT manifest
     m = re.search(r"```console\n(.*?)\n```", body, re.S)
     if m:
@@ -226,7 +231,7 @@ def main():
 
     if not ns.keep_issue:
         gh("issue", "close", str(number), "--comment", "remote-exec 结果已读回，自动归档。")
-    sys.exit(0 if conclusion == "success" else 1)
+    sys.exit(0 if conclusion == "success" and command_ok else 1)
 
 
 if __name__ == "__main__":
