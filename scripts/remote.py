@@ -242,17 +242,23 @@ def main():
         sys.exit("runner 没有写回结果 issue（workflow 可能未生效或权限不足）")
 
     body = read_issue(number)
-    # 双重检查：workflow/job 结论与命令退出码必须都成功，缺失或损坏时保守失败。
-    exit_match = re.search(r"(?m)^exit_code: `(\d+)`$", body)
+    # 正文结构：说明 → ```console 输出 ``` → ARTIFACT manifest。
+    # The command may print Markdown fences and ARTIFACT-like lines itself.
+    # The workflow's closing fence is the last one; manifests follow it.
+    m = re.search(r"```console\n(.*)\n```(?:\n|$)", body, re.S)
+    if not m:
+        sys.exit("结果缺少完整的输出代码块")
+    header = body[:m.start()]
+    # Do not mistake a status line printed by the command for workflow metadata.
+    exit_match = re.search(r"(?m)^exit_code: `(\d+)`$", header)
     command_ok = exit_match is not None and int(exit_match.group(1)) == 0
     if not command_ok:
         print("→ 命令失败或结果缺少有效退出码", file=sys.stderr)
-    # 正文结构：说明 → ```console 输出 ``` → ARTIFACT manifest
-    m = re.search(r"```console\n(.*?)\n```", body, re.S)
-    if m:
-        print(m.group(1))
+    if "输出超过 50000 字节，仅显示最后 50000 字节。" in header:
+        print("→ 输出超过 50000 字节，仅显示最后 50000 字节。", file=sys.stderr)
+    print(m.group(1))
 
-    artifacts = re.findall(r"ARTIFACT (\S+) (\d+) ([A-Za-z0-9+/=]+)", body)
+    artifacts = re.findall(r"(?m)^ARTIFACT (\S+) (\d+) ([A-Za-z0-9+/=]+)$", body[m.end():])
     for path, size, b64 in artifacts:
         try:
             length = restore_artifact(path, size, b64, set(ns.artifact))

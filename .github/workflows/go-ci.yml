@@ -250,6 +250,9 @@ jobs:
           {
             printf 'REMOTE_EXEC_RESULT %s\n\n' "$RUN_ID"
             printf 'commit: `%s`\nexit_code: `%s`\n\n' "${GITHUB_SHA:0:7}" "${EXIT_CODE:-n/a}"
+            if [ -f "$RUNNER_TEMP/out.txt" ] && [ "$(wc -c < "$RUNNER_TEMP/out.txt")" -gt 50000 ]; then
+              printf '输出超过 50000 字节，仅显示最后 50000 字节。\n\n'
+            fi
             printf '```console\n'
             tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
             printf '\n```\n'
