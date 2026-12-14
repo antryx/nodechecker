@@ -47,6 +47,7 @@ func testTunnelProxy(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 			return
 		}
 		inner.Header.Set("X-Test-Connect-Target", r.Host)
+		inner.Header.Set("X-Test-Proxy-Auth", r.Header.Get("Proxy-Authorization"))
 		rec := httptest.NewRecorder()
 		handler(rec, inner)
 		response := rec.Result()
@@ -61,6 +62,9 @@ func TestPinnedProxyChecksEveryDestinationAndPinsHTTP(t *testing.T) {
 	var hits atomic.Int32
 	proxy := testTunnelProxy(t, func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		if r.Header.Get("X-Test-Proxy-Auth") != "Basic dXNlcjpwdw==" || r.Header.Get("Proxy-Authorization") != "" {
+			t.Errorf("proxy credentials not confined to CONNECT: %v", r.Header)
+		}
 		if r.Header.Get("X-Test-Connect-Target") != "8.8.8.8:80" || r.Host != "public.example" {
 			t.Errorf("target not pinned or Host changed: target=%s Host=%s", r.Header.Get("X-Test-Connect-Target"), r.Host)
 		}
@@ -79,7 +83,8 @@ func TestPinnedProxyChecksEveryDestinationAndPinsHTTP(t *testing.T) {
 			return nil, fmt.Errorf("unknown host")
 		}
 	}
-	client := &http.Client{Transport: testPinnedProxy(t, proxy.URL, lookup), Timeout: 2 * time.Second}
+	proxyURL := strings.Replace(proxy.URL, "http://", "http://user:pw@", 1)
+	client := &http.Client{Transport: testPinnedProxy(t, proxyURL, lookup), Timeout: 2 * time.Second}
 	resp, err := client.Get("http://public.example/sub")
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +143,7 @@ func TestPinnedProxyTLSHostAndHTTPSProxy(t *testing.T) {
 	if len(cert.DNSNames) == 0 {
 		t.Skip("test TLS certificate has no DNS name")
 	}
-	host := cert.DNSNames[0]
+	host := strings.Replace(cert.DNSNames[0], "*", "test", 1)
 	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect {
 			t.Errorf("expected CONNECT, got %s", r.Method)
@@ -196,49 +201,88 @@ func TestPinnedSOCKSProxyReceivesIPAddress(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		c, err := ln.Accept()
-		if err != nil { errCh <- err; return }
+		if err != nil {
+			errCh <- err
+			return
+		}
 		defer c.Close()
 		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
 		var greeting [2]byte
-		if _, err = io.ReadFull(c, greeting[:]); err != nil { errCh <- err; return }
+		if _, err = io.ReadFull(c, greeting[:]); err != nil {
+			errCh <- err
+			return
+		}
 		methods := make([]byte, int(greeting[1]))
-		if _, err = io.ReadFull(c, methods); err != nil { errCh <- err; return }
+		if _, err = io.ReadFull(c, methods); err != nil {
+			errCh <- err
+			return
+		}
 		_, _ = c.Write([]byte{5, 0})
 		var req [4]byte
-		if _, err = io.ReadFull(c, req[:]); err != nil { errCh <- err; return }
-		if req[3] != 1 { errCh <- fmt.Errorf("SOCKS target not IPv4: %v", req); return }
+		if _, err = io.ReadFull(c, req[:]); err != nil {
+			errCh <- err
+			return
+		}
+		if req[3] != 1 {
+			errCh <- fmt.Errorf("SOCKS target not IPv4: %v", req)
+			return
+		}
 		var addr [6]byte
-		if _, err = io.ReadFull(c, addr[:]); err != nil { errCh <- err; return }
+		if _, err = io.ReadFull(c, addr[:]); err != nil {
+			errCh <- err
+			return
+		}
 		if net.IP(addr[:4]).String() != "8.8.8.8" || binary.BigEndian.Uint16(addr[4:]) != 80 {
-			errCh <- fmt.Errorf("unexpected SOCKS destination %v", addr); return
+			errCh <- fmt.Errorf("unexpected SOCKS destination %v", addr)
+			return
 		}
 		_, _ = c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
 		request, err := http.ReadRequest(bufio.NewReader(c))
-		if err != nil { errCh <- err; return }
-		if request.Host != "public.example" { errCh <- fmt.Errorf("host changed: %s", request.Host); return }
+		if err != nil {
+			errCh <- err
+			return
+		}
+		if request.Host != "public.example" {
+			errCh <- fmt.Errorf("host changed: %s", request.Host)
+			return
+		}
 		_, err = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 		errCh <- err
 	}()
-	lookup := func(context.Context, string, string) ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil }
+	lookup := func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	}
 	client := &http.Client{Transport: testPinnedProxy(t, "socks5://"+ln.Addr().String(), lookup), Timeout: 3 * time.Second}
 	resp, err := client.Get("http://public.example/sub")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	resp.Body.Close()
-	if err := <-errCh; err != nil { t.Fatal(err) }
+	if err := <-errCh; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestExplicitProxyAndReservedAddressPolicy(t *testing.T) {
 	for _, raw := range []string{"ftp://proxy.example:21", "proxy.example:8080", "http://", "http://proxy.example/path", "http://proxy.example?q=1"} {
-		if ValidateSubscriptionProxy(raw) == nil { t.Errorf("accepted bad proxy %q", raw) }
+		if ValidateSubscriptionProxy(raw) == nil {
+			t.Errorf("accepted bad proxy %q", raw)
+		}
 	}
 	for _, raw := range []string{"http://127.0.0.1:7890", "https://proxy.example:443", "socks5://user:pass@proxy.example:1080", "socks5h://proxy.example:1080"} {
-		if err := ValidateSubscriptionProxy(raw); err != nil { t.Errorf("valid proxy %q: %v", raw, err) }
+		if err := ValidateSubscriptionProxy(raw); err != nil {
+			t.Errorf("valid proxy %q: %v", raw, err)
+		}
 	}
 	for _, ip := range []string{"10.0.0.1", "169.254.169.254", "100.64.0.1", "192.0.2.1", "198.51.100.1", "203.0.113.1", "240.0.0.1", "2001:db8::1", "64:ff9b::a00:1", "2002:0a00:0001::1", "::ffff:192.168.1.1"} {
-		if isPublicOrLoopbackIP(netip.MustParseAddr(ip)) { t.Errorf("unsafe target allowed: %s", ip) }
+		if isPublicOrLoopbackIP(netip.MustParseAddr(ip)) {
+			t.Errorf("unsafe target allowed: %s", ip)
+		}
 	}
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Host, "10.20.30.40") { t.Errorf("unexpected proxy target: %s", r.URL) }
+		if !strings.Contains(r.URL.Host, "10.20.30.40") {
+			t.Errorf("unexpected proxy target: %s", r.URL)
+		}
 		_, _ = io.WriteString(w, "ok")
 	}))
 	defer proxy.Close()
@@ -253,3 +297,83 @@ func TestExplicitProxyAndReservedAddressPolicy(t *testing.T) {
 	}
 }
 
+func TestPinnedProxyRejectsDNSRebindingOnRedirect(t *testing.T) {
+	var lookups atomic.Int32
+	var hits atomic.Int32
+	proxy := testTunnelProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Location", "/next")
+		w.WriteHeader(http.StatusFound)
+	})
+	defer proxy.Close()
+	lookup := func(context.Context, string, string) ([]netip.Addr, error) {
+		if lookups.Add(1) == 1 {
+			return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
+	}
+	client := &http.Client{Transport: testPinnedProxy(t, proxy.URL, lookup), Timeout: 2 * time.Second}
+	if resp, err := client.Get("http://rebind.example/start"); err == nil {
+		resp.Body.Close()
+		t.Fatal("DNS rebind accepted")
+	}
+	if hits.Load() != 1 || lookups.Load() != 2 {
+		t.Fatalf("redirect was not rechecked: hits=%d lookups=%d", hits.Load(), lookups.Load())
+	}
+}
+
+func TestProxyConnectHeaderLimitAndCancellation(t *testing.T) {
+	for _, tc := range []struct { name string; payload string; timeout time.Duration; want string }{
+		{"oversized", "HTTP/1.1 200 OK\r\nX-Fill: " + strings.Repeat("x", 70*1024), time.Second, "64 KiB"},
+		{"cancelled", "", 50 * time.Millisecond, "deadline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil { t.Fatal(err) }
+			defer ln.Close()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				c, err := ln.Accept()
+				if err != nil { return }
+				defer c.Close()
+				if _, err = http.ReadRequest(bufio.NewReader(c)); err != nil { return }
+				if tc.payload != "" { _, _ = io.WriteString(c, tc.payload) }
+				_, _ = io.Copy(io.Discard, c)
+			}()
+			lookup := func(context.Context, string, string) ([]netip.Addr, error) { return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil }
+			client := &http.Client{Transport: testPinnedProxy(t, "http://"+ln.Addr().String(), lookup), Timeout: tc.timeout}
+			resp, err := client.Get("http://public.example/sub")
+			if err == nil { resp.Body.Close(); t.Fatal("expected failure") }
+			if !strings.Contains(err.Error(), tc.want) { t.Errorf("unexpected error: %v", err) }
+			select { case <-done: case <-time.After(2*time.Second): t.Fatal("proxy connection not closed") }
+		})
+	}
+}
+
+func TestExplicitLANProxyAccepted(t *testing.T) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil { t.Skip(err) }
+	var ln net.Listener
+	for _, addr := range addrs {
+		p, err := netip.ParsePrefix(addr.String())
+		if err != nil || !p.Addr().Is4() || !p.Addr().IsPrivate() { continue }
+		ln, err = net.Listen("tcp", net.JoinHostPort(p.Addr().String(), "0"))
+		if err == nil { break }
+	}
+	if ln == nil { t.Skip("no bindable LAN address") }
+	defer ln.Close()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect { w.WriteHeader(http.StatusBadRequest); return }
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil { return }
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+		if _, err := http.ReadRequest(rw.Reader); err != nil { return }
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+	data, err := fetchWithPolicyStatus("http://127.0.0.1/sub", "test", 3, "http://"+ln.Addr().String(), false, false, nil)
+	if err != nil || string(data) != "ok" { t.Fatalf("trusted LAN proxy rejected: %q %v", data, err) }
+}

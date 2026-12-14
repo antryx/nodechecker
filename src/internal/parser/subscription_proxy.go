@@ -145,7 +145,7 @@ func (p *pinnedSubscriptionProxy) dialTunnel(ctx context.Context, network, targe
 	if p.proxy.User != nil {
 		password, _ := p.proxy.User.Password()
 		encoded := base64.StdEncoding.EncodeToString([]byte(p.proxy.User.Username() + ":" + password))
-		connect.Header.Set("Proxy-Authorization", "Basic " + encoded)
+		connect.Header.Set("Proxy-Authorization", "Basic "+encoded)
 	}
 	if err := connect.Write(conn); err != nil {
 		return nil, err
@@ -166,9 +166,9 @@ func (p *pinnedSubscriptionProxy) dialTunnel(ctx context.Context, network, targe
 
 // Bound the untrusted proxy response headers without limiting tunneled traffic.
 type proxyHandshakeReader struct {
-	conn net.Conn
+	conn      net.Conn
 	remaining int
-	complete bool
+	complete  bool
 }
 
 func (r *proxyHandshakeReader) Read(b []byte) (int, error) {
