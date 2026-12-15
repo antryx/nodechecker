@@ -55,6 +55,7 @@ const (
 // IPProfile 汇总多源探测与三层证据推理后的完整出口 IP 档案
 type IPProfile struct {
 	IP             string
+	SourceConflict bool // 未知落地 IP 时，自查来源返回了不同的有效 IP
 	LandingCountry string
 	WHOISCountry   string
 	WHOISNetName   string
@@ -425,6 +426,17 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		countryPriority = 4
 	}
 	scamScore := -1
+	sourceConflict := false
+	// 必须在 mu 保护下调用；无效地址不是来源冲突，已知落地 IP 时仍只丢弃不匹配的来源。
+	acceptSource := func(reported string) bool {
+		if acceptProfileSourceIP(p.IP, reported) {
+			return true
+		}
+		if initialIP == "" && p.IP != "" && acceptProfileSourceIP("", reported) {
+			sourceConflict = true
+		}
+		return false
+	}
 
 	// 数据源 1：my.ippure.com/v1/info（走节点出口自查：获取 isResidential、isBroadcast、fraudScore、ASN）
 	wg.Add(1)
@@ -450,7 +462,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if !acceptProfileSourceIP(p.IP, res.IP) {
+		if !acceptSource(res.IP) {
 			return
 		}
 		p.HasIPPure = true
@@ -532,7 +544,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if !acceptProfileSourceIP(p.IP, res.Query) {
+		if !acceptSource(res.Query) {
 			return
 		}
 		p.HasIPAPI = true
@@ -614,7 +626,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				if !acceptProfileSourceIP(p.IP, res.IP) {
+				if !acceptSource(res.IP) {
 					return
 				}
 				p.HasIPInfo = true
@@ -689,6 +701,11 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	}
 
 	wg.Wait()
+
+	if sourceConflict {
+		// 不基于先返回的地址补查 WHOIS/风险分，也不输出任何一方的画像。
+		return &IPProfile{SourceConflict: true, FraudScore: -1, Attribution: AttrUnknown, PrimaryType: TypeUnknown}
+	}
 
 	if p.FraudScore < 0 && scamScore >= 0 {
 		p.FraudScore = scamScore
@@ -1226,6 +1243,9 @@ var errIPIntelUnavailable = errors.New("IP 情报源均不可用，未确认")
 
 func detectIPNative(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
+	if prof != nil && prof.SourceConflict {
+		return Result{RawValue: AttrUnknown, Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法确认归属"}
+	}
 	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
@@ -1234,6 +1254,9 @@ func detectIPNative(ctx context.Context, env *SharedEnv) Result {
 
 func detectIPUsage(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
+	if prof != nil && prof.SourceConflict {
+		return Result{RawValue: TypeUnknown, Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法确认归属"}
+	}
 	if prof == nil || prof.PrimaryType == "" || prof.PrimaryType == "-" {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
@@ -1248,6 +1271,9 @@ func hasRiskEvidence(p *IPProfile) bool {
 
 func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
+	if prof != nil && prof.SourceConflict {
+		return Result{RawValue: "-", Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法确认归属"}
+	}
 	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0) {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}

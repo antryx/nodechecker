@@ -52,3 +52,43 @@ func TestUnknownLandingIPWithConflictingSources(t *testing.T) {
 		})
 	}
 }
+
+func TestIPSourceConflictBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, pureIP, apiIP, infoIP string
+		conflict                           bool
+		pure, api, info                    bool
+	}{
+		{"ipinfo_disagrees", "", "203.0.113.10", "203.0.113.10", "203.0.113.20", true, false, false, false},
+		{"known_landing_wins", "203.0.113.10", "203.0.113.20", "203.0.113.10", "203.0.113.10", false, false, true, true},
+		{"mapped_v4_matches", "", "::ffff:203.0.113.10", "203.0.113.10", "", false, true, true, false},
+		{"invalid_source_ignored", "", "invalid", "203.0.113.10", "", false, false, true, false},
+		{"single_source", "", "203.0.113.10", "", "", false, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Host {
+				case "my.ippure.com":
+					_, _ = io.WriteString(w, `{"ip":"`+tc.pureIP+`","countryCode":"US","isResidential":true}`)
+				case "ipapi.test":
+					_, _ = io.WriteString(w, `{"status":"success","query":"`+tc.apiIP+`","countryCode":"US"}`)
+				case "ipinfo.test":
+					_, _ = io.WriteString(w, `{"ip":"`+tc.infoIP+`","country":"US"}`)
+				case "stat.ripe.net":
+					_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"country","value":"US"}]]}}`)
+				default:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			env := &SharedEnv{BaseTransport: tr, LandingIP: tc.target, IPApiURL: "https://ipapi.test/json", IPHTTPSURL: "https://ipinfo.test/json"}
+			p := env.buildIPProfile(context.Background())
+			if p.SourceConflict != tc.conflict || p.HasIPPure != tc.pure || p.HasIPAPI != tc.api || p.HasIPInfo != tc.info {
+				t.Fatalf("unexpected source selection: %+v", p)
+			}
+			if tc.target != "" && p.IP != tc.target {
+				t.Fatalf("known target replaced: %+v", p)
+			}
+		})
+	}
+}
