@@ -1442,7 +1442,8 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 			if a == "" {
 				continue
 			}
-			if strings.Contains(a, "=") {
+			quoted := len(a) >= 2 && (a[0] == '\'' || a[0] == '"') && a[len(a)-1] == a[0]
+			if !quoted && strings.Contains(a, "=") {
 				kvArgs = append(kvArgs, a)
 			} else {
 				positional = append(positional, unquoteBracketValue(a))
