@@ -142,9 +142,21 @@ jobs:
           def load_trace(path):
               """读取逐节点 trace；半写/损坏/被裁掉的文件直接跳过，不让一份坏文件吞掉全部聚合。"""
               try:
-                  return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+                  data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
               except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                   return None
+              if not isinstance(data, dict) or not isinstance(data.get("landing_country", ""), str):
+                  return None
+              unlock = data.get("unlock", [])
+              if not isinstance(unlock, list):
+                  return None
+              fields = ("platform", "outcome", "reason", "evidence", "region_source",
+                        "region", "page_region", "note", "error")
+              if any(not isinstance(item, dict) or
+                     any(not isinstance(item.get(field, ""), str) for field in fields)
+                     for item in unlock):
+                  return None
+              return data
 
           files = sorted(glob.glob("output/**/*.csv", recursive=True))
           if not files:
