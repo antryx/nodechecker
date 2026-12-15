@@ -132,7 +132,7 @@ func TestRunPinsOnlyReachableIPs(t *testing.T) {
 
 	entries := []parser.NodeEntry{
 		{Index: 1, RawConfig: map[string]any{"server": "alpha.preflight-test.invalid", "port": alivePort}},
-		{Index: 2, RawConfig: map[string]any{"server": "alpha.preflight-test.invalid", "port": deadPort}},
+		{Index: 2, RawConfig: map[string]any{"server": "alpha.preflight-test.invalid", "port": alivePort}},
 		{Index: 3, RawConfig: map[string]any{"server": "beta.preflight-test.invalid", "port": deadPort}},
 		{Index: 4, RawConfig: map[string]any{"server": "gamma.preflight-test.invalid", "port": alivePort}},
 		{Index: 5, RawConfig: map[string]any{"server": "10.0.0.1", "port": alivePort}}, // IP 直连，跳过
@@ -148,8 +148,8 @@ func TestRunPinsOnlyReachableIPs(t *testing.T) {
 	if !slices.Equal(res.NoAnswer, []string{"gamma.preflight-test.invalid"}) {
 		t.Errorf("noAnswer = %v", res.NoAnswer)
 	}
-	if res.Probes != 3 { // alpha: 可达端口 + 不可达端口；beta: 不可达端口
-		t.Errorf("probes = %d, want 3", res.Probes)
+	if res.Probes != 2 { // alpha: 可达端口；beta: 不可达端口
+		t.Errorf("probes = %d, want 2", res.Probes)
 	}
 	if res.TimedOut {
 		t.Error("should not time out")

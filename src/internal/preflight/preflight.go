@@ -53,8 +53,10 @@ type Result struct {
 	Hosts int
 	// Pinned 成功把可达 IP 钉进 Mihomo hosts 的域名数。
 	Pinned int
-	// Unreachable 采样到的 IP 全部不可达的域名（按字母序）。这些节点将按原逻辑失败。
+	// Unreachable 所有已完成探测均不可达的域名（按字母序）。
 	Unreachable []string
+	// NoCommon 不存在所有端口均可达的共同 IP，回退原始 DNS。
+	NoCommon []string
 	// NoAnswer 所有 DNS 都没有返回地址的域名（按字母序）。这些节点将按原逻辑失败。
 	NoAnswer []string
 	// Skipped 无需预检的节点数。
@@ -81,6 +83,9 @@ func (r Result) Summary() string {
 	}
 	if len(r.Unreachable) > 0 {
 		fmt.Fprintf(&b, "（全部不可达：%s）", joinLimited(r.Unreachable, 5))
+	}
+	if len(r.NoCommon) > 0 {
+		fmt.Fprintf(&b, "（无共同可达 IP：%s）", joinLimited(r.NoCommon, 5))
 	}
 	if len(r.NoAnswer) > 0 {
 		fmt.Fprintf(&b, "（DNS 无结果：%s）", joinLimited(r.NoAnswer, 5))
@@ -187,13 +192,20 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 					mu.Unlock()
 					continue
 				}
-				alive, probes := probeHost(ctx, t.ports, ips, dial, probeSem)
+				alive, probes, anyReachable := probeHost(ctx, t.ports, ips, dial, probeSem)
 				mu.Lock()
 				res.Probes += probes
 				mu.Unlock()
+				if ctx.Err() != nil {
+					continue
+				}
 				if len(alive) == 0 {
 					mu.Lock()
-					res.Unreachable = append(res.Unreachable, t.host)
+					if anyReachable {
+						res.NoCommon = append(res.NoCommon, t.host)
+					} else {
+						res.Unreachable = append(res.Unreachable, t.host)
+					}
 					mu.Unlock()
 					continue
 				}
@@ -211,6 +223,7 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 		res.TimedOut = true
 	}
 	sort.Strings(res.Unreachable)
+	sort.Strings(res.NoCommon)
 	sort.Strings(res.NoAnswer)
 	res.ElapsedMS = msSince(start)
 	return res
@@ -376,10 +389,10 @@ func plainDNSAddr(server string) (string, bool) {
 	return server, true
 }
 
-// probeHost 对每个 IP:port 发起 TCP 连接，返回至少在一个端口上连接成功的 IP（已排序）。
-func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialFunc, sem chan struct{}) (alive []netip.Addr, probes int) {
+// probeHost 只返回所有目标端口都可达的 IP：hosts 是按域名而非端口生效的。
+func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialFunc, sem chan struct{}) (alive []netip.Addr, probes int, anyReachable bool) {
 	var mu sync.Mutex
-	seen := make(map[netip.Addr]bool)
+	successes := make(map[netip.Addr]int)
 	var wg sync.WaitGroup
 	for _, ip := range ips {
 		for _, port := range ports {
@@ -401,15 +414,18 @@ func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialF
 				}
 				_ = conn.Close()
 				mu.Lock()
-				if !seen[ip] {
-					seen[ip] = true
-					alive = append(alive, ip)
-				}
+				successes[ip]++
 				mu.Unlock()
 			}(ip, port)
 		}
 	}
 	wg.Wait()
+	for ip, count := range successes {
+		anyReachable = true
+		if count == len(ports) {
+			alive = append(alive, ip)
+		}
+	}
 	sort.Slice(alive, func(i, j int) bool { return alive[i].Less(alive[j]) })
 	return alive, probes
 }
