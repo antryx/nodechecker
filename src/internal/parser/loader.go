@@ -481,7 +481,7 @@ func dialSubscriptionTarget(allowPrivate bool) func(ctx context.Context, network
 
 // ParseContentOrderPreserving 解析任意格式的订阅或本地文件内容，严格保持节点顺序与原始数量（绝不静默去重）
 func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
-	// 编码自适应：剥离 BOM，并把记事本「Unicode」(UTF-16) / 「ANSI」(GBK、Big5) 的内容统一转为 UTF-8
+	// 编码自适应：剥离 BOM，并把 UTF-16 / GB18030（含 GBK）内容转为 UTF-8；不自动识别 Big5。
 	data := decodeText(raw)
 	data = normalizeLineEndings(data)
 	data = bytes.TrimSpace(data)
