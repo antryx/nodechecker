@@ -11,10 +11,10 @@ import (
 // TestNewClientRespectsContextTimeout 回归测试：
 // NewClient 不得设置 http.Client.Timeout，否则用户调大 unlock.timeout_sec 会被静默忽略。
 //
-// 场景：服务端 500ms 才响应，调用方 ctx 超时设为 2s。
+// 场景：服务端 300ms 才响应，调用方 ctx 超时设为 2s。
 //
-//	· 正确行为：请求应在 ~500ms 成功完成
-//	· 错误行为（客户端硬编码 100ms）：请求提前失败
+//	· 正确行为：请求应在约 300ms 成功完成
+//	· 错误行为（客户端硬编码短于 300ms 的超时）：请求提前失败
 func TestNewClientRespectsContextTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(300 * time.Millisecond)
@@ -25,8 +25,8 @@ func TestNewClientRespectsContextTimeout(t *testing.T) {
 
 	env := &SharedEnv{BaseTransport: http.DefaultTransport.(*http.Transport)}
 
-	// 模拟检测器传入一个较小的硬编码超时（真实代码里是 10s/12s）。
-	// 关键：这个值不应成为请求的实际上限，语义应以 ctx 为准。
+	// 传入重定向次数上限；实际请求时间窗由 ctx 控制。
+	// 关键：不能由客户端固定超时覆盖 ctx。
 	cli := env.NewClient(3)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
