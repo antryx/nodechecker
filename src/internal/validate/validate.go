@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -479,7 +480,13 @@ func checkOutput(res *Result, cfg *config.Config) {
 			}
 		}
 		if hasInvalidWindowsPathChars(of) {
-			res.add(LevelError, field, fmt.Sprintf("输出文件名包含非法字符: %q", of), "Windows 路径仅允许盘符后的冒号，文件名不能包含控制字符或 * ? \" < > |")
+			level := LevelError
+			// A colon or non-NUL control character may be a valid Unix path.
+			// Retain the existing cross-platform errors for * ? " < > |.
+			if runtime.GOOS != "windows" && !strings.ContainsRune(of, 0) && !strings.ContainsAny(of, `*?"<>|`) {
+				level = LevelWarn
+			}
+			res.add(level, field, fmt.Sprintf("输出文件名包含 Windows 非法字符: %q", of), "Windows 路径仅允许盘符后的冒号，文件名不能包含控制字符或 * ? \" < > |")
 		}
 		if !strings.HasSuffix(strings.ToLower(strings.ReplaceAll(of, "{time}", "x")), ".csv") {
 			res.add(LevelInfo, field, "输出文件后缀不是 .csv", "Excel / WPS 主要通过后缀识别文件类型，建议保持 .csv")

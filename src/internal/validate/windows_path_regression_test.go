@@ -1,6 +1,8 @@
 package validate
 
 import (
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/antryx/nodechecker/internal/config"
@@ -21,14 +23,18 @@ func TestWindowsCSVPathValidation(t *testing.T) {
 		cfg.Output.CSVFile = tc.path
 		res := &Result{}
 		checkOutput(res, cfg)
-		invalid := false
+		found := false
+		want := LevelError
+		if runtime.GOOS != "windows" && !strings.ContainsRune(tc.path, 0) {
+			want = LevelWarn
+		}
 		for _, issue := range res.Issues {
-			if issue.Field == "output.csv_file" && issue.Level == LevelError {
-				invalid = true
+			if issue.Field == "output.csv_file" && issue.Level == want && strings.Contains(issue.Problem, "Windows 非法字符") {
+				found = true
 			}
 		}
-		if invalid != tc.invalid {
-			t.Errorf("%q invalid=%v, want %v; issues=%+v", tc.path, invalid, tc.invalid, res.Issues)
+		if found != tc.invalid {
+			t.Errorf("%q issue=%v, want %v; issues=%+v", tc.path, found, tc.invalid, res.Issues)
 		}
 	}
 }
