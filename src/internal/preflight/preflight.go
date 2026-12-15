@@ -427,7 +427,7 @@ func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialF
 		}
 	}
 	sort.Slice(alive, func(i, j int) bool { return alive[i].Less(alive[j]) })
-	return alive, probes
+	return alive, probes, anyReachable
 }
 
 // pinMu 仅保护本包中的并发写入。Mihomo 的 DomainTrie 并不支持并发读写，
