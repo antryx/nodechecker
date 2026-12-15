@@ -5,7 +5,7 @@ import "testing"
 func TestSingBoxExplicitTLSSettingSurvivesNormalization(t *testing.T) {
 	for _, tc := range []struct {
 		name, input string
-		want bool
+		want        bool
 	}{
 		{"http disabled 443", `{"type":"http","tag":"plaintext","server":"example.com","server_port":443,"tls":{"enabled":false}}`, false},
 		{"trojan disabled", `{"type":"trojan","tag":"plaintext","server":"example.com","server_port":443,"password":"pw","tls":{"enabled":false}}`, false},
