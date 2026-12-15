@@ -678,7 +678,7 @@ func classifyDisneyAPIFromHTTP(res disneyHTTP, v disneySessionView, parsed bool,
 		p.code = "cf_country"
 		return p
 	}
-	if isLoc := v.ErrKind == "loc_forbidden" || v.ErrKind == "loc_unreliable"; isLoc && (res.status >= 200 && res.status < 500) && res.code != "rate_limited" {
+	if isLoc := v.ErrKind == "loc_forbidden" || v.ErrKind == "loc_unreliable"; isLoc && (res.status >= 200 && res.status < 500) && res.code != "rate_limited" && res.code != "challenge" {
 		p.code = v.ErrKind
 		// 同一响应同时给 errors 与 inSupportedLocation=true：保持互斥冲突，不直接判解锁或锁区。
 		if v.Supported != nil && *v.Supported {
