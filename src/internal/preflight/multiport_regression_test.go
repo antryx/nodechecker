@@ -48,3 +48,23 @@ func TestRunDoesNotPinWhenPortsHaveDisjointIPs(t *testing.T) {
 		t.Fatalf("partial reachability must fall back to DNS, got %+v", result)
 	}
 }
+
+func TestUDPHostnameIsNotPinnedByTCPPeer(t *testing.T) {
+	const host = "mixed-udp.preflight-test.invalid"
+	entries := []parser.NodeEntry{
+		{Type: "ss", RawConfig: map[string]any{"server": host, "port": 443}},
+		{Type: "hysteria2", RawConfig: map[string]any{"server": host, "port": 8443}},
+	}
+	lookup := func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.30")}, nil
+	}
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		server.Close()
+		return client, nil
+	}
+	result := run(context.Background(), entries, Options{}, lookup, dial)
+	if result.Pinned != 0 {
+		t.Fatalf("TCP pin also affects UDP node with same hostname: %+v", result)
+	}
+}
