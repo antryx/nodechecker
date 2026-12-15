@@ -208,7 +208,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 // groupIdenticalEntries 把「除节点名以外配置完全相同」的行归为一组，组内所有行共享一次检测。
 //
 // 严格约束：
-//   - 返回的组按首次出现顺序排列，组内索引升序，把所有组拼起来正好是 0..n-1（1:1、不丢行）；
+//   - 返回的组按首次出现顺序排列，组内索引升序；所有索引各出现一次，最终报告按原索引写回；
 //   - ParseError 行永远单独成组（每行的失败原因不同，且不需要真正拨号）；
 //   - 配置无法序列化时退回逐行独立，绝不因为优化而改变结果。
 func groupIdenticalEntries(entries []parser.NodeEntry) [][]int {

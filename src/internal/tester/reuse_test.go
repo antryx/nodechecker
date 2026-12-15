@@ -172,3 +172,15 @@ func TestRunAllWritesOneTracePerRow(t *testing.T) {
 		t.Fatalf("以下节点没有链路文件: %v（已写入 %d 份）", missing, len(written))
 	}
 }
+
+func TestGroupIdenticalEntriesNonAdjacentRows(t *testing.T) {
+	entries := []parser.NodeEntry{
+		{Type: "http", RawConfig: map[string]any{"name": "a", "type": "http", "server": "a.example", "port": 80}},
+		{Type: "http", RawConfig: map[string]any{"name": "b", "type": "http", "server": "b.example", "port": 80}},
+		{Type: "http", RawConfig: map[string]any{"name": "a2", "type": "http", "server": "a.example", "port": 80}},
+	}
+	groups := groupIdenticalEntries(entries)
+	if len(groups) != 2 || len(groups[0]) != 2 || groups[0][0] != 0 || groups[0][1] != 2 || len(groups[1]) != 1 || groups[1][0] != 1 {
+		t.Fatalf("unexpected grouping: %v", groups)
+	}
+}
