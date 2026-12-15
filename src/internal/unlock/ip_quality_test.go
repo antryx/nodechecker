@@ -638,7 +638,7 @@ func TestM3HalfBrokenProfileEvictedFromGlobalCache(t *testing.T) {
 	t.Cleanup(func() {
 		ipProfileCache.Delete(key)
 		ripeWHOISCache.Delete(whoisCacheKey("202.50.253.41"))
-	ripeWHOISCache.Delete(whoisCacheKey("202.50.253.77"))
+		ripeWHOISCache.Delete(whoisCacheKey("202.50.253.77"))
 	})
 	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host == "stat.ripe.net" {
