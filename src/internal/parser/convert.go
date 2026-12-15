@@ -1283,7 +1283,13 @@ func splitBracketArgs(input string) []string {
 		if quote != 0 && c == quote {
 			quote = 0
 		} else if quote == 0 && (c == '\'' || c == '"') {
-			quote = c
+			prefix := strings.TrimSpace(input[start:i])
+			_, value, hasEquals := strings.Cut(prefix, "=")
+			// Quotes delimit only a whole positional argument or value. An
+			// apostrophe inside a bare password is an ordinary character.
+			if prefix == "" || (hasEquals && strings.TrimSpace(value) == "") {
+				quote = c
+			}
 		} else if quote == 0 && c == ',' {
 			args = append(args, input[start:i])
 			start = i + 1
@@ -1301,6 +1307,15 @@ func splitBracketArgs(input string) []string {
 		}
 	}
 	return out
+}
+
+// Only remove a matched pair; a bare value can legitimately end in a quote.
+func unquoteBracketValue(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[len(value)-1] == value[0] {
+		return value[1 : len(value)-1]
+	}
+	return value
 }
 
 // ParseBracketKVProxies 解析 Surge / Surfboard / Loon / Shadowrocket / Quantumult X 配置
@@ -1425,7 +1440,7 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 			if strings.Contains(a, "=") {
 				kvArgs = append(kvArgs, a)
 			} else {
-				positional = append(positional, strings.Trim(a, "\"'"))
+				positional = append(positional, unquoteBracketValue(a))
 			}
 		}
 
@@ -1489,7 +1504,7 @@ func applyBracketKVParams(node map[string]any, params []string) {
 			continue
 		}
 		key := strings.ToLower(strings.TrimSpace(k))
-		val := strings.Trim(strings.TrimSpace(v), "\"'")
+		val := unquoteBracketValue(v)
 
 		switch key {
 		case "tag":
