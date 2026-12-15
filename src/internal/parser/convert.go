@@ -415,6 +415,11 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 			enabled := true
 			if en, hasEn := tlsMap["enabled"]; hasEn {
 				enabled = ToBool(en)
+				if !enabled {
+					// Preserve an explicit false so NormalizeNode's protocol/port defaults
+					// cannot silently turn TLS back on.
+					conv["tls"] = false
+				}
 			}
 			if enabled {
 				conv["tls"] = true
