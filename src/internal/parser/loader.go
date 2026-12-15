@@ -72,7 +72,9 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 
 	// 1. 远程订阅链接（每条链接一个分组）
 	for _, rawURL := range cfg.Subscriptions {
-		u := CleanURL(rawURL)
+		// Configured subscription URLs are complete values, not URLs extracted
+		// from prose. Trailing punctuation can be part of the path or token.
+		u := strings.TrimSpace(rawURL)
 		if u == "" {
 			continue
 		}
@@ -274,7 +276,7 @@ type ProbeResult struct {
 // ProbeSubscription 按运行时策略拉取并解析订阅，返回最后一次尝试的 HTTP 状态码 / 字节数 / 节点数。
 // 与正常流程共用同一套拉取策略（超时、前置代理、UA、内网防护），所以它的结论就是运行时会看到的结果。
 func ProbeSubscription(subURL string, cfg config.InputsConfig) ProbeResult {
-	u := EnsureScheme(CleanURL(subURL))
+	u := EnsureScheme(strings.TrimSpace(subURL))
 	res := ProbeResult{URL: u}
 	entries, err := loadFromRemoteURLStatus(u, cfg, func(providerURL string) ([]byte, error) {
 		return fetchProvider(providerURL, cfg)
@@ -1346,7 +1348,7 @@ func ExtractClashProviderURLs(root map[string]any) []string {
 		if !ok {
 			continue
 		}
-		if u := CleanURL(toString(pm["url"])); u != "" && !IsIgnoredURL(u) {
+		if u := strings.TrimSpace(toString(pm["url"])); u != "" && !IsIgnoredURL(u) {
 			urls = append(urls, EnsureScheme(u))
 		}
 	}

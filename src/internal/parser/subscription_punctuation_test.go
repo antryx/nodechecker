@@ -32,3 +32,12 @@ func TestExplicitSubscriptionRetainsTrailingQueryComma(t *testing.T) {
 		t.Fatalf("expected runtime and online validation requests, got %v", queries)
 	}
 }
+
+func TestExplicitProviderRetainsTrailingQueryComma(t *testing.T) {
+	raw := "https://example.com/sub?token=value,"
+	root := map[string]any{"proxy-providers": map[string]any{"p": map[string]any{"url": raw}}}
+	urls := ExtractClashProviderURLs(root)
+	if len(urls) != 1 || urls[0] != raw {
+		t.Fatalf("provider URL changed: %#v", urls)
+	}
+}
