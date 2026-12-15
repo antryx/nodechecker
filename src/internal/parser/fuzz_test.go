@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// FuzzParseContentOrderPreserving 保证任意输入都不会 panic，且「输出行数不超过输入中可能的链接数」这一
-// 弱不变量不被违反（守卫 parseLinesOrderPreserving / 混排解析 / 多 UA 回退等路径）。
+// FuzzParseContentOrderPreserving 检查任意输入不会 panic，且成功结果的索引不为负数。
+// 此测试不验证输出行数或顺序；这些行为由针对具体格式的回归测试覆盖。
 func FuzzParseContentOrderPreserving(f *testing.F) {
 	seeds := []string{
 		"",
