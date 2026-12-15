@@ -1106,7 +1106,10 @@ func parseSIP008Servers(servers []any, source string) []NodeEntry {
 			"udp":      true,
 		}
 		if plugin := strings.TrimSpace(toString(m["plugin"])); plugin != "" {
-			applySIP008Plugin(node, plugin, toString(m["plugin_opts"]))
+			if !applySIP008Plugin(node, plugin, toString(m["plugin_opts"])) {
+				out = append(out, NodeEntry{Source: source, Name: name, Type: "ss", Server: formatHostPort(srv, fmt.Sprint(port)), ParseError: "不支持的 Shadowsocks 插件"})
+				continue
+			}
 		}
 		if NormalizeNode(node) {
 			out = append(out, mapToEntry(node, name, source))
@@ -1123,7 +1126,7 @@ func parseSIP008Servers(servers []any, source string) []NodeEntry {
 	return out
 }
 
-func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
+func applySIP008Plugin(node map[string]any, plugin, optsStr string) bool {
 	pLower := strings.ToLower(plugin)
 	opts := make(map[string]any)
 	for _, part := range strings.Split(optsStr, ";") {
@@ -1139,7 +1142,7 @@ func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
 	}
 
 	switch {
-	case strings.Contains(pLower, "obfs"):
+	case pLower == "obfs" || pLower == "obfs-local" || pLower == "simple-obfs":
 		node["plugin"] = "obfs"
 		pOpts := make(map[string]any)
 		if m, ok := opts["obfs"]; ok {
@@ -1149,7 +1152,7 @@ func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
 			pOpts["host"] = h
 		}
 		node["plugin-opts"] = pOpts
-	case strings.Contains(pLower, "v2ray"):
+	case pLower == "v2ray-plugin":
 		node["plugin"] = "v2ray-plugin"
 		pOpts := map[string]any{"mode": "websocket"}
 		if m, ok := opts["mode"]; ok {
@@ -1165,7 +1168,10 @@ func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
 			pOpts["path"] = p
 		}
 		node["plugin-opts"] = pOpts
+	default:
+		return false
 	}
+	return true
 }
 
 // parseSSDURI 解析 ssd:// (ShadowsocksD) 订阅
@@ -1225,8 +1231,9 @@ func parseSSDURI(raw, source string) []NodeEntry {
 			"password": pwd,
 			"udp":      true,
 		}
-		if plugin != "" {
-			applySIP008Plugin(node, plugin, pluginOpts)
+		if plugin != "" && !applySIP008Plugin(node, plugin, pluginOpts) {
+			out = append(out, NodeEntry{Source: source, Name: name, Type: "ss", Server: formatHostPort(srv, fmt.Sprint(port)), ParseError: "不支持的 Shadowsocks 插件"})
+			continue
 		}
 		if NormalizeNode(node) {
 			out = append(out, mapToEntry(node, name, source))

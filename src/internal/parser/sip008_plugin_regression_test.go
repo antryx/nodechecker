@@ -1,6 +1,9 @@
 package parser
 
-import "testing"
+import (
+	"encoding/base64"
+	"testing"
+)
 
 func TestSIP008UnknownPluginDoesNotSilentlyConnectWithoutPlugin(t *testing.T) {
 	data := []byte(`{"version":1,"servers":[{"server":"example.com","server_port":443,"method":"aes-128-gcm","password":"pass","plugin":"unsupported-plugin","plugin_opts":"foo=bar"}]}`)
@@ -11,5 +14,23 @@ func TestSIP008UnknownPluginDoesNotSilentlyConnectWithoutPlugin(t *testing.T) {
 	e := entries[0]
 	if e.ParseError == "" && e.RawConfig["plugin"] != "unsupported-plugin" {
 		t.Fatalf("unsupported plugin discarded; node may connect with different semantics: %+v", e)
+	}
+}
+
+func TestSSDUnknownPluginPreservesFailedRow(t *testing.T) {
+	payload := `{"airport":"demo","port":443,"encryption":"aes-128-gcm","password":"pass","plugin":"unknown-obfs-plugin","servers":[{"server":"example.com","remarks":"one"}]}`
+	link := "ssd://" + base64.RawStdEncoding.EncodeToString([]byte(payload))
+	entries, err := ParseContentOrderPreserving([]byte(link), "ssd", false, nil)
+	if err != nil || len(entries) != 1 || entries[0].ParseError == "" || entries[0].Name != "one" {
+		t.Fatalf("unknown plugin must be explicit failed row: entries=%+v err=%v", entries, err)
+	}
+}
+
+func TestSIP008SupportedPluginsRetainSettings(t *testing.T) {
+	for _, plugin := range []string{"obfs", "obfs-local", "simple-obfs", "v2ray-plugin"} {
+		node := map[string]any{}
+		if !applySIP008Plugin(node, plugin, "obfs=http;obfs-host=a.example;host=b.example;tls;path=/ws") || node["plugin"] == "" {
+			t.Fatalf("supported plugin %q not recognized: %+v", plugin, node)
+		}
 	}
 }
