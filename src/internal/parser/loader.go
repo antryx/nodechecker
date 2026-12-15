@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1107,7 +1108,7 @@ func parseSIP008Servers(servers []any, source string) []NodeEntry {
 		}
 		if plugin := strings.TrimSpace(toString(m["plugin"])); plugin != "" {
 			if !applySIP008Plugin(node, plugin, toString(m["plugin_opts"])) {
-				out = append(out, NodeEntry{Source: source, Name: name, Type: "ss", Server: formatHostPort(srv, fmt.Sprint(port)), ParseError: "不支持的 Shadowsocks 插件"})
+				out = append(out, NodeEntry{Source: source, Name: name, Type: "ss", Server: formatHostPort(srv, fmt.Sprint(port)), ParseError: "不支持的 Shadowsocks 插件或无效插件选项"})
 				continue
 			}
 		}
@@ -1158,8 +1159,19 @@ func applySIP008Plugin(node map[string]any, plugin, optsStr string) bool {
 		if m, ok := opts["mode"]; ok {
 			pOpts["mode"] = m
 		}
-		if _, ok := opts["tls"]; ok {
-			pOpts["tls"] = true
+		if value, ok := opts["tls"]; ok {
+			switch v := value.(type) {
+			case bool:
+				pOpts["tls"] = v
+			case string:
+				enabled, err := strconv.ParseBool(v)
+				if err != nil {
+					return false
+				}
+				pOpts["tls"] = enabled
+			default:
+				return false
+			}
 		}
 		if h, ok := opts["host"]; ok {
 			pOpts["host"] = h
@@ -1232,7 +1244,7 @@ func parseSSDURI(raw, source string) []NodeEntry {
 			"udp":      true,
 		}
 		if plugin != "" && !applySIP008Plugin(node, plugin, pluginOpts) {
-			out = append(out, NodeEntry{Source: source, Name: name, Type: "ss", Server: formatHostPort(srv, fmt.Sprint(port)), ParseError: "不支持的 Shadowsocks 插件"})
+			out = append(out, NodeEntry{Source: source, Name: name, Type: "ss", Server: formatHostPort(srv, fmt.Sprint(port)), ParseError: "不支持的 Shadowsocks 插件或无效插件选项"})
 			continue
 		}
 		if NormalizeNode(node) {

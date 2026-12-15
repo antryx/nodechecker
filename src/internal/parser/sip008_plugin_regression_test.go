@@ -46,3 +46,24 @@ func TestSIP008V2RayPluginExplicitTLSFalse(t *testing.T) {
 		t.Fatalf("explicit tls=false became enabled: %+v", entries[0].RawConfig)
 	}
 }
+
+func TestSIP008V2RayPluginTLSOptions(t *testing.T) {
+	for _, tc := range []struct {
+		option string
+		valid  bool
+		value  bool
+	}{
+		{"tls", true, true}, {"tls=true", true, true}, {"tls=false", true, false},
+		{"tls=0", true, false}, {"tls=maybe", false, false},
+	} {
+		node := map[string]any{}
+		valid := applySIP008Plugin(node, "v2ray-plugin", tc.option)
+		if valid != tc.valid {
+			t.Errorf("%s valid=%v want %v", tc.option, valid, tc.valid)
+			continue
+		}
+		if valid && node["plugin-opts"].(map[string]any)["tls"] != tc.value {
+			t.Errorf("%s options=%v", tc.option, node["plugin-opts"])
+		}
+	}
+}
