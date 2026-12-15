@@ -450,6 +450,20 @@ func checkUnlock(res *Result, cfg *config.Config) {
 	}
 }
 
+// Windows drive letters may contain exactly one colon at position 1. Other
+// colons and control characters are invalid in Windows file paths.
+func hasInvalidWindowsPathChars(path string) bool {
+	for i, r := range path {
+		if r < 0x20 || strings.ContainsRune(`*?"<>|`, r) {
+			return true
+		}
+		if r == ':' && !(i == 1 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkOutput(res *Result, cfg *config.Config) {
 	o := cfg.Output
 	field := "output.csv_file"
@@ -464,8 +478,8 @@ func checkOutput(res *Result, cfg *config.Config) {
 				res.add(LevelWarn, field, fmt.Sprintf("输出目录 %s 不存在（程序会自动创建）", dir), "若希望改写请在 config.yaml 里调整路径")
 			}
 		}
-		if strings.ContainsAny(of, `*?"<>|`) {
-			res.add(LevelError, field, fmt.Sprintf("输出文件名包含非法字符: %s", of), "Windows 文件名不能包含 * ? \" < > |")
+		if hasInvalidWindowsPathChars(of) {
+			res.add(LevelError, field, fmt.Sprintf("输出文件名包含非法字符: %q", of), "Windows 路径仅允许盘符后的冒号，文件名不能包含控制字符或 * ? \" < > |")
 		}
 		if !strings.HasSuffix(strings.ToLower(strings.ReplaceAll(of, "{time}", "x")), ".csv") {
 			res.add(LevelInfo, field, "输出文件后缀不是 .csv", "Excel / WPS 主要通过后缀识别文件类型，建议保持 .csv")

@@ -198,7 +198,9 @@ func (s *Sink) WritePanic(recovered any) {
 	path := filepath.Join(s.runDir, "panic.txt")
 	s.once.Do(func() {
 		body := redact.Text(fmt.Sprintf("panic: %v\n\n%s\n", recovered, debug.Stack()))
-		if err := os.WriteFile(path, []byte(body), 0o644); err == nil {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "[崩溃] 写入崩溃日志失败: %s\n", redact.Text(err.Error()))
+		} else {
 			fmt.Fprintf(os.Stderr, "[崩溃] 详细堆栈已写入: %s\n", path)
 		}
 	})
