@@ -105,6 +105,11 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			wantStatus: StatusUnlocked, wantReason: "session_ok",
 		},
 		{
+			name:       "session json non-error field with challenge marker is not a challenge page",
+			session:    chatGPTRoute{code: 200, body: `{"strings":["cf_chl"]}`},
+			wantStatus: StatusUnlocked, wantReason: "session_ok",
+		},
+		{
 			name:       "session 200 json error field country code locks",
 			session:    chatGPTRoute{code: 200, body: `{"error":{"code":"unsupported_country"}}`},
 			wantStatus: StatusLocked, wantReason: "unsupported_region",
