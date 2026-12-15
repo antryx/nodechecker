@@ -671,6 +671,11 @@ func splitURLValues(value string) []string {
 			return []string{v}
 		}
 	}
+	// With more than one URL, keep terminal commas on the final value as
+	// data: a delimiter at the end is indistinguishable from URL content.
+	if trimmed := strings.TrimRight(v, ","); len(trimmed) < len(v) {
+		parts[len(parts)-1] += v[len(trimmed):]
+	}
 	return parts
 }
 
