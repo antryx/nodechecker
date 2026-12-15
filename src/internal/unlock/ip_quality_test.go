@@ -622,7 +622,7 @@ func TestM3RIPEStatWHOISPerInetnumAndIPSingleflight(t *testing.T) {
 	if c, _, _ := cachedQueryRIPEStatWHOIS(context.Background(), nil, failCli, "192.0.2.1"); c != "" {
 		t.Fatalf("expected empty country, got %q", c)
 	}
-	_, _, _ = cachedQueryRIPEStatWHOIS(context.Background(), nil, failCli, "192.0.2.2")
+	_, _, _ = cachedQueryRIPEStatWHOIS(context.Background(), nil, failCli, "192.0.2.1")
 	if got := ripeHits.Load() - before; got != 2 {
 		t.Fatalf("empty WHOIS result must not be cached: hits delta = %d, want 2", got)
 	}
