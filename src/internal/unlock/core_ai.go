@@ -174,6 +174,13 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 	}
 
 	lower := strings.ToLower(string(resp.body))
+	// 限流与明确验证页不能作为地区/IP 限制的证据，即使正文包含限制词。
+	if resp.code == http.StatusTooManyRequests {
+		return chatGPTRegionEvidence{reason: "rate_limited", err: fmt.Errorf("ChatGPT 接口 HTTP 429，无法确认可用性")}
+	}
+	if hasStrongChatGPTChallenge(lower) {
+		return chatGPTRegionEvidence{reason: "challenge_or_forbidden", err: fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性")}
+	}
 	if country, blocked := chatGPTExplicitBlockKind(lower); blocked {
 		reason := "unsupported_region"
 		evidence := "OpenAI 合规接口返回不支持当前国家/地区"
@@ -191,9 +198,6 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 	// 403、验证页与通用拒绝不等于明确的地区封锁。
 	if resp.code == http.StatusForbidden || hasChatGPTChallenge(lower) {
 		return chatGPTRegionEvidence{reason: "challenge_or_forbidden", err: fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性")}
-	}
-	if resp.code == http.StatusTooManyRequests {
-		return chatGPTRegionEvidence{reason: "rate_limited", err: fmt.Errorf("ChatGPT 接口 HTTP 429，无法确认可用性")}
 	}
 	if resp.code < 200 || resp.code >= 300 {
 		return chatGPTRegionEvidence{reason: "http_error", err: fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", resp.code)}
@@ -434,6 +438,12 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	if finalURL != "" && !chatGPTSameWebHost(finalURL) {
 		return chatGPTWebEvidence{reason: "session_foreign_redirect", err: fmt.Errorf("ChatGPT 会话接口重定向到非官方主机")}
 	}
+	if code == http.StatusTooManyRequests {
+		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 网页会话接口 HTTP 429，边缘限流")}
+	}
+	if hasStrongChatGPTChallenge(lower) {
+		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
+	}
 	if code == http.StatusOK {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(body, &obj) == nil && obj != nil {
@@ -457,9 +467,6 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	} else {
 		if kind, ok := chatGPTExplicitBlockKind(lower); ok {
 			return chatGPTLockedWebEvidence(kind, "网页会话接口")
-		}
-		if code == http.StatusTooManyRequests {
-			return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 网页会话接口 HTTP 429，边缘限流")}
 		}
 		if code == http.StatusForbidden || hasChatGPTChallenge(lower) {
 			return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口被边缘风控或验证拦截（HTTP %d）", code)}
@@ -487,13 +494,16 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		return chatGPTWebEvidence{reason: "session_foreign_redirect", err: fmt.Errorf("ChatGPT 首页重定向到非官方主机")}
 	}
 	shell := docCode == http.StatusOK && looksLikeChatGPTDocument(docLower)
+	if docCode == http.StatusTooManyRequests {
+		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 首页 HTTP 429，边缘限流")}
+	}
+	if hasStrongChatGPTChallenge(docLower) {
+		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 首页返回验证页")}
+	}
 	if !shell {
 		if kind, ok := chatGPTExplicitBlockKind(docLower); ok {
 			return chatGPTLockedWebEvidence(kind, "首页")
 		}
-	}
-	if docCode == http.StatusTooManyRequests {
-		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 首页 HTTP 429，边缘限流")}
 	}
 	if docCode == http.StatusForbidden || hasStrongChatGPTChallenge(docLower) || (!shell && hasChatGPTChallenge(docLower)) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页被验证或风控拦截（HTTP %d）", code, docCode)}
@@ -581,6 +591,14 @@ func validOpenAIRegion(region string) bool {
 
 func chatGPTMobileEvidence(code int, body []byte) *Result {
 	lower := strings.ToLower(string(body))
+	if code == http.StatusTooManyRequests {
+		r := fmtErrReason("rate_limited", fmt.Errorf("ChatGPT 接口 HTTP 429，无法确认可用性"))
+		return &r
+	}
+	if hasStrongChatGPTChallenge(lower) {
+		r := fmtErrReason("challenge", fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
+		return &r
+	}
 	if kind, ok := chatGPTExplicitBlockKind(lower); ok {
 		r := fmtLocked()
 		r.Reason = "unsupported_region"
@@ -593,10 +611,6 @@ func chatGPTMobileEvidence(code int, body []byte) *Result {
 	}
 	if code == http.StatusForbidden || strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
 		r := fmtErrReason("challenge", fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
-		return &r
-	}
-	if code == http.StatusTooManyRequests {
-		r := fmtErrReason("rate_limited", fmt.Errorf("ChatGPT 接口 HTTP 429，无法确认可用性"))
 		return &r
 	}
 	if code < 200 || code >= 300 {
