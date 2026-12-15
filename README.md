@@ -8,7 +8,7 @@
 2. 双击 `run.bat`，程序先检查配置，再开始检测。也可拖入节点文件（包括 YAML）；拖入名为 `config.yaml` 或 `config.yml` 的文件会作为程序配置，其他名称的配置请通过命令行 `-c` 指定。
 3. 完成后在程序所在文件夹的 `output` 中查看结果。默认每个订阅或本地文件一份 CSV，不生成合并总表。
 
-节点输入支持 Mihomo（Clash Meta）内核可识别的常见分享链接（如 `ss`、`ssr`、`vmess`、`vless`、`trojan`、`hysteria` / `hysteria2`、`tuic`、`wireguard`、`socks` / `http` 等）以及 Clash / mihomo YAML 配置，以内核实际解析结果为准；订阅或文件中无法识别的行会被跳过，`inputs.manual_nodes` 里无法识别的写法则会在 `-validate` 时给出警告。
+节点输入支持 Mihomo（Clash Meta）内核可识别的常见分享链接（如 `ss`、`ssr`、`vmess`、`vless`、`trojan`、`hysteria` / `hysteria2`、`tuic`、`wireguard`、`socks` / `http` 等）以及 Clash / mihomo YAML 配置，以内核实际解析结果为准；非节点文本可能被跳过；能识别出节点槽位但格式损坏或协议不支持的记录会作为失败行保留。`inputs.manual_nodes` 里无法识别的写法也会在 `-validate` 时给出警告。
 
 ```yaml
 inputs:
@@ -58,7 +58,7 @@ inputs:
 ### 命令行参数
 
 - `-validate` 不测速，并会按正常运行时相同的规则先应用本次命令行参数，再校验最终生效配置。例如 `-c config.yaml -n 24 -no-speed -validate` 会校验 24 个节点并发且关闭带宽测速的配置。拉取订阅时默认只放行公网与本机回环地址，`169.254.169.254` 等云元数据地址与 10/172.16/192.168/100.64 等内网段会被拒绝（订阅确实在局域网设备上时再设 `inputs.allow_private_hosts: true`）。配置 `inputs.sub_proxy` 时，默认在本机解析并校验每次请求的目标 IP，再让可信代理连接该 IP，HTTP Host 与 HTTPS SNI 保留原域名。HTTP(S) 前置代理对 HTTP 订阅也须支持 CONNECT 到目标端口；这会将目标 DNS 查询暴露给本地解析器，并要求代理遵守目标地址。回环地址仍被允许，经远程代理时指代理侧回环；因此回环不是安全隔离，订阅及代理都必须可信。设 `allow_private_hosts: true` 会关闭目标 IP 拦截，并由代理解析目标。自动展开的 provider 不支持前置代理
-- `-u` 的英文逗号只有在整串不构成一条合法 URL 时才用作分隔符，查询串里带逗号的链接不会被切断
+- `-u` 的英文逗号可能是分隔符，也可能是 URL 内容；程序按每段是否像 URL 开头保守判断。查询串或片段后的裸域名存在歧义，会作为原 URL 的一部分；多个订阅建议分别写完整的 `http://` 或 `https://`。末尾逗号保留为最后一条 URL 的内容，避免截断有效参数。
 - `-f` 和 `-u` 会在配置文件已有来源后追加
 - `-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发
 - `-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能
@@ -67,7 +67,7 @@ inputs:
 - `-crash-log` 强制开启崩溃与运行日志
 - `-no-progress` 与 `-no-color` 分别关闭实时进度条与彩色输出（适合日志重定向或老旧终端）
 - `-version` 打印程序及内置 Mihomo 内核版本
-- `-validate -online` 会在静态校验之后额外实拉每个订阅，按正常运行的 URL 清理、UA 和 flag=meta 回退策略拉取，报告最后一次尝试的 HTTP 状态码、体积与可解析节点数（不加 `-online` 时完全不联网，空订阅或死链也可能显示「通过」）
+- `-validate -online` 会在静态校验之后额外实拉每个订阅，按正常运行的 URL 处理、UA 和 flag=meta 回退策略拉取，报告最后一次尝试的 HTTP 状态码、体积与可解析节点数（不加 `-online` 时完全不联网，空订阅或死链也可能显示「通过」）
 - `-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`）；`-list-platforms` 可查看全部 ID
 - 若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
 
