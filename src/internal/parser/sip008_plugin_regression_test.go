@@ -34,3 +34,15 @@ func TestSIP008SupportedPluginsRetainSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestSIP008V2RayPluginExplicitTLSFalse(t *testing.T) {
+	data := []byte(`{"version":1,"servers":[{"server":"example.com","server_port":443,"method":"aes-128-gcm","password":"pass","plugin":"v2ray-plugin","plugin_opts":"tls=false;host=example.com"}]}`)
+	entries, err := ParseContentOrderPreserving(data, "sip008.json", false, nil)
+	if err != nil || len(entries) != 1 || entries[0].ParseError != "" {
+		t.Fatalf("entries=%+v err=%v", entries, err)
+	}
+	opts, ok := entries[0].RawConfig["plugin-opts"].(map[string]any)
+	if !ok || opts["tls"] == true {
+		t.Fatalf("explicit tls=false became enabled: %+v", entries[0].RawConfig)
+	}
+}
