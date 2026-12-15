@@ -179,9 +179,9 @@ jobs:
           go-version-file: src/go.mod
           cache: true
           cache-dependency-path: src/go.sum
-      - name: Test atomic CSV export on Windows
+      - name: Test CSV export, configuration and diagnostics on Windows
         working-directory: src
-        run: go test ./internal/exporter -count=1
+        run: go test ./internal/exporter ./internal/validate ./internal/debuglog -count=1
 
   # ---- 远程执行：把 Actions 当作沙箱外的计算环境 ----
   # 本沙箱没有 Go 工具链，且 Actions 的日志/产物下载域名不可达；
