@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -13,19 +14,23 @@ import (
 func TestUnknownLandingIPWithConflictingSources(t *testing.T) {
 	for _, pureFirst := range []bool{true, false} {
 		t.Run(map[bool]string{true: "pure_first", false: "api_first"}[pureFirst], func(t *testing.T) {
+			var sourceCalls, otherCalls atomic.Int32
 			tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Host {
 				case "my.ippure.com":
+					sourceCalls.Add(1)
 					if !pureFirst {
 						time.Sleep(100 * time.Millisecond)
 					}
 					_, _ = io.WriteString(w, `{"ip":"203.0.113.10","countryCode":"US","isResidential":true}`)
 				case "ipapi.test":
+					sourceCalls.Add(1)
 					if pureFirst {
 						time.Sleep(100 * time.Millisecond)
 					}
 					_, _ = io.WriteString(w, `{"status":"success","query":"203.0.113.20","countryCode":"JP","hosting":true}`)
 				default:
+					otherCalls.Add(1)
 					w.WriteHeader(http.StatusServiceUnavailable)
 				}
 			}))
@@ -49,6 +54,9 @@ func TestUnknownLandingIPWithConflictingSources(t *testing.T) {
 			if p.IP != "" || p.HasIPPure || p.HasIPAPI || p.FraudScore != -1 {
 				t.Errorf("conflicting data must not be attributed to either IP: %+v", p)
 			}
+			if sourceCalls.Load() != 2 || otherCalls.Load() != 0 {
+				t.Errorf("conflict must be shared across columns and must not trigger follow-up queries: source=%d other=%d", sourceCalls.Load(), otherCalls.Load())
+			}
 		})
 	}
 }
@@ -56,8 +64,8 @@ func TestUnknownLandingIPWithConflictingSources(t *testing.T) {
 func TestIPSourceConflictBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name, target, pureIP, apiIP, infoIP string
-		conflict                           bool
-		pure, api, info                    bool
+		conflict                            bool
+		pure, api, info                     bool
 	}{
 		{"ipinfo_disagrees", "", "203.0.113.10", "203.0.113.10", "203.0.113.20", true, false, false, false},
 		{"known_landing_wins", "203.0.113.10", "203.0.113.20", "203.0.113.10", "203.0.113.10", false, false, true, true},
