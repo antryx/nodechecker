@@ -96,7 +96,7 @@ func main() {
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
-	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认在测速前探测各域名解析出的全部 IP，只使用可达 IP 拨号；也可在 config 的 network.preflight 关闭）")
+	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认最多探测每个域名的 16 个采样 IP，符合条件时固定可达 IP；也可在 config 的 network.preflight 关闭）")
 	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的解锁检测平台，多个 ID 用英文逗号分隔（覆盖 unlock.platforms 并关闭 enable_all_platforms；可用 -list-platforms 查看 ID）")
 	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
 	flag.Parse()
@@ -255,7 +255,7 @@ func main() {
 		}
 	}
 	fmt.Printf("[导出模式] 按来源拆分：%d 个来源各自导出一份 CSV\n", len(groups))
-	fmt.Printf("[参数] 节点并发=%d | 测速并发=%d | 延迟采样=%d次 | 单节点测速上限=%dMB | 解锁平台=%d项 | 单节点总预算=%s\n",
+	fmt.Printf("[参数] 节点并发=%d | 测速并发=%d | 延迟采样=%d次 | 每次测速响应体预算=%dMB | 解锁平台=%d项 | 单节点总预算=%s\n",
 		cfg.Network.Concurrent,
 		cfg.Network.SpeedConcurrent,
 		cfg.Latency.PingCount,
@@ -655,7 +655,11 @@ func splitURLValues(value string) []string {
 	}
 	parts := splitCLIValues(v)
 	if len(parts) < 2 {
-		return parts
+		if len(parts) == 0 {
+			return nil
+		}
+		// A trailing comma can be part of a single URL, not a separator.
+		return []string{v}
 	}
 	for i, part := range parts {
 		if !looksLikeURLStart(part) {
