@@ -12,7 +12,7 @@ func TestWHOISDistinctAssignmentsInSamePrefix(t *testing.T) {
 	for _, ips := range [][]string{{"198.51.100.10", "198.51.100.200"}, {"2001:db8:1234::1", "2001:db8:1234:1::1"}} {
 		t.Run(ips[0], func(t *testing.T) {
 			for _, ip := range ips {
-				key := whoisPrefixKey(ip)
+				key := whoisCacheKey(ip)
 				ripeWHOISCache.Delete(key)
 				t.Cleanup(func() { ripeWHOISCache.Delete(key) })
 			}

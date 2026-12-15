@@ -63,7 +63,7 @@ func (p *panicRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestWHOISPanicReleasesWaitersAndEvictsCache(t *testing.T) {
 	ip := "198.51.100.245"
-	key := whoisPrefixKey(ip)
+	key := whoisCacheKey(ip)
 	ripeWHOISCache.Delete(key)
 	t.Cleanup(func() { ripeWHOISCache.Delete(key) })
 	tr := &panicRoundTripper{}

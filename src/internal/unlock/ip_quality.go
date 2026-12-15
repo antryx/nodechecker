@@ -94,16 +94,15 @@ var ipProfileCache sync.Map // key: "ip|country" -> *cachedIPProfile
 // RIPEstat fallback is explicitly direct: ignore environment proxy settings.
 var directWHOISClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
-// cachedWHOIS 按路由前缀（IPv4 /24、IPv6 /48）合并 RIPEstat WHOIS 查询：
-// RIR 登记国/网段持有机构是被测网段的客观属性，不随取路出口变化；
-// 同一 /24 的多个免费节点共享一次查询，避免并发互打限流导致同段一半有国家、一半未知。
+// cachedWHOIS 合并同一 IP 的 RIPEstat WHOIS 查询。
+// 更宽的固定网段可能含有不同子分配，不能无验证地共享登记信息。
 type cachedWHOIS struct {
 	done                    chan struct{}
 	country, netname, descr string
 	ok                      bool
 }
 
-var ripeWHOISCache sync.Map // key: "202.50.253.0/24" -> *cachedWHOIS
+var ripeWHOISCache sync.Map // key: "202.50.253.41" -> *cachedWHOIS
 
 // ipapiCooldowns 记录「单个出口 IP」在 ip-api 上的限流冷却截止时间。
 // 所有情报请求都经被测节点代理发出，45 次/分钟免费额度按出口 IP 计（免费共享节点常被其他用户打满），
@@ -776,18 +775,13 @@ func fetchIPAPI(ctx context.Context, cli *http.Client, targetURL string) (int, h
 	return resp.StatusCode, resp.Header, body, nil
 }
 
-// whoisPrefixKey 返回用于合并 WHOIS 查询的路由前缀（IPv4 /24，IPv6 /48）。
-func whoisPrefixKey(ip string) string {
+// whoisCacheKey 仅合并同一 IP：登记子分配可能小于 IPv4 /24 或 IPv6 /48。
+func whoisCacheKey(ip string) string {
 	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
 	if err != nil {
 		return ""
 	}
-	addr = addr.Unmap()
-	bits := 48
-	if addr.Is4() {
-		bits = 24
-	}
-	return netip.PrefixFrom(addr, bits).Masked().String()
+	return addr.Unmap().String()
 }
 
 func isProdProxyClient(cli *http.Client) bool {
@@ -798,15 +792,15 @@ func isProdProxyClient(cli *http.Client) bool {
 	return ok && tr.TLSClientConfig == nil && tr.DialContext != nil
 }
 
-// cachedQueryRIPEStatWHOIS 对同一 /24（IPv6 /48）做单飞查询并仅缓存成功结果。
+// cachedQueryRIPEStatWHOIS 对同一 IP 做单飞查询并仅缓存成功结果。
 // waitCtx 只决定当前调用者等多久；实际查询绑定 sharedCtx（整轮 RootCtx）+ 7s 上限，
-// 避免首个调用者的单平台 10s 超时把同网段其他兄弟节点正在等待的共享查询一起取消。
+// 避免首个调用者的单平台 10s 超时把相同出口的其他兄弟节点正在等待的共享查询一起取消。
 // 失败结果立即逐出以便后续节点重试。
 func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
 	if waitCtx == nil {
 		waitCtx = context.Background()
 	}
-	key := whoisPrefixKey(ip)
+	key := whoisCacheKey(ip)
 	if key == "" {
 		return queryRIPEStatWHOIS(waitCtx, cli, ip)
 	}
