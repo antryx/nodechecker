@@ -2,11 +2,11 @@
 //
 // 机场 / CDN 域名通常解析出多个 IP，其中部分 IP 可能被封锁。Mihomo 每次拨号会在这些 IP 中
 // 随机选一个，拿到坏 IP 的节点就会以「连接超时」失败——同一台服务器的结果全凭运气。
-// 预检把每个域名解析出的全部 IP 逐个 TCP 探测，只把可达的 IP 写入 Mihomo 的全局 hosts
+// 预检对每个域名最多 16 个采样 IP 逐个 TCP 探测，只把所有相关端口均可达的 IP 写入全局 hosts
 // （resolver.DefaultHosts，解析优先级高于 DNS），让本次运行中的所有拨号都只解析到可达 IP。
 //
 // 预检不改变节点数量与顺序：它只作用于「服务器域名」这一维度，输出仍严格 1:1。
-// 走 UDP 的协议（hysteria2 / tuic）无法用 TCP 探测，不参与预检，按原逻辑直接拨号。
+// UDP 协议不参与 TCP 预检；与 UDP 节点共用的域名也不钉住，以免影响 UDP 拨号。
 // 预检自身失败（DNS 全部无应答、超出预算、被取消）只会导致不钉 IP，节点检测按原逻辑进行。
 package preflight
 
@@ -232,6 +232,16 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 // collectTargets 按服务器域名（不区分大小写）归并需要预检的目标及其端口。
 // UDP 类协议、server 为 IP 字面量、含通配符、缺少端口或端口非数字的节点直接跳过。
 func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
+	// hosts 按域名全局生效；只要 UDP 节点使用某域名，就不能用 TCP
+	// 探测结果限制它的解析，即使另有 TCP 节点也使用这个域名。
+	udpHosts := make(map[string]bool)
+	for _, e := range entries {
+		if e.ParseError == "" && e.RawConfig != nil && udpTypes[strings.ToLower(e.Type)] {
+			if host, _, ok := serverHostPort(e.RawConfig); ok {
+				udpHosts[strings.ToLower(host)] = true
+			}
+		}
+	}
 	byKey := make(map[string]*hostTarget)
 	var order []string
 	skipped := 0
@@ -246,6 +256,10 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 			continue
 		}
 		key := strings.ToLower(host)
+		if udpHosts[key] {
+			skipped++
+			continue
+		}
 		t, ok := byKey[key]
 		if !ok {
 			t = &hostTarget{host: host}
