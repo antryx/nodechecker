@@ -550,11 +550,13 @@ func TestM3IPAPIQuotaHeadersTriggerPerExitCooldown(t *testing.T) {
 	}
 }
 
-func TestM3RIPEStatWHOISPerInetnumAndPrefixSingleflight(t *testing.T) {
-	ripeWHOISCache.Delete("202.50.253.0/24")
+func TestM3RIPEStatWHOISPerInetnumAndIPSingleflight(t *testing.T) {
+	ripeWHOISCache.Delete(whoisCacheKey("202.50.253.41"))
+	ripeWHOISCache.Delete(whoisCacheKey("202.50.253.77"))
 	t.Cleanup(func() {
-		ripeWHOISCache.Delete("202.50.253.0/24")
-		ripeWHOISCache.Delete("203.0.113.0/24")
+		ripeWHOISCache.Delete(whoisCacheKey("202.50.253.41"))
+		ripeWHOISCache.Delete(whoisCacheKey("202.50.253.77"))
+		ripeWHOISCache.Delete(whoisCacheKey("203.0.113.5"))
 	})
 	var ripeHits atomic.Int32
 	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -588,7 +590,7 @@ func TestM3RIPEStatWHOISPerInetnumAndPrefixSingleflight(t *testing.T) {
 	var wg sync.WaitGroup
 	type res struct{ c, n, d string }
 	results := make([]res, 4)
-	ips := []string{"202.50.253.41", "202.50.253.42", "202.50.253.49", "202.50.253.50"}
+	ips := []string{"202.50.253.41", "202.50.253.41", "202.50.253.41", "202.50.253.41"}
 	for i, ip := range ips {
 		wg.Add(1)
 		go func(i int, ip string) {
@@ -597,9 +599,9 @@ func TestM3RIPEStatWHOISPerInetnumAndPrefixSingleflight(t *testing.T) {
 		}(i, ip)
 	}
 	wg.Wait()
-	// 1 hit from 203.0.113.5 + exactly 1 hit for all four 202.50.253.0/24 queries
+	// 1 hit from 203.0.113.5 + exactly 1 hit for all four 202.50.253.41 queries
 	if got := ripeHits.Load(); got != 2 {
-		t.Fatalf("RIPEstat hits = %d, want 2 (singleflight per /24)", got)
+		t.Fatalf("RIPEstat hits = %d, want 2 (singleflight per IP)", got)
 	}
 	for i, r := range results {
 		if r.c != "JP" || r.n != "CHILD-JP" || r.d != "Tokyo Subnet" {
@@ -608,7 +610,8 @@ func TestM3RIPEStatWHOISPerInetnumAndPrefixSingleflight(t *testing.T) {
 	}
 
 	// 空结果不缓存：下一次会重新请求
-	ripeWHOISCache.Delete("192.0.2.0/24")
+	ripeWHOISCache.Delete(whoisCacheKey("192.0.2.1"))
+	ripeWHOISCache.Delete(whoisCacheKey("192.0.2.2"))
 	failTr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ripeHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
@@ -619,20 +622,23 @@ func TestM3RIPEStatWHOISPerInetnumAndPrefixSingleflight(t *testing.T) {
 	if c, _, _ := cachedQueryRIPEStatWHOIS(context.Background(), nil, failCli, "192.0.2.1"); c != "" {
 		t.Fatalf("expected empty country, got %q", c)
 	}
-	_, _, _ = cachedQueryRIPEStatWHOIS(context.Background(), nil, failCli, "192.0.2.2")
+	_, _, _ = cachedQueryRIPEStatWHOIS(context.Background(), nil, failCli, "192.0.2.1")
 	if got := ripeHits.Load() - before; got != 2 {
 		t.Fatalf("empty WHOIS result must not be cached: hits delta = %d, want 2", got)
 	}
-	ripeWHOISCache.Delete("192.0.2.0/24")
+	ripeWHOISCache.Delete(whoisCacheKey("192.0.2.1"))
+	ripeWHOISCache.Delete(whoisCacheKey("192.0.2.2"))
 }
 
 func TestM3HalfBrokenProfileEvictedFromGlobalCache(t *testing.T) {
 	const key = "202.50.253.77|JP"
 	ipProfileCache.Delete(key)
-	ripeWHOISCache.Delete("202.50.253.0/24")
+	ripeWHOISCache.Delete(whoisCacheKey("202.50.253.41"))
+	ripeWHOISCache.Delete(whoisCacheKey("202.50.253.77"))
 	t.Cleanup(func() {
 		ipProfileCache.Delete(key)
-		ripeWHOISCache.Delete("202.50.253.0/24")
+		ripeWHOISCache.Delete(whoisCacheKey("202.50.253.41"))
+		ripeWHOISCache.Delete(whoisCacheKey("202.50.253.77"))
 	})
 	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host == "stat.ripe.net" {
@@ -690,7 +696,7 @@ func TestM3AttemptTimeoutNotOverriddenByRootCtx(t *testing.T) {
 }
 
 func TestM3WHOISSingleflightSurvivesFirstCallerCancel(t *testing.T) {
-	const prefix = "198.18.0.0/24"
+	const prefix = "198.18.0.41"
 	ripeWHOISCache.Delete(prefix)
 	t.Cleanup(func() { ripeWHOISCache.Delete(prefix) })
 	var hits atomic.Int32
@@ -716,7 +722,7 @@ func TestM3WHOISSingleflightSurvivesFirstCallerCancel(t *testing.T) {
 
 	time.Sleep(20 * time.Millisecond)
 	// 第二个兄弟节点拥有充足时间：不应被首个调用者的 60ms 超时连坐取消
-	c, n, _ := cachedQueryRIPEStatWHOIS(context.Background(), rootCtx, cli, "198.18.0.49")
+	c, n, _ := cachedQueryRIPEStatWHOIS(context.Background(), rootCtx, cli, "198.18.0.41")
 	<-firstDone
 	if c != "JP" || n != "SHARED-JP" {
 		t.Fatalf("sibling got (%q, %q), want (JP, SHARED-JP)", c, n)

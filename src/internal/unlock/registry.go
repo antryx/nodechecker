@@ -169,7 +169,7 @@ func normalizeUncertainReason(r Result) string {
 		return "challenge"
 	case "request_error", "http_error", "foreign_redirect":
 		return "request_error"
-	case "insufficient_evidence", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
+	case "insufficient_evidence", "ip_source_conflict", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
 		"static_region", "static_region_inconclusive", "missing_country",
 		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",

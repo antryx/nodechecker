@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -450,6 +451,20 @@ func checkUnlock(res *Result, cfg *config.Config) {
 	}
 }
 
+// Windows drive letters may contain exactly one colon at position 1. Other
+// colons and control characters are invalid in Windows file paths.
+func hasInvalidWindowsPathChars(path string) bool {
+	for i, r := range path {
+		if r < 0x20 || strings.ContainsRune(`*?"<>|`, r) {
+			return true
+		}
+		if r == ':' && !(i == 1 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))) {
+			return true
+		}
+	}
+	return false
+}
+
 func checkOutput(res *Result, cfg *config.Config) {
 	o := cfg.Output
 	field := "output.csv_file"
@@ -464,8 +479,14 @@ func checkOutput(res *Result, cfg *config.Config) {
 				res.add(LevelWarn, field, fmt.Sprintf("输出目录 %s 不存在（程序会自动创建）", dir), "若希望改写请在 config.yaml 里调整路径")
 			}
 		}
-		if strings.ContainsAny(of, `*?"<>|`) {
-			res.add(LevelError, field, fmt.Sprintf("输出文件名包含非法字符: %s", of), "Windows 文件名不能包含 * ? \" < > |")
+		if hasInvalidWindowsPathChars(of) {
+			level := LevelError
+			// A colon or non-NUL control character may be a valid Unix path.
+			// Retain the existing cross-platform errors for * ? " < > |.
+			if runtime.GOOS != "windows" && !strings.ContainsRune(of, 0) && !strings.ContainsAny(of, `*?"<>|`) {
+				level = LevelWarn
+			}
+			res.add(level, field, fmt.Sprintf("输出文件名包含 Windows 非法字符: %q", of), "Windows 路径仅允许盘符后的冒号，文件名不能包含控制字符或 * ? \" < > |")
 		}
 		if !strings.HasSuffix(strings.ToLower(strings.ReplaceAll(of, "{time}", "x")), ".csv") {
 			res.add(LevelInfo, field, "输出文件后缀不是 .csv", "Excel / WPS 主要通过后缀识别文件类型，建议保持 .csv")
@@ -573,13 +594,13 @@ func quotedIndexField(prefix string, i int) string {
 // activePlatformCount 与运行时（tester.ActivePlatformIDs / 启动参数行 / CSV 列）使用同一口径：
 // 全开只含媒体/AI 项，Risk 类需显式列出；这里额外只统计能解析到内置检测器的 ID，避免拼错的 ID 计入「实际生效」。
 func activePlatformCount(cfg *config.Config) int {
-	n := 0
+	seen := make(map[string]struct{})
 	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.EnableAllPlatforms, cfg.Unlock.Platforms) {
-		if _, ok := unlock.GetPlatform(pid); ok {
-			n++
+		if def, ok := unlock.GetPlatform(pid); ok {
+			seen[def.ID] = struct{}{}
 		}
 	}
-	return n
+	return len(seen)
 }
 
 func looksLikeIP(s string) bool {

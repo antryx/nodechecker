@@ -678,7 +678,13 @@ func classifyDisneyAPIFromHTTP(res disneyHTTP, v disneySessionView, parsed bool,
 		p.code = "cf_country"
 		return p
 	}
-	if isLoc := v.ErrKind == "loc_forbidden" || v.ErrKind == "loc_unreliable"; isLoc && (res.status >= 200 && res.status < 500) && res.code != "rate_limited" {
+	// 完整、无错误的成功会话 JSON 可能在无关字段中含挑战标记；
+	// 仅在确有受支持地区和授权时忽略该文本标记，拒绝状态和错误响应仍保留验证判定。
+	if res.code == "challenge" && res.status >= 200 && res.status < 300 && !res.truncated && res.err == nil &&
+		parsed && !v.HasErrors && v.Supported != nil && *v.Supported && v.CountryState == "ok" && (v.HasGrant || v.AccessToken != "") {
+		res.code = "ok"
+	}
+	if isLoc := v.ErrKind == "loc_forbidden" || v.ErrKind == "loc_unreliable"; isLoc && (res.status >= 200 && res.status < 500) && res.code != "rate_limited" && res.code != "challenge" {
 		p.code = v.ErrKind
 		// 同一响应同时给 errors 与 inSupportedLocation=true：保持互斥冲突，不直接判解锁或锁区。
 		if v.Supported != nil && *v.Supported {
@@ -1347,7 +1353,7 @@ func probeDisneyWeb(ctx context.Context, cli *http.Client) disneyWebProbe {
 			return p
 		}
 		if res.truncated && len(res.body) == maxDisneyWebBody {
-			// 首页前 512 KiB 通常已含 head/bootstrap；截断只记诊断，不把残缺文案当强证据。
+			// 已达首页正文上限；保留可解析的结构信息，不把残缺文案当强证据。
 			parseDisneyWebBody(res.body, &p)
 			// 正文已被读满上限截断：残缺文案不足以支撑「可见拒绝」这一强证据，
 			// 显式清零（而不是写一个恒为 false 的表达式），保留 unavailPath 等结构性证据。

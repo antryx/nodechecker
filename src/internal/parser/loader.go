@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,7 +73,9 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 
 	// 1. 远程订阅链接（每条链接一个分组）
 	for _, rawURL := range cfg.Subscriptions {
-		u := CleanURL(rawURL)
+		// Configured subscription URLs are complete values, not URLs extracted
+		// from prose. Trailing punctuation can be part of the path or token.
+		u := strings.TrimSpace(rawURL)
 		if u == "" {
 			continue
 		}
@@ -274,7 +277,7 @@ type ProbeResult struct {
 // ProbeSubscription 按运行时策略拉取并解析订阅，返回最后一次尝试的 HTTP 状态码 / 字节数 / 节点数。
 // 与正常流程共用同一套拉取策略（超时、前置代理、UA、内网防护），所以它的结论就是运行时会看到的结果。
 func ProbeSubscription(subURL string, cfg config.InputsConfig) ProbeResult {
-	u := EnsureScheme(CleanURL(subURL))
+	u := EnsureScheme(strings.TrimSpace(subURL))
 	res := ProbeResult{URL: u}
 	entries, err := loadFromRemoteURLStatus(u, cfg, func(providerURL string) ([]byte, error) {
 		return fetchProvider(providerURL, cfg)
@@ -478,7 +481,7 @@ func dialSubscriptionTarget(allowPrivate bool) func(ctx context.Context, network
 
 // ParseContentOrderPreserving 解析任意格式的订阅或本地文件内容，严格保持节点顺序与原始数量（绝不静默去重）
 func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
-	// 编码自适应：剥离 BOM，并把记事本「Unicode」(UTF-16) / 「ANSI」(GBK、Big5) 的内容统一转为 UTF-8
+	// 编码自适应：剥离 BOM，并把 UTF-16 / GB18030（含 GBK）内容转为 UTF-8；不自动识别 Big5。
 	data := decodeText(raw)
 	data = normalizeLineEndings(data)
 	data = bytes.TrimSpace(data)
@@ -1104,7 +1107,10 @@ func parseSIP008Servers(servers []any, source string) []NodeEntry {
 			"udp":      true,
 		}
 		if plugin := strings.TrimSpace(toString(m["plugin"])); plugin != "" {
-			applySIP008Plugin(node, plugin, toString(m["plugin_opts"]))
+			if !applySIP008Plugin(node, plugin, toString(m["plugin_opts"])) {
+				out = append(out, NodeEntry{Source: source, Name: name, Type: "ss", Server: formatHostPort(srv, fmt.Sprint(port)), ParseError: "不支持的 Shadowsocks 插件或无效插件选项"})
+				continue
+			}
 		}
 		if NormalizeNode(node) {
 			out = append(out, mapToEntry(node, name, source))
@@ -1121,7 +1127,7 @@ func parseSIP008Servers(servers []any, source string) []NodeEntry {
 	return out
 }
 
-func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
+func applySIP008Plugin(node map[string]any, plugin, optsStr string) bool {
 	pLower := strings.ToLower(plugin)
 	opts := make(map[string]any)
 	for _, part := range strings.Split(optsStr, ";") {
@@ -1137,7 +1143,7 @@ func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
 	}
 
 	switch {
-	case strings.Contains(pLower, "obfs"):
+	case pLower == "obfs" || pLower == "obfs-local" || pLower == "simple-obfs":
 		node["plugin"] = "obfs"
 		pOpts := make(map[string]any)
 		if m, ok := opts["obfs"]; ok {
@@ -1147,14 +1153,25 @@ func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
 			pOpts["host"] = h
 		}
 		node["plugin-opts"] = pOpts
-	case strings.Contains(pLower, "v2ray"):
+	case pLower == "v2ray-plugin":
 		node["plugin"] = "v2ray-plugin"
 		pOpts := map[string]any{"mode": "websocket"}
 		if m, ok := opts["mode"]; ok {
 			pOpts["mode"] = m
 		}
-		if _, ok := opts["tls"]; ok {
-			pOpts["tls"] = true
+		if value, ok := opts["tls"]; ok {
+			switch v := value.(type) {
+			case bool:
+				pOpts["tls"] = v
+			case string:
+				enabled, err := strconv.ParseBool(v)
+				if err != nil {
+					return false
+				}
+				pOpts["tls"] = enabled
+			default:
+				return false
+			}
 		}
 		if h, ok := opts["host"]; ok {
 			pOpts["host"] = h
@@ -1163,7 +1180,10 @@ func applySIP008Plugin(node map[string]any, plugin, optsStr string) {
 			pOpts["path"] = p
 		}
 		node["plugin-opts"] = pOpts
+	default:
+		return false
 	}
+	return true
 }
 
 // parseSSDURI 解析 ssd:// (ShadowsocksD) 订阅
@@ -1223,8 +1243,9 @@ func parseSSDURI(raw, source string) []NodeEntry {
 			"password": pwd,
 			"udp":      true,
 		}
-		if plugin != "" {
-			applySIP008Plugin(node, plugin, pluginOpts)
+		if plugin != "" && !applySIP008Plugin(node, plugin, pluginOpts) {
+			out = append(out, NodeEntry{Source: source, Name: name, Type: "ss", Server: formatHostPort(srv, fmt.Sprint(port)), ParseError: "不支持的 Shadowsocks 插件或无效插件选项"})
+			continue
 		}
 		if NormalizeNode(node) {
 			out = append(out, mapToEntry(node, name, source))
@@ -1346,7 +1367,7 @@ func ExtractClashProviderURLs(root map[string]any) []string {
 		if !ok {
 			continue
 		}
-		if u := CleanURL(toString(pm["url"])); u != "" && !IsIgnoredURL(u) {
+		if u := strings.TrimSpace(toString(pm["url"])); u != "" && !IsIgnoredURL(u) {
 			urls = append(urls, EnsureScheme(u))
 		}
 	}

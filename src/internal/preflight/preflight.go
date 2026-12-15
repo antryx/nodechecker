@@ -2,11 +2,11 @@
 //
 // 机场 / CDN 域名通常解析出多个 IP，其中部分 IP 可能被封锁。Mihomo 每次拨号会在这些 IP 中
 // 随机选一个，拿到坏 IP 的节点就会以「连接超时」失败——同一台服务器的结果全凭运气。
-// 预检把每个域名解析出的全部 IP 逐个 TCP 探测，只把可达的 IP 写入 Mihomo 的全局 hosts
+// 预检对每个域名最多 16 个采样 IP 逐个 TCP 探测，只把所有相关端口均可达的 IP 写入全局 hosts
 // （resolver.DefaultHosts，解析优先级高于 DNS），让本次运行中的所有拨号都只解析到可达 IP。
 //
 // 预检不改变节点数量与顺序：它只作用于「服务器域名」这一维度，输出仍严格 1:1。
-// 走 UDP 的协议（hysteria2 / tuic）无法用 TCP 探测，不参与预检，按原逻辑直接拨号。
+// UDP 协议不参与 TCP 预检；与 UDP 节点共用的域名也不钉住，以免影响 UDP 拨号。
 // 预检自身失败（DNS 全部无应答、超出预算、被取消）只会导致不钉 IP，节点检测按原逻辑进行。
 package preflight
 
@@ -53,8 +53,10 @@ type Result struct {
 	Hosts int
 	// Pinned 成功把可达 IP 钉进 Mihomo hosts 的域名数。
 	Pinned int
-	// Unreachable 采样到的 IP 全部不可达的域名（按字母序）。这些节点将按原逻辑失败。
+	// Unreachable 所有已完成探测均不可达的域名（按字母序）。
 	Unreachable []string
+	// NoCommon 不存在所有端口均可达的共同 IP，回退原始 DNS。
+	NoCommon []string
 	// NoAnswer 所有 DNS 都没有返回地址的域名（按字母序）。这些节点将按原逻辑失败。
 	NoAnswer []string
 	// Skipped 无需预检的节点数。
@@ -81,6 +83,9 @@ func (r Result) Summary() string {
 	}
 	if len(r.Unreachable) > 0 {
 		fmt.Fprintf(&b, "（全部不可达：%s）", joinLimited(r.Unreachable, 5))
+	}
+	if len(r.NoCommon) > 0 {
+		fmt.Fprintf(&b, "（无共同可达 IP：%s）", joinLimited(r.NoCommon, 5))
 	}
 	if len(r.NoAnswer) > 0 {
 		fmt.Fprintf(&b, "（DNS 无结果：%s）", joinLimited(r.NoAnswer, 5))
@@ -187,13 +192,20 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 					mu.Unlock()
 					continue
 				}
-				alive, probes := probeHost(ctx, t.ports, ips, dial, probeSem)
+				alive, probes, anyReachable := probeHost(ctx, t.ports, ips, dial, probeSem)
 				mu.Lock()
 				res.Probes += probes
 				mu.Unlock()
+				if ctx.Err() != nil {
+					continue
+				}
 				if len(alive) == 0 {
 					mu.Lock()
-					res.Unreachable = append(res.Unreachable, t.host)
+					if anyReachable {
+						res.NoCommon = append(res.NoCommon, t.host)
+					} else {
+						res.Unreachable = append(res.Unreachable, t.host)
+					}
 					mu.Unlock()
 					continue
 				}
@@ -211,6 +223,7 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 		res.TimedOut = true
 	}
 	sort.Strings(res.Unreachable)
+	sort.Strings(res.NoCommon)
 	sort.Strings(res.NoAnswer)
 	res.ElapsedMS = msSince(start)
 	return res
@@ -219,6 +232,16 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 // collectTargets 按服务器域名（不区分大小写）归并需要预检的目标及其端口。
 // UDP 类协议、server 为 IP 字面量、含通配符、缺少端口或端口非数字的节点直接跳过。
 func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
+	// hosts 按域名全局生效；只要 UDP 节点使用某域名，就不能用 TCP
+	// 探测结果限制它的解析，即使另有 TCP 节点也使用这个域名。
+	udpHosts := make(map[string]bool)
+	for _, e := range entries {
+		if e.ParseError == "" && e.RawConfig != nil && udpTypes[strings.ToLower(e.Type)] {
+			if host, _, ok := serverHostPort(e.RawConfig); ok {
+				udpHosts[strings.ToLower(host)] = true
+			}
+		}
+	}
 	byKey := make(map[string]*hostTarget)
 	var order []string
 	skipped := 0
@@ -233,6 +256,10 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 			continue
 		}
 		key := strings.ToLower(host)
+		if udpHosts[key] {
+			skipped++
+			continue
+		}
 		t, ok := byKey[key]
 		if !ok {
 			t = &hostTarget{host: host}
@@ -376,10 +403,10 @@ func plainDNSAddr(server string) (string, bool) {
 	return server, true
 }
 
-// probeHost 对每个 IP:port 发起 TCP 连接，返回至少在一个端口上连接成功的 IP（已排序）。
-func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialFunc, sem chan struct{}) (alive []netip.Addr, probes int) {
+// probeHost 只返回所有目标端口都可达的 IP：hosts 是按域名而非端口生效的。
+func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialFunc, sem chan struct{}) (alive []netip.Addr, probes int, anyReachable bool) {
 	var mu sync.Mutex
-	seen := make(map[netip.Addr]bool)
+	successes := make(map[netip.Addr]int)
 	var wg sync.WaitGroup
 	for _, ip := range ips {
 		for _, port := range ports {
@@ -401,17 +428,20 @@ func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialF
 				}
 				_ = conn.Close()
 				mu.Lock()
-				if !seen[ip] {
-					seen[ip] = true
-					alive = append(alive, ip)
-				}
+				successes[ip]++
 				mu.Unlock()
 			}(ip, port)
 		}
 	}
 	wg.Wait()
+	for ip, count := range successes {
+		anyReachable = true
+		if count == len(ports) {
+			alive = append(alive, ip)
+		}
+	}
 	sort.Slice(alive, func(i, j int) bool { return alive[i].Less(alive[j]) })
-	return alive, probes
+	return alive, probes, anyReachable
 }
 
 // pinMu 仅保护本包中的并发写入。Mihomo 的 DomainTrie 并不支持并发读写，

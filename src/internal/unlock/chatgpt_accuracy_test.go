@@ -105,6 +105,11 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			wantStatus: StatusUnlocked, wantReason: "session_ok",
 		},
 		{
+			name:       "session json non-error field with challenge marker is not a challenge page",
+			session:    chatGPTRoute{code: 200, body: `{"strings":["cf_chl"]}`},
+			wantStatus: StatusUnlocked, wantReason: "session_ok",
+		},
+		{
 			name:       "session 200 json error field country code locks",
 			session:    chatGPTRoute{code: 200, body: `{"error":{"code":"unsupported_country"}}`},
 			wantStatus: StatusLocked, wantReason: "unsupported_region",
@@ -166,6 +171,12 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			session:    chatGPTRoute{code: 404, body: `Not Found`},
 			home:       &chatGPTRoute{code: 503, body: `<title>Just a moment...</title> cf_chl`},
 			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+		},
+		{
+			name:       "home rate limit overrides restriction marker",
+			session:    chatGPTRoute{code: 404, body: `Not Found`},
+			home:       &chatGPTRoute{code: 429, body: `unsupported_country`},
+			wantStatus: StatusError, wantReason: "rate_limited", wantCategory: "风控",
 		},
 		{
 			name:       "transient upstream failure keeps region support with explicit note",
