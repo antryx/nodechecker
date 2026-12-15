@@ -11,9 +11,9 @@ require (
 	github.com/metacubex/mihomo v1.19.34
 	github.com/metacubex/utls v1.9.0-alpha.1
 	github.com/samber/lo v1.53.0
-	golang.org/x/net v0.64.0
-	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0
+	golang.org/x/net v0.65.0
+	golang.org/x/term v0.49.0
+	golang.org/x/text v0.45.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -135,12 +135,12 @@ require (
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	go4.org/mem v0.0.0-20240501181205-ae6ca9944745 // indirect
 	go4.org/netipx v0.0.0-20260823151212-3075585bcbeb // indirect
-	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/exp v0.0.0-20240904232852-e7e105dedf7e // indirect
-	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.10.0 // indirect
-	golang.org/x/tools v0.52.0 // indirect
+	golang.org/x/tools v0.53.0 // indirect
 	google.golang.org/protobuf v1.34.2 // indirect
 )
