@@ -852,7 +852,7 @@ func normalizeGeminiApostrophes(lower string) string {
 }
 
 func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiPageOutcome {
-	var botDetected, consentRedirect bool
+	var botDetected, consentRedirect, unsafeRedirect bool
 	cli := &http.Client{
 		Transport: env.BrowserTransport(),
 		Timeout:   0,
@@ -861,15 +861,17 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 				return http.ErrUseLastResponse
 			}
 			host := strings.ToLower(req.URL.Hostname())
+			if !strings.EqualFold(req.URL.Scheme, "https") || req.URL.User != nil ||
+				(req.URL.Port() != "" && req.URL.Port() != "443") || !isGeminiPageHost(host) {
+				unsafeRedirect = true
+				return http.ErrUseLastResponse
+			}
 			if strings.Contains(req.URL.Path, "/sorry/") || strings.Contains(req.URL.Path, "/sorry") {
 				botDetected = true
 				return http.ErrUseLastResponse
 			}
 			if host == "consent.google.com" {
 				consentRedirect = true
-				return http.ErrUseLastResponse
-			}
-			if !isGeminiPageHost(host) {
 				return http.ErrUseLastResponse
 			}
 			return nil
@@ -897,6 +899,9 @@ func probeGeminiPage(ctx context.Context, env *SharedEnv, target string) geminiP
 		finalPath = u.Path
 	}
 	lower := strings.ToLower(string(body))
+	if unsafeRedirect {
+		return geminiInconclusive("foreign_redirect", fmt.Errorf("Gemini 重定向到不安全地址，无法确认可用性"))
+	}
 	if botDetected || strings.Contains(finalPath, "/sorry") || geminiSorryOrCaptcha(lower) {
 		o := geminiInconclusive("bot_detected", fmt.Errorf("Gemini 返回 Google /sorry/ 或人机验证页，无法确认可用性"))
 		o.bytesBucket = sizeBucket(len(body))
