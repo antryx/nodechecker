@@ -173,6 +173,12 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
 		},
 		{
+			name:       "home rate limit overrides restriction marker",
+			session:    chatGPTRoute{code: 404, body: `Not Found`},
+			home:       &chatGPTRoute{code: 429, body: `unsupported_country`},
+			wantStatus: StatusError, wantReason: "rate_limited", wantCategory: "风控",
+		},
+		{
 			name:       "transient upstream failure keeps region support with explicit note",
 			session:    chatGPTRoute{code: 502, body: `Bad Gateway`},
 			home:       &chatGPTRoute{code: 200, body: chatGPTDocFallback},

@@ -441,7 +441,8 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	if code == http.StatusTooManyRequests {
 		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 网页会话接口 HTTP 429，边缘限流")}
 	}
-	if hasStrongChatGPTChallenge(lower) {
+	// A successful JSON object can contain challenge strings in unrelated fields.
+	if (code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(lower) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
 	}
 	if code == http.StatusOK {
