@@ -594,13 +594,13 @@ func quotedIndexField(prefix string, i int) string {
 // activePlatformCount 与运行时（tester.ActivePlatformIDs / 启动参数行 / CSV 列）使用同一口径：
 // 全开只含媒体/AI 项，Risk 类需显式列出；这里额外只统计能解析到内置检测器的 ID，避免拼错的 ID 计入「实际生效」。
 func activePlatformCount(cfg *config.Config) int {
-	n := 0
+	seen := make(map[string]struct{})
 	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.EnableAllPlatforms, cfg.Unlock.Platforms) {
-		if _, ok := unlock.GetPlatform(pid); ok {
-			n++
+		if def, ok := unlock.GetPlatform(pid); ok {
+			seen[def.ID] = struct{}{}
 		}
 	}
-	return n
+	return len(seen)
 }
 
 func looksLikeIP(s string) bool {
