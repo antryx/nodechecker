@@ -469,12 +469,10 @@ jobs:
           PY
           # 结果 Issue 只是最新一期的快照：先成功建出新 issue，再关闭上一期。
           # 反过来做的话，一旦 create 失败（正文超限、限流），旧结果已被关掉 → 本期结果彻底消失。
-          OLD_ISSUES=$(gh issue list --state open --search "Node Checker 结果 in:title" --json number --jq '.[].number')
-          gh issue create \
+          OLD_ISSUES=$(gh issue list --state open --search "Node Checker 结果 in:title" --json number --jq '.[].number' || true)
+          if gh issue create \
             --title "Node Checker 结果 $(date -u '+%Y-%m-%d %H:%M UTC')" \
-            --body-file issue-body.md
-          NEW_ISSUE_OK=$?
-          if [ "$NEW_ISSUE_OK" -eq 0 ]; then
+            --body-file issue-body.md; then
             for old in $OLD_ISSUES; do
               gh issue close "$old" --comment "已有更新一期结果，此条自动归档。" || true
             done

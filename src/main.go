@@ -31,7 +31,7 @@ const AppVersion = "v1.15.1 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files        []string
-	subs         string
+	subs         []string
 	output       string
 	concurrent   int
 	nodeTimeout  int // 单节点总预算秒数；-1 表示未在命令行指定
@@ -59,7 +59,7 @@ func main() {
 	var (
 		cfgPath        string
 		cliFiles       []string
-		cliSubs        string
+		cliSubs        []string
 		cliOut         string
 		cliConcurrent  int
 		cliNodeTimeout int
@@ -81,7 +81,7 @@ func main() {
 
 	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
 	flag.Func("f", "附加本地节点文件路径（可重复使用，或以英文逗号分隔）", func(v string) error { cliFiles = append(cliFiles, v); return nil })
-	flag.StringVar(&cliSubs, "u", "", "附加远程订阅链接 URL（多个用英文逗号分隔）")
+	flag.Func("u", "附加远程订阅链接 URL（可重复使用，或多个用英文逗号分隔）", func(v string) error { cliSubs = append(cliSubs, v); return nil })
 	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {time} 时间戳占位符）")
 	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
@@ -131,7 +131,7 @@ func main() {
 	}
 
 	// 即使配置文件无法加载，也要先登记命令行订阅中的凭据用于错误脱敏。
-	redact.SetSubscriptionSecrets(splitURLValues(cliSubs))
+	redact.SetSubscriptionSecrets(collectCLIURLs(cliSubs))
 
 	// -validate：与正常运行共用 CLI 覆盖逻辑，默认只做静态检查、不碰网络；
 	// 加 -online 才额外实拉一次订阅，确认「订阅是活的、且能解析出节点」。
@@ -588,7 +588,7 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 		}
 		cfg.Inputs.LocalFiles = append(cfg.Inputs.LocalFiles, splitCLIValues(arg)...)
 	}
-	cfg.Inputs.Subscriptions = append(cfg.Inputs.Subscriptions, splitURLValues(opts.subs)...)
+	cfg.Inputs.Subscriptions = append(cfg.Inputs.Subscriptions, collectCLIURLs(opts.subs)...)
 	if opts.output != "" {
 		cfg.Output.CSVFile = opts.output
 	}
@@ -634,6 +634,14 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.noPreflight {
 		cfg.Network.Preflight = false
 	}
+}
+
+func collectCLIURLs(args []string) []string {
+	var out []string
+	for _, arg := range args {
+		out = append(out, splitURLValues(arg)...)
+	}
+	return out
 }
 
 // splitURLValues 处理 -u 的取值。逗号既是「多个订阅」的分隔符，也可能是订阅 URL 自己的一部分

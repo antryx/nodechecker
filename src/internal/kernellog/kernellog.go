@@ -8,6 +8,7 @@
 package kernellog
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 
@@ -16,13 +17,28 @@ import (
 
 const maxLineLen = 600
 
-// Capture 开始采集内核日志，返回停止函数；调用停止函数后把收集到的行追加到 out
+// CaptureStats 记录单次内核日志采集的总量、截断量与过滤量。
+type CaptureStats struct {
+	Total    int // 订阅流中收到的总行数
+	Dropped  int // 超出 maxLines 被省略的中间行数
+	Filtered int // 被 filter 判定为明确无关（如其他节点日志）而丢弃的行数
+}
+
+// Capture 开始采集内核日志，返回停止函数；调用停止函数后把收集到的行追加到 out。
+// 超出 maxLines 时保留头部与尾部，避免早期 DNS / 建连日志淹没最终报错。
 func Capture(out *[]string, maxLines int) func() {
+	return CaptureFiltered(out, maxLines, nil, nil)
+}
+
+// CaptureFiltered 在 Capture 基础上支持按行过滤无关日志，并可选回填统计信息。
+// keep 返回 false 的行会被跳过并计入 stats.Filtered；out 与 stats 均为 nil 安全。
+func CaptureFiltered(out *[]string, maxLines int, keep func(string) bool, stats *CaptureStats) func() {
 	if maxLines <= 0 {
 		maxLines = 200
 	}
 
-	var lines []string
+	buf := newHeadTailBuffer(maxLines)
+	var localStats CaptureStats
 	var stopOnce sync.Once
 	done := make(chan struct{})
 	sub := log.Subscribe()
@@ -30,20 +46,103 @@ func Capture(out *[]string, maxLines int) func() {
 	go func() {
 		defer close(done)
 		for ev := range sub {
-			if len(lines) < maxLines {
-				lines = append(lines, truncLine(ev.Payload))
+			localStats.Total++
+			line := truncLine(ev.Payload)
+			if keep != nil && !keep(line) {
+				localStats.Filtered++
+				continue
 			}
+			buf.add(line)
 		}
 	}()
 	return func() {
 		stopOnce.Do(func() {
 			log.UnSubscribe(sub)
 			<-done
-			if out != nil {
+			lines, dropped := buf.snapshot()
+			localStats.Dropped = dropped
+			if stats != nil {
+				*stats = localStats
+			}
+			if out != nil && len(lines) > 0 {
 				*out = append(*out, lines...)
 			}
 		})
 	}
+}
+
+// headTailBuffer 保留前 headCap 行与末尾 tailCap 行（环形缓冲）。
+// 发生省略且 maxLines >= 3 时会占用末尾 1 个槽位插入省略提示，确保总行数严格 <= maxLines。
+type headTailBuffer struct {
+	maxLines  int
+	headCap   int
+	tailCap   int
+	head      []string
+	tail      []string
+	tailStart int
+	tailCount int
+	dropped   int
+}
+
+func newHeadTailBuffer(maxLines int) *headTailBuffer {
+	headCap := 0
+	switch {
+	case maxLines <= 1:
+		headCap = 0
+	case maxLines == 2:
+		headCap = 1
+	default:
+		headCap = max(maxLines/4, 1)
+	}
+	tailCap := maxLines - headCap
+	return &headTailBuffer{
+		maxLines: maxLines,
+		headCap:  headCap,
+		tailCap:  tailCap,
+		head:     make([]string, 0, headCap),
+		tail:     make([]string, tailCap),
+	}
+}
+
+func (b *headTailBuffer) add(line string) {
+	if len(b.head) < b.headCap {
+		b.head = append(b.head, line)
+		return
+	}
+	if b.tailCount < b.tailCap {
+		b.tail[(b.tailStart+b.tailCount)%b.tailCap] = line
+		b.tailCount++
+		return
+	}
+	b.tail[b.tailStart] = line
+	b.tailStart = (b.tailStart + 1) % b.tailCap
+	b.dropped++
+}
+
+func (b *headTailBuffer) snapshot() ([]string, int) {
+	total := len(b.head) + b.tailCount
+	if total == 0 {
+		return nil, 0
+	}
+	dropped := b.dropped
+	tailStart := b.tailStart
+	tailCount := b.tailCount
+	emitMarker := dropped > 0 && b.maxLines >= 3
+	if emitMarker && tailCount > 0 {
+		// 腾出 1 个槽位给省略提示行，保证返回总行数不超过 maxLines。
+		tailStart = (tailStart + 1) % b.tailCap
+		tailCount--
+		dropped++
+	}
+	out := make([]string, 0, b.maxLines)
+	out = append(out, b.head...)
+	if emitMarker {
+		out = append(out, fmt.Sprintf("... [已省略中间 %d 行内核日志；保留前 %d 行与末尾 %d 行] ...", dropped, len(b.head), tailCount))
+	}
+	for i := range tailCount {
+		out = append(out, b.tail[(tailStart+i)%b.tailCap])
+	}
+	return out, dropped
 }
 
 func truncLine(s string) string {

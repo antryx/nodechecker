@@ -126,6 +126,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 	// 真实订阅里「同一入口换个名字重复出现」很常见（合并多份订阅时尤其明显），逐行重测纯属浪费带宽与时间。
 	// 注意：这里只复用「同时存在」的行，不去重、不删行；ParseError 行与无法序列化的配置一律各自检测。
 	groups := groupIdenticalEntries(entries)
+	nodeHosts := collectNodeDomainHosts(entries)
 	workerCount := min(max(r.cfg.Network.Concurrent, 1), len(groups))
 	jobCh := make(chan int, len(groups))
 	for gid := range len(groups) {
@@ -195,7 +196,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 					finish(gid, rep, true, func() int64 { return doneCount.Add(1) })
 					continue
 				}
-				rep := r.testSingleNodeSafely(ctx, entries[groups[gid][0]])
+				rep := r.testSingleNodeSafelyWithHosts(ctx, entries[groups[gid][0]], nodeHosts)
 				finish(gid, rep, false, func() int64 { return doneCount.Add(1) })
 			}
 		}()
@@ -262,14 +263,18 @@ func cloneUnlockResults(src map[string]unlock.Result) map[string]unlock.Result {
 }
 
 // testSingleNodeSafely 把单节点检测中的 panic 限制在该节点：记录失败原因后继续，不影响其他节点。
-func (r *Runner) testSingleNodeSafely(ctx context.Context, entry parser.NodeEntry) (rep NodeReport) {
+func (r *Runner) testSingleNodeSafely(ctx context.Context, entry parser.NodeEntry) NodeReport {
+	return r.testSingleNodeSafelyWithHosts(ctx, entry, nil)
+}
+
+func (r *Runner) testSingleNodeSafelyWithHosts(ctx context.Context, entry parser.NodeEntry, nodeHosts map[string]struct{}) (rep NodeReport) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			r.sink.WritePanic(recovered)
 			rep = deadReportKind(entry, "检测时发生内部异常，请查看崩溃日志", "internal")
 		}
 	}()
-	return r.testSingleNode(ctx, entry)
+	return r.testSingleNodeWithHosts(ctx, entry, nodeHosts)
 }
 
 func deadReportKind(entry parser.NodeEntry, reason string, kind string) NodeReport {
@@ -637,6 +642,10 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 
 // testSingleNode 单节点检测入口：执行首次检测，并按配置对“失败 / 零带宽”节点自动重测
 func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) NodeReport {
+	return r.testSingleNodeWithHosts(ctx, entry, nil)
+}
+
+func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeEntry, nodeHosts map[string]struct{}) NodeReport {
 	maxAttempts := 1
 	if r.cfg.Advanced.Retry.Enabled {
 		maxAttempts = max(r.cfg.Advanced.Retry.MaxAttempts, 1)
@@ -678,9 +687,10 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 		attemptsMade = attempt
 
 		var kernelLines []string
+		var kernelStats kernellog.CaptureStats
 		stopKernel := func() {}
 		if trace != nil && r.cfg.Advanced.DebugKeepMihomoLogs {
-			stopKernel = kernellog.Capture(&kernelLines, r.cfg.Advanced.DebugLogMaxPerNode)
+			stopKernel = kernellog.CaptureFiltered(&kernelLines, r.cfg.Advanced.DebugLogMaxPerNode, makeKernelLogFilter(entry, nodeHosts), &kernelStats)
 		}
 
 		cur := func() NodeReport {
@@ -688,8 +698,12 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 			return r.testSingleNodeAttempt(ctx, entry, attempt, trace)
 		}()
 
-		if trace != nil && len(kernelLines) > 0 {
-			trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（可能包含其他节点，不代表本节点） ---", attempt))
+		if trace != nil && (len(kernelLines) > 0 || kernelStats.Filtered > 0) {
+			if kernelStats.Filtered > 0 {
+				trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（已过滤 %d 条其他节点日志，仍可能包含并发共享日志） ---", attempt, kernelStats.Filtered))
+			} else {
+				trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（可能包含其他节点，不代表本节点） ---", attempt))
+			}
 			trace.Kernel = append(trace.Kernel, kernelLines...)
 		}
 
@@ -742,6 +756,70 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 
 	rep.Attempts = max(attemptsMade, 1)
 	return rep
+}
+
+func extractDomainHost(server string) string {
+	s := strings.TrimSpace(server)
+	if s == "" {
+		return ""
+	}
+	host := s
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if host == "" || net.ParseIP(host) != nil {
+		return ""
+	}
+	return host
+}
+
+func collectNodeDomainHosts(entries []parser.NodeEntry) map[string]struct{} {
+	hosts := make(map[string]struct{})
+	for _, e := range entries {
+		if h := extractDomainHost(e.Server); h != "" {
+			hosts[h] = struct{}{}
+		}
+	}
+	return hosts
+}
+
+// makeKernelLogFilter 保守剔除明确属于其他节点的日志：
+// 1) "Closing outdated proxy [<other>]"；2) 针对其他节点服务器域名的 "[DNS]" 行。
+// 对不含明确节点归属的 REALITY / XTLS / TLS / 拨号报错一律保留，避免漏掉真实故障。
+func makeKernelLogFilter(entry parser.NodeEntry, knownHosts map[string]struct{}) func(string) bool {
+	selfName := entry.Name
+	selfHost := extractDomainHost(entry.Server)
+	return func(line string) bool {
+		if idx := strings.Index(line, "Closing outdated proxy ["); idx >= 0 {
+			rest := line[idx+len("Closing outdated proxy ["):]
+			if end := strings.LastIndex(rest, "]"); end >= 0 {
+				name := rest[:end]
+				if name != "" && name != selfName {
+					return false
+				}
+			}
+		}
+		if len(knownHosts) > 0 && strings.HasPrefix(line, "[DNS] ") {
+			rest := line[len("[DNS] "):]
+			for _, pfx := range []string{"cache hit ", "cache miss ", "resolve "} {
+				if strings.HasPrefix(rest, pfx) {
+					after := rest[len(pfx):]
+					if sp := strings.IndexByte(after, ' '); sp >= 0 {
+						after = after[:sp]
+					}
+					host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(after)), ".")
+					if host != "" && host != selfHost {
+						if _, isOther := knownHosts[host]; isOther {
+							return false
+						}
+					}
+					break
+				}
+			}
+		}
+		return true
+	}
 }
 
 // mergeLiveRetry 保留首次冷启动和延迟采样作为一个整体，不把不同轮次的 TTFB、P95、

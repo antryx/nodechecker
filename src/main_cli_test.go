@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,7 +29,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 
 	applyCLIOverrides(cfg, cliOverrides{
 		files:        []string{"extra-a.yaml, extra-b.yaml", commaPath},
-		subs:         " https://cli.example/one, ,https://cli.example/two ",
+		subs:         []string{" https://cli.example/one, ,https://cli.example/two ", "https://cli.example/three?token=a,b"},
 		output:       "cli.csv",
 		concurrent:   24,
 		noSpeed:      true,
@@ -45,7 +46,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 	if want := []string{"from-config.yaml", "extra-a.yaml", "extra-b.yaml", commaPath}; !reflect.DeepEqual(cfg.Inputs.LocalFiles, want) {
 		t.Errorf("local files = %#v, want %#v", cfg.Inputs.LocalFiles, want)
 	}
-	if want := []string{"https://config.example/sub", "https://cli.example/one", "https://cli.example/two"}; !reflect.DeepEqual(cfg.Inputs.Subscriptions, want) {
+	if want := []string{"https://config.example/sub", "https://cli.example/one", "https://cli.example/two", "https://cli.example/three?token=a,b"}; !reflect.DeepEqual(cfg.Inputs.Subscriptions, want) {
 		t.Errorf("subscriptions = %#v, want %#v", cfg.Inputs.Subscriptions, want)
 	}
 	if cfg.Output.CSVFile != "cli.csv" || cfg.Network.Concurrent != 24 {
@@ -156,5 +157,28 @@ func TestBatch9SplitIPv6AndQueryComma(t *testing.T) {
 				t.Errorf("%q: %#v, want %#v", tc.input, got, tc.want)
 			}
 		}
+	}
+}
+
+func TestCollectCLIURLsWithRepeatedFlag(t *testing.T) {
+	var cliSubs []string
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.Func("u", "sub", func(v string) error { cliSubs = append(cliSubs, v); return nil })
+	if err := fs.Parse([]string{
+		"-u", "https://a.example/all.yaml",
+		"-u", "https://b.example/sub?token=x,y",
+		"-u", "https://c.example/1,https://d.example/2",
+	}); err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	got := collectCLIURLs(cliSubs)
+	want := []string{
+		"https://a.example/all.yaml",
+		"https://b.example/sub?token=x,y",
+		"https://c.example/1",
+		"https://d.example/2",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("collectCLIURLs() = %#v, want %#v", got, want)
 	}
 }

@@ -1,6 +1,9 @@
 package kernellog
 
 import (
+	"fmt"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,5 +25,63 @@ func TestCaptureStopIsFastIdempotentAndNilSafe(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("capture stop blocked")
+	}
+}
+
+func TestHeadTailBufferNoTruncation(t *testing.T) {
+	buf := newHeadTailBuffer(5)
+	for i := 1; i <= 5; i++ {
+		buf.add(fmt.Sprintf("L%d", i))
+	}
+	got, dropped := buf.snapshot()
+	want := []string{"L1", "L2", "L3", "L4", "L5"}
+	if dropped != 0 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got=%v dropped=%d, want=%v dropped=0", got, dropped, want)
+	}
+}
+
+func TestHeadTailBufferPreservesHeadAndTailWithinMax(t *testing.T) {
+	buf := newHeadTailBuffer(10) // headCap=2, tailCap=8 -> marker takes 1 slot, keep 7 tail
+	for i := 1; i <= 20; i++ {
+		buf.add(fmt.Sprintf("L%d", i))
+	}
+	got, dropped := buf.snapshot()
+	if len(got) != 10 {
+		t.Fatalf("len=%d, want 10: %v", len(got), got)
+	}
+	if dropped != 11 {
+		t.Fatalf("dropped=%d, want 11: %v", dropped, got)
+	}
+	if got[0] != "L1" || got[1] != "L2" {
+		t.Fatalf("head not preserved: %v", got[:3])
+	}
+	if !strings.Contains(got[2], "已省略中间 11 行") {
+		t.Fatalf("missing omission marker: %q", got[2])
+	}
+	if got[3] != "L14" || got[9] != "L20" {
+		t.Fatalf("tail not preserved: %v", got[3:])
+	}
+
+	// Tiny maxLines boundaries
+	b1 := newHeadTailBuffer(1)
+	b1.add("A")
+	b1.add("B")
+	if g, d := b1.snapshot(); d != 1 || !reflect.DeepEqual(g, []string{"B"}) {
+		t.Fatalf("maxLines=1: got=%v dropped=%d", g, d)
+	}
+	b2 := newHeadTailBuffer(2)
+	b2.add("A")
+	b2.add("B")
+	b2.add("C")
+	if g, d := b2.snapshot(); d != 1 || !reflect.DeepEqual(g, []string{"A", "C"}) {
+		t.Fatalf("maxLines=2: got=%v dropped=%d", g, d)
+	}
+	b3 := newHeadTailBuffer(3)
+	b3.add("A")
+	b3.add("B")
+	b3.add("C")
+	b3.add("D")
+	if g, d := b3.snapshot(); len(g) != 3 || d != 2 || g[0] != "A" || g[2] != "D" || !strings.Contains(g[1], "2 行") {
+		t.Fatalf("maxLines=3: got=%v dropped=%d", g, d)
 	}
 }

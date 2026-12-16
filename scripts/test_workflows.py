@@ -44,6 +44,46 @@ class WorkflowSafetyTest(unittest.TestCase):
         self.assertIn("if: ${{ always() && inputs.publish_results }}", text)
         self.assertRegex(text, r"(?s)- name: Upload diagnostic logs\s+if: \$\{\{ always\(\) && inputs.diagnostics \}\}")
 
+    def test_issue_create_failure_runs_warning_under_pipefail(self):
+        text = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
+        block = textwrap.dedent(
+            text.split("          OLD_ISSUES=", 1)[1].split("\n\n      - name: Upload result artifact", 1)[0]
+        )
+        script = "OLD_ISSUES=" + block
+        with tempfile.TemporaryDirectory() as directory:
+            bin_dir = pathlib.Path(directory) / "bin"
+            bin_dir.mkdir()
+            closed_log = pathlib.Path(directory) / "closed.log"
+            gh_stub = bin_dir / "gh"
+            gh_stub.write_text(
+                f"""#!/usr/bin/env bash
+if [ "$1" = "issue" ] && [ "$2" = "list" ]; then
+  echo "123"
+  exit 0
+fi
+if [ "$1" = "issue" ] && [ "$2" = "create" ]; then
+  exit 1
+fi
+if [ "$1" = "issue" ] && [ "$2" = "close" ]; then
+  echo "$@" >> "{closed_log}"
+  exit 0
+fi
+exit 0
+""",
+                encoding="utf-8",
+            )
+            gh_stub.chmod(0o755)
+            result = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", script],
+                cwd=directory,
+                env={**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("::warning::", result.stdout)
+            self.assertFalse(closed_log.exists(), "old issue must not be closed when create fails")
+
 
 if __name__ == "__main__":
     unittest.main()
