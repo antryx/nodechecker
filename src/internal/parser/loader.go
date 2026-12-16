@@ -261,10 +261,6 @@ func fetchProvider(subURL string, cfg config.InputsConfig) ([]byte, error) {
 	return fetchWithPolicyStatus(subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, "", true, true, nil)
 }
 
-func fetchWithUA(subURL, ua string, cfg config.InputsConfig) ([]byte, error) {
-	return fetchWithPolicyStatus(subURL, ua, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, nil)
-}
-
 // ProbeResult 在线校验单个订阅（-validate -online）的结果
 type ProbeResult struct {
 	URL        string

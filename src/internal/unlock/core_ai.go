@@ -1407,9 +1407,9 @@ func geminiFlagStateAny(arrayRe, jsonRe *regexp.Regexp, body []byte) string {
 // 403（not available in your region）。因此用无凭据 API 请求即可独立判定地区。
 const (
 	claudeAPIURL = "https://api.anthropic.com/v1/messages"
-	// claudeAPIProbeBody 故意留空 messages：无凭据时先被鉴权拦截（401），
-	// 不会真正消耗模型调用；不支持地区则在边缘就被 403 拦下。
-	claudeAPIProbeBody = `{"model":"claude-3-5-haiku-latest","max_tokens":1,"messages":[]}`
+	// claudeAPIProbeBody 故意留空 messages：无凭据时先经过边缘地区校验（403）再到鉴权拦截（401），
+	// 不触达模型校验或消耗模型调用。
+	claudeAPIProbeBody = `{"model":"claude-haiku-4-5","max_tokens":1,"messages":[]}`
 )
 
 // probeClaudeAPIRegion 用无凭据 API 请求判定 Claude 支持地区。

@@ -382,13 +382,6 @@ type SharedEnv struct {
 	chatGPTWebPending chan struct{}
 	chatGPTWebDone    bool
 	chatGPTWebData    chatGPTWebEvidence
-
-	biliZoneMu      sync.Mutex
-	biliZonePending chan struct{}
-	biliZoneDone    bool
-	biliZoneCode    string
-	biliZoneCC      string
-	biliZoneBucket  string
 }
 
 // NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。

@@ -33,28 +33,6 @@ func EnsureScheme(s string) string {
 	return "https://" + s
 }
 
-// CleanURL 清洗 URL，移除首尾空白及尾部常见的误复制标点符号
-func CleanURL(raw string) string {
-	// 1. 去除首尾的标准空白符 (空格, 换行, Tab)
-	s := strings.TrimSpace(raw)
-
-	// 2. 定义尾部需要剔除的“垃圾字符”集合
-	// "  : 双引号
-	// '  : 单引号
-	// `  : 反引号 (Markdown常用)
-	// ,  : 逗号
-	// ;  : 分号
-	// .  : 句号 (虽然URL允许结尾有点，但在订阅链接场景下通常是句尾误复制)
-	// )  : 右括号 (Markdown链接常用)
-	// ]  : 右方括号
-	// }  : 右大括号
-	// >  : 大于号 (Email/引用常用)
-	const cutset = "\"'`,;.)]}>"
-
-	// 3. 循环移除尾部所有属于 cutset 的字符，直到遇到非 cutset 字符为止
-	return strings.TrimRight(s, cutset)
-}
-
 // IsIgnoredURL 判断是否为不应被当作订阅的 URL（过滤 DoH、常见 DNS 地址等）
 func IsIgnoredURL(rawURL string) bool {
 	parsed, err := url.Parse(rawURL)

@@ -92,7 +92,7 @@ func TestConvertProtocolMapDeterministicOrder(t *testing.T) {
 func TestProviderPolicyVsExplicitSubscription(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("hello")) }))
 	defer srv.Close()
-	if got, e := fetchWithUA(srv.URL, "test", config.InputsConfig{SubTimeoutSec: 2}); e != nil || string(got) != "hello" {
+	if got, e := fetchWithPolicyStatus(srv.URL, "test", 2, "", false, false, nil); e != nil || string(got) != "hello" {
 		t.Fatalf("explicit local blocked: %q %v", got, e)
 	}
 	if _, e := fetchProvider(srv.URL, config.InputsConfig{SubTimeoutSec: 2}); e == nil {
@@ -101,7 +101,7 @@ func TestProviderPolicyVsExplicitSubscription(t *testing.T) {
 	if _, e := fetchProvider("https://example.com/", config.InputsConfig{SubProxy: srv.URL}); e == nil {
 		t.Fatal("unverifiable upstream proxy allowed")
 	}
-	if _, e := fetchWithUA("file:///etc/passwd", "test", config.InputsConfig{SubTimeoutSec: 2}); e == nil {
+	if _, e := fetchWithPolicyStatus("file:///etc/passwd", "test", 2, "", false, false, nil); e == nil {
 		t.Fatal("unsupported protocol")
 	}
 	for _, s := range []string{"127.0.0.1", "10.1.1.1", "169.254.169.254", "100.64.0.1", "::1", "fc00::1", "fe80::1"} {
