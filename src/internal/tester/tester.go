@@ -386,8 +386,9 @@ func cutUnlockResults(unlocks map[string]unlock.Result) {
 	}
 }
 
-// testSingleNodeAttempt 单次完整检测（一个节点一轮：延迟 → 落地识别 → 解锁 → 带宽），并把过程写入诊断链路
-func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt, maxAttempts int, tr *debuglog.NodeTrace) (rep NodeReport) {
+// testSingleNodeAttempt 单次完整检测（一个节点一轮：延迟 → 落地识别 → 解锁 → 带宽），并把过程写入诊断链路。
+// 解锁 trace 与落地国家作为返回值交回，由 testSingleNodeWithHosts 按 mergeLiveRetry 同一规则合并，确保 trace 与 CSV 一致。
+func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt, maxAttempts int, tr *debuglog.NodeTrace) (rep NodeReport, attemptCountry string, attemptUnlock []debuglog.UnlockTraceLine) {
 	defer func() {
 		if !rep.Alive && rep.ErrorMsg != "" && r.cfg != nil && !r.cfg.Output.IncludeServerColumn {
 			rep.ErrorMsg = sanitizeServerFromError(rep.ErrorMsg, rep.Server)
@@ -399,13 +400,13 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		if msg == "" {
 			msg = "节点配置为空或无法解析"
 		}
-		return deadReportKind(entry, msg, "parse")
+		return deadReportKind(entry, msg, "parse"), "", nil
 	}
 
 	parseStart := time.Now()
 	pClient, err := proxyclient.New(entry.RawConfig, r.bucket)
 	if err != nil {
-		return deadReportKind(entry, err.Error(), "parse")
+		return deadReportKind(entry, err.Error(), "parse"), "", nil
 	}
 	defer pClient.Close()
 	budget := newNodeBudget(time.Duration(r.cfg.Network.NodeTimeoutSec) * time.Second)
@@ -458,12 +459,12 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		}
 		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
 			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
-			return rep
+			return rep, attemptCountry, attemptUnlock
 		}
 		if (rep.Alive || rep.FailureKind == "budget") && budget.exhausted() {
 			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
 			budget.markTruncated(&rep, "延迟采样", tr, coldStart)
-			return rep
+			return rep, attemptCountry, attemptUnlock
 		}
 	}
 
@@ -483,7 +484,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				rep.FailureKind = "cancelled"
 				rep.ErrorMsg = "任务已取消"
 			}
-			return rep
+			return rep, attemptCountry, attemptUnlock
 		}
 	}
 
@@ -599,8 +600,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				IPHTTPSURL:     r.cfg.Unlock.IPHTTPSURL,
 			}
 			if tr != nil {
-				// 单 goroutine 写入，尚未进入并发 trace 回调
-				tr.LandingCountry = country
+				attemptCountry = country
 			}
 			var traceMu sync.Mutex
 			rep.Unlocks = unlock.RunAllTraced(
@@ -647,17 +647,17 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 					}
 					traceMu.Lock()
 					replaced := false
-					for i := range tr.Unlock {
-						if tr.Unlock[i].Platform == res.PlatformID {
-							if !isWeakUnlockResult(res) || tr.Unlock[i].Outcome == "unknown" || tr.Unlock[i].Outcome == "network_error" || tr.Unlock[i].Outcome == "skipped" {
-								tr.Unlock[i] = line
+					for i := range attemptUnlock {
+						if attemptUnlock[i].Platform == res.PlatformID {
+							if !isWeakUnlockResult(res) || attemptUnlock[i].Outcome == "unknown" || attemptUnlock[i].Outcome == "network_error" || attemptUnlock[i].Outcome == "skipped" {
+								attemptUnlock[i] = line
 							}
 							replaced = true
 							break
 						}
 					}
 					if !replaced {
-						tr.Unlock = append(tr.Unlock, line)
+						attemptUnlock = append(attemptUnlock, line)
 					}
 					traceMu.Unlock()
 				},
@@ -667,6 +667,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			addStage(tr, "阶段3 流媒体 / AI 解锁检测", unlockStart, true, fmt.Sprintf("%d 项检测完成", len(rep.Unlocks)))
 			if budget.exhausted() {
 				cutUnlockResults(rep.Unlocks)
+				syncCutUnlockTrace(attemptUnlock, rep.Unlocks)
 			}
 			if rep.Alive && budget.markTruncated(&rep, "解锁检测", tr, unlockStart) {
 				earlyExit = true
@@ -675,7 +676,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		}
 	}()
 	if earlyExit {
-		return rep
+		return rep, attemptCountry, attemptUnlock
 	}
 
 	// 阶段 4：受控并发下载测速（独立信号量，避免大量节点同时抢占本地下行带宽导致测速失真）
@@ -697,7 +698,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 					dlStart = time.Now()
 					speedCtx, cancelSpeed := budget.context(ctx)
 					defer cancelSpeed()
-					pClient.SetThrottle(true)
+					pClient.SetThrottleContext(true, speedCtx)
 					defer pClient.SetThrottle(false)
 					sr = r.measureDownloadSpeedDetailed(speedCtx, pClient)
 				}()
@@ -709,8 +710,12 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			}
 			budget.settle(time.Since(dlStart))
 			rep.BandwidthMBps = sr.mbps
-			if !r.cfg.Latency.Enabled && rep.BandwidthMBps > 0 {
-				rep.Alive = true
+			if rep.BandwidthMBps > 0 {
+				if !rep.Alive {
+					rep.Alive = true
+					rep.ErrorMsg = ""
+					rep.FailureKind = ""
+				}
 			}
 			stageName := "阶段4 下载带宽测速"
 			if rep.Attempts > attempt {
@@ -762,7 +767,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		rep.ErrorMsg = "未确认节点连通性"
 		rep.FailureKind = "network"
 	}
-	return rep
+	return rep, attemptCountry, attemptUnlock
 }
 
 // testSingleNode 单节点检测入口：执行首次检测，并按配置对“失败 / 零带宽”节点自动重测
@@ -820,9 +825,13 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 			stopKernel = kernellog.CaptureFiltered(&kernelLines, captureLimit, makeKernelLogFilter(entry, nodeHosts), &kernelStats)
 		}
 
+		var curCountry string
+		var curUnlock []debuglog.UnlockTraceLine
 		cur := func() NodeReport {
 			defer stopKernel()
-			return r.testSingleNodeAttempt(ctx, entry, attempt, maxAttempts, trace)
+			var rCur NodeReport
+			rCur, curCountry, curUnlock = r.testSingleNodeAttempt(ctx, entry, attempt, maxAttempts, trace)
+			return rCur
 		}()
 		attemptsMade = max(attemptsMade, cur.Attempts)
 
@@ -835,17 +844,37 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 			trace.Kernel = append(trace.Kernel, kernelLines...)
 		}
 
-		// 重测结果择优：任一次成功即认为节点可用；带宽取多次尝试中的最高值，并回填重测补全的落地与解锁项
+		// 重测结果择优：任一次成功即认为节点可用；带宽取多次尝试中的最高值，并回填重测补全的落地与解锁项。
+		// trace.Unlock 与 trace.LandingCountry 严格复用同一规则合并，防止与 CSV 结论分叉。
 		switch {
 		case !hasRep:
 			rep, hasRep = cur, true
+			if trace != nil {
+				trace.LandingCountry = curCountry
+				trace.Unlock = curUnlock
+			}
 		case cur.Alive && !rep.Alive:
 			if !cur.Retried {
 				cur.Retried, cur.RetryReason = rep.Retried, rep.RetryReason
 			}
 			rep = cur
+			if trace != nil {
+				trace.LandingCountry = curCountry
+				trace.Unlock = curUnlock
+			}
 		case cur.Alive && rep.Alive:
+			sameExit := rep.LandingIP == "" || cur.LandingIP == "" || rep.LandingIP == cur.LandingIP
+			var prevUnlocks map[string]unlock.Result
+			if trace != nil && sameExit {
+				prevUnlocks = cloneUnlockResults(rep.Unlocks)
+			}
 			mergeLiveRetry(&rep, cur)
+			if trace != nil && sameExit {
+				if trace.LandingCountry == "" && curCountry != "" && rep.LandingIP == cur.LandingIP {
+					trace.LandingCountry = curCountry
+				}
+				trace.Unlock = mergeUnlockTraceLines(trace.Unlock, curUnlock, prevUnlocks, cur.Unlocks)
+			}
 		}
 
 		if cur.Alive || attemptsMade >= maxAttempts {
@@ -1005,6 +1034,48 @@ func mergeUnlockResults(dst, src map[string]unlock.Result) {
 		}
 		if dr, ok := dst[pid]; !ok || isWeakUnlockResult(dr) {
 			dst[pid] = sr
+		}
+	}
+}
+
+// mergeUnlockTraceLines 按 mergeUnlockResults 的完全相同语义合并 trace 解锁项：
+// 已知首次强结论不覆盖，仅在缺项或原项为弱结果而新项为强结果时更新。
+func mergeUnlockTraceLines(dst, src []debuglog.UnlockTraceLine, dstRes, srcRes map[string]unlock.Result) []debuglog.UnlockTraceLine {
+	idxByPID := make(map[string]int, len(dst))
+	out := make([]debuglog.UnlockTraceLine, len(dst))
+	copy(out, dst)
+	for i, line := range out {
+		idxByPID[line.Platform] = i
+	}
+	for _, sl := range src {
+		pid := sl.Platform
+		sr, hasSR := srcRes[pid]
+		if !hasSR || isWeakUnlockResult(sr) {
+			continue
+		}
+		idx, exists := idxByPID[pid]
+		if !exists {
+			idxByPID[pid] = len(out)
+			out = append(out, sl)
+			continue
+		}
+		if dr, hasDR := dstRes[pid]; !hasDR || isWeakUnlockResult(dr) {
+			out[idx] = sl
+		}
+	}
+	return out
+}
+
+func syncCutUnlockTrace(lines []debuglog.UnlockTraceLine, unlocks map[string]unlock.Result) {
+	for i := range lines {
+		res, ok := unlocks[lines[i].Platform]
+		if !ok {
+			continue
+		}
+		if res.Status == unlock.StatusSkipped && res.Note == nodeBudgetCutNote {
+			lines[i].Status = "未检测"
+			lines[i].Outcome = "skipped"
+			lines[i].Note = nodeBudgetCutNote
 		}
 	}
 }
@@ -1556,6 +1627,10 @@ func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *prox
 		var cancel context.CancelFunc
 		speedCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
+	}
+	if pClient != nil {
+		restoreThrottle := pClient.BindThrottleContext(speedCtx)
+		defer restoreThrottle()
 	}
 	headerTimeout := speedHeaderTimeout(timeout)
 

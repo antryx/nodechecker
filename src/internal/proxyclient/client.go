@@ -54,23 +54,56 @@ func SetupMihomo(dnsServers []string, enableIPv6 bool) {
 	}
 }
 
+type throttleState struct {
+	active bool
+	ctx    context.Context
+}
+
 // Client 封装单个 Mihomo 代理节点的 HTTP 传输层与连接生命周期管理
 type Client struct {
 	Proxy     constant.Proxy
 	Transport *http.Transport
 	BytesRead atomic.Uint64
 
-	ctx            context.Context
-	cancel         context.CancelFunc
-	bucket         *ratelimit.Bucket
-	throttleActive atomic.Bool
-	conns          sync.Map // map[*countingConn]struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	bucket   *ratelimit.Bucket
+	throttle atomic.Pointer[throttleState]
+	conns    sync.Map // map[*countingConn]struct{}
 }
 
 // SetThrottle 控制是否对当前客户端的数据读取应用全局限速桶（仅测速阶段开启）
 func (c *Client) SetThrottle(on bool) {
-	if c != nil {
-		c.throttleActive.Store(on)
+	if c == nil {
+		return
+	}
+	c.throttle.Store(&throttleState{active: on})
+}
+
+// SetThrottleContext 开启/关闭全局限速，并绑定当次测速的 ctx。
+// ctx 取消时会立即唤醒限速令牌等待，避免低限速超时后仍占住 speedSem。
+func (c *Client) SetThrottleContext(on bool, ctx context.Context) {
+	if c == nil {
+		return
+	}
+	if !on {
+		ctx = nil
+	}
+	c.throttle.Store(&throttleState{active: on, ctx: ctx})
+}
+
+// BindThrottleContext 在当前已开启限速时临时替换为更短的请求 ctx，返回恢复函数。
+func (c *Client) BindThrottleContext(ctx context.Context) func() {
+	if c == nil {
+		return func() {}
+	}
+	prev := c.throttle.Load()
+	if prev == nil || !prev.active {
+		return func() {}
+	}
+	c.throttle.Store(&throttleState{active: true, ctx: ctx})
+	return func() {
+		c.throttle.Store(prev)
 	}
 }
 
@@ -155,11 +188,11 @@ func (c *Client) dialContext(reqCtx context.Context, addr string) (net.Conn, err
 	}
 
 	cc := &countingConn{
-		Conn:           rawConn,
-		ctx:            c.ctx,
-		readCounter:    &c.BytesRead,
-		bucket:         c.bucket,
-		throttleActive: &c.throttleActive,
+		Conn:        rawConn,
+		ctx:         c.ctx,
+		readCounter: &c.BytesRead,
+		bucket:      c.bucket,
+		throttle:    &c.throttle,
 	}
 	cc.onClose = func() { c.conns.Delete(cc) }
 	c.conns.Store(cc, struct{}{})
@@ -213,32 +246,47 @@ func (c *Client) Close() {
 
 type countingConn struct {
 	net.Conn
-	ctx            context.Context
-	readCounter    *atomic.Uint64
-	bucket         *ratelimit.Bucket
-	throttleActive *atomic.Bool
-	onClose        func()
-	closeOnce      sync.Once
+	ctx         context.Context
+	readCounter *atomic.Uint64
+	bucket      *ratelimit.Bucket
+	throttle    *atomic.Pointer[throttleState]
+	onClose     func()
+	closeOnce   sync.Once
 }
 
 func (cc *countingConn) Read(b []byte) (int, error) {
 	n, err := cc.Conn.Read(b)
 	if n > 0 {
 		cc.readCounter.Add(uint64(n))
-		if cc.bucket != nil && cc.throttleActive != nil && cc.throttleActive.Load() {
-			if wait := cc.bucket.Take(int64(n)); wait > 0 {
-				if cc.ctx != nil {
-					t := time.NewTimer(wait)
-					select {
-					case <-t.C:
-					case <-cc.ctx.Done():
-						t.Stop()
-						if err == nil {
-							err = cc.ctx.Err()
-						}
+		if cc.bucket != nil && cc.throttle != nil {
+			if st := cc.throttle.Load(); st != nil && st.active {
+				if wait := cc.bucket.Take(int64(n)); wait > 0 {
+					var reqDone <-chan struct{}
+					if st.ctx != nil {
+						reqDone = st.ctx.Done()
 					}
-				} else {
-					time.Sleep(wait)
+					var clientDone <-chan struct{}
+					if cc.ctx != nil {
+						clientDone = cc.ctx.Done()
+					}
+					if reqDone != nil || clientDone != nil {
+						t := time.NewTimer(wait)
+						select {
+						case <-t.C:
+						case <-reqDone:
+							t.Stop()
+							if err == nil {
+								err = st.ctx.Err()
+							}
+						case <-clientDone:
+							t.Stop()
+							if err == nil {
+								err = cc.ctx.Err()
+							}
+						}
+					} else {
+						time.Sleep(wait)
+					}
 				}
 			}
 		}

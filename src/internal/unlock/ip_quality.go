@@ -3,6 +3,7 @@ package unlock
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -70,6 +71,7 @@ type IPProfile struct {
 	// 原始探测源成功标记与信号
 	HasIPPure    bool
 	HasIPAPI     bool
+	HasIPAPIRisk bool // ip-api 显式返回了 proxy 字段（未缺失）
 	HasIPInfo    bool // ipinfo.io（免费 HTTPS 伴生源）
 	HasWHOIS     bool
 	RawRes       bool // ippure isResidential
@@ -557,29 +559,29 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			Org         string `json:"org"`
 			AS          string `json:"as"`
 			Reverse     string `json:"reverse"`
-			Mobile      bool   `json:"mobile"`
-			Proxy       bool   `json:"proxy"`
-			Hosting     bool   `json:"hosting"`
+			Mobile      *bool  `json:"mobile"`
+			Proxy       *bool  `json:"proxy"`
+			Hosting     *bool  `json:"hosting"`
 			Query       string `json:"query"`
 		}
-		_ = json.Unmarshal(body, &res)
+		unmarshalErr := json.Unmarshal(body, &res)
 		quotaKey := initialIP
-		if quotaKey == "" {
+		if quotaKey == "" && unmarshalErr == nil {
 			quotaKey = strings.TrimSpace(res.Query)
 		}
 		rl, rlErr := strconv.Atoi(strings.TrimSpace(hdr.Get("X-Rl")))
 		ttl, _ := strconv.Atoi(strings.TrimSpace(hdr.Get("X-Ttl")))
 		quotaFail := code == http.StatusTooManyRequests || (rlErr == nil && rl <= 0) ||
-			(res.Status == "fail" && (strings.Contains(strings.ToLower(res.Message), "quota") || strings.Contains(strings.ToLower(res.Message), "limit")))
+			(unmarshalErr == nil && res.Status == "fail" && (strings.Contains(strings.ToLower(res.Message), "quota") || strings.Contains(strings.ToLower(res.Message), "limit")))
 		if quotaFail {
 			if quotaKey != "" {
 				noteIPAPICooldown(quotaKey, ttl)
 			}
-			if code != http.StatusOK || res.Status != "success" {
+			if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
 				return
 			}
 		}
-		if code != http.StatusOK || res.Status != "success" {
+		if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
 			return
 		}
 		mu.Lock()
@@ -618,9 +620,16 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		if value := strings.ToLower(strings.TrimSpace(res.Reverse)); value != "" {
 			p.ReverseDNS = value
 		}
-		p.RawMobile = res.Mobile
-		p.RawHosting = res.Hosting
-		p.RawProxy = res.Proxy
+		if res.Mobile != nil {
+			p.RawMobile = *res.Mobile
+		}
+		if res.Hosting != nil {
+			p.RawHosting = *res.Hosting
+		}
+		if res.Proxy != nil {
+			p.RawProxy = *res.Proxy
+			p.HasIPAPIRisk = true
+		}
 	})
 
 	// 数据源 2b：ipinfo.io（免费 HTTPS 伴生源，约 5 万次/月，无需 key）
@@ -1389,10 +1398,31 @@ func detectIPUsage(ctx context.Context, env *SharedEnv) Result {
 	return Result{RawValue: prof.PrimaryType}
 }
 
-// hasRiskEvidence 是否至少有一个携带代理/欺诈风险信号的来源成功返回（或已确证为 CDN / 公共 DNS 基础设施）。
+// riskEvidence 返回是否存在正面风险字段或基础设施依据，以及可读的证据摘要（供 -debug trace 审计）。
+func riskEvidence(p *IPProfile) (bool, string) {
+	var parts []string
+	if p.FraudScore >= 0 {
+		parts = append(parts, fmt.Sprintf("ippure(fraud=%d)", p.FraudScore))
+	}
+	if p.HasIPAPIRisk {
+		parts = append(parts, fmt.Sprintf("ip-api(proxy=%t)", p.RawProxy))
+	}
+	if p.Attribution == AttrCDN {
+		parts = append(parts, "infra(CDN)")
+	} else if p.Attribution == AttrPublicDNS {
+		parts = append(parts, "infra(PublicDNS)")
+	}
+	if len(parts) == 0 {
+		return false, ""
+	}
+	return true, strings.Join(parts, ", ")
+}
+
+// hasRiskEvidence 是否至少有一个携带代理/欺诈风险字段的来源成功返回（或已确证为 CDN / 公共 DNS 基础设施）。
+// 仅返回 IP / 国家而缺少 fraudScore 或 proxy 字段的响应不算风险证据，避免把缺失字段报成「无」。
 func hasRiskEvidence(p *IPProfile) bool {
-	return p.HasIPAPI || p.HasIPPure || p.FraudScore >= 0 ||
-		p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS
+	ok, _ := riskEvidence(p)
+	return ok
 }
 
 func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
@@ -1403,13 +1433,17 @@ func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
 	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0) {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
+	hasEv, ev := riskEvidence(prof)
 	if len(prof.Badges) == 0 {
-		if !hasRiskEvidence(prof) {
-			// 风险源全部失败/限流时输出「-」（未确认），不得把「没查到」报成「无」；
+		if !hasEv {
+			// 风险字段全部缺失/失败/限流时输出「-」（未确认），不得把「没查到」报成「无」；
 			// 不返回伪 DeadlineExceeded，避免 detectWithRetry 对已达上限的共享出口做无谓重试。
-			return Result{RawValue: "-"}
+			return Result{RawValue: "-", Reason: "risk_source_missing", Evidence: "无可用风险字段（ippure fraudScore / ip-api proxy 缺失）"}
 		}
-		return Result{RawValue: "无"}
+		return Result{RawValue: "无", Reason: "risk_clear", Evidence: "风险源确认无命中: " + ev}
 	}
-	return Result{RawValue: strings.Join(prof.Badges, "/")}
+	if ev == "" {
+		ev = "heuristic"
+	}
+	return Result{RawValue: strings.Join(prof.Badges, "/"), Reason: "risk_badge", Evidence: ev}
 }

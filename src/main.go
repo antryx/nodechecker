@@ -842,6 +842,10 @@ func probeSubscriptionsOnline(cfgPath string, overrides cliOverrides) int {
 			fmt.Printf("  %d) ✗ %s\n     HTTP %d | %d 字节 | %s\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, redact.Text(res.Err.Error()))
 			continue
 		}
+		if res.InvalidNodes > 0 {
+			fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点（有效 %d，无效 %d）\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes, res.ValidNodes, res.InvalidNodes)
+			continue
+		}
 		fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes)
 	}
 	fmt.Println("--------------------------------------------------")
