@@ -2,6 +2,7 @@ package tester
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -87,13 +88,12 @@ func TestP7AuthFailureSkipsRetryDeadWhileTimeoutRetries(t *testing.T) {
 	if repAuth.Alive {
 		t.Fatalf("expected auth failure to be dead, got %+v", repAuth)
 	}
-	if repAuth.ErrorMsg == "认证失败（密码 / UUID 错误）" {
-		if repAuth.Attempts != 1 || repAuth.Retried || authHits.Load() != 1 {
-			t.Fatalf("auth failure must not retry: attempts=%d retried=%v hits=%d err=%q",
-				repAuth.Attempts, repAuth.Retried, authHits.Load(), repAuth.ErrorMsg)
-		}
-	} else {
-		t.Logf("note: mihomo HTTP 407 error classified as %q (attempts=%d hits=%d)", repAuth.ErrorMsg, repAuth.Attempts, authHits.Load())
+	if repAuth.ErrorMsg != "认证失败（密码 / UUID 错误）" {
+		t.Fatalf("expected HTTP 407 classified as auth failure, got %q", repAuth.ErrorMsg)
+	}
+	if repAuth.Attempts != 1 || repAuth.Retried || authHits.Load() != 1 {
+		t.Fatalf("HTTP 407 must skip fallback and retry_dead: attempts=%d retried=%v hits=%d err=%q",
+			repAuth.Attempts, repAuth.Retried, authHits.Load(), repAuth.ErrorMsg)
 	}
 
 	// 2. 普通超时/502 失败仍必须保留 retry_dead（attempts=2）。
@@ -123,5 +123,23 @@ func TestP7AuthFailureSkipsRetryDeadWhileTimeoutRetries(t *testing.T) {
 	if repTimeout.Alive || repTimeout.Attempts != 2 || !repTimeout.Retried {
 		t.Fatalf("transient timeout must still trigger retry_dead: alive=%v attempts=%d retried=%v err=%q",
 			repTimeout.Alive, repTimeout.Attempts, repTimeout.Retried, repTimeout.ErrorMsg)
+	}
+}
+
+func TestClassifyRequestErrorAuthVariants(t *testing.T) {
+	for _, raw := range []string{
+		"HTTP need auth",
+		"proxy need auth",
+		"407 Proxy Authentication Required",
+		"unauthorized",
+		"invalid password",
+	} {
+		got := classifyRequestError(errors.New(raw))
+		if got != "认证失败（密码 / UUID 错误）" {
+			t.Errorf("classifyRequestError(%q) = %q, want 认证失败（密码 / UUID 错误）", raw, got)
+		}
+	}
+	if got := classifyRequestError(errors.New("i/o timeout")); got != "连接超时（可能端口被墙 / 节点不可达）" {
+		t.Errorf("unexpected timeout classification: %q", got)
 	}
 }
