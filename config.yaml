@@ -166,7 +166,7 @@ unlock:
     - "ip_badges"       # 风险标签：代理 / Tor / 托管 / 高危滥用等
 
     # --- AI 平台 ---
-    - "chatgpt_web"       # ChatGPT网页：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；两源国家冲突为 -；网页被403/验证/限流为 -(风控)；会话探测未完成但基础访问可达仍为 √
+    - "chatgpt_web"       # ChatGPT网页：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；会话探测未通过但首页文档壳可达仍为 √；两源国家冲突为 -；网页被403/验证/限流为 -(风控)；会话与首页均超时/报错/外跳为 -
     - "gemini"            # Gemini
     - "claude"           # Claude
 

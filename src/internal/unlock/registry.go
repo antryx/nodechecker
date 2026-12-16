@@ -164,15 +164,15 @@ func (r Result) UncertainCategory() string {
 // timeout / challenge / request_error / insufficient_evidence 四类。
 func normalizeUncertainReason(r Result) string {
 	switch r.Reason {
-	case "timeout":
+	case "timeout", "session_timeout":
 		return "timeout"
 	case "challenge", "bot_detected", "forbidden_ambiguous", "api_forbidden_ambiguous", "rate_limited", "challenge_or_forbidden", "soft_block_shell":
 		return "challenge"
-	case "request_error", "http_error", "foreign_redirect":
+	case "request_error", "http_error", "foreign_redirect", "session_request_error", "session_foreign_redirect":
 		return "request_error"
 	case "insufficient_evidence", "ip_source_conflict", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
-		"static_region", "static_region_inconclusive", "missing_country",
+		"static_region", "static_region_inconclusive", "missing_country", "session_unverified",
 		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
 		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon":
 		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
@@ -725,7 +725,7 @@ func isTransientNetError(err error) bool {
 	return false
 }
 
-const defaultDesktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+const defaultDesktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 
 // doRequestRead 发送 HTTP 请求并安全读取（自动解压 gzip/br 且限制最大读取字节数）
 func doRequestRead(

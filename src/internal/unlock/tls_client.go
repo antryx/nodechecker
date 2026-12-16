@@ -157,7 +157,9 @@ func (rt *browserRoundTripper) dialUTLS(ctx context.Context, addr, host string) 
 	if err != nil {
 		return nil, "", err
 	}
-	uConn := utls.UClient(rawConn, &utls.Config{ServerName: host}, utls.HelloChrome_Auto)
+	// 显式锁定版本，避免依赖升级时 HelloChrome_Auto 漂移导致 TLS 指纹与请求头不一致。
+	// 升级时需同步更新 registry.go defaultDesktopUA、core_ai.go Sec-Ch-Ua 及 media_disney.go browserVersion。
+	uConn := utls.UClient(rawConn, &utls.Config{ServerName: host}, utls.HelloChrome_133)
 	if err := uConn.HandshakeContext(ctx); err != nil {
 		_ = rawConn.Close()
 		return nil, "", err

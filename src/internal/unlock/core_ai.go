@@ -148,14 +148,15 @@ func (e *SharedEnv) assessChatGPTRegion(ctx context.Context) chatGPTRegionEviden
 func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidence {
 	type complianceResp struct {
 		code int
+		hdr  http.Header
 		body []byte
 		err  error
 	}
 	ch := make(chan complianceResp, 1)
 	goSafeSend(ch, complianceResp{err: fmt.Errorf("合规探测异常")}, func() complianceResp {
 		cli := e.NewClient(3)
-		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
-		return complianceResp{code: code, body: body, err: err}
+		code, hdr, body, _, err := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
+		return complianceResp{code: code, hdr: hdr, body: body, err: err}
 	})
 	traceRegion, traceErr := e.getChatGPTTrace(ctx)
 	resp := <-ch
@@ -168,7 +169,7 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 	if resp.code == http.StatusTooManyRequests {
 		return chatGPTRegionEvidence{reason: "rate_limited", err: fmt.Errorf("ChatGPT 接口 HTTP 429，无法确认可用性")}
 	}
-	if hasStrongChatGPTChallenge(lower) {
+	if isCFMitigatedChallenge(resp.hdr) || hasStrongChatGPTChallenge(lower) {
 		return chatGPTRegionEvidence{reason: "challenge_or_forbidden", err: fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性")}
 	}
 	if country, blocked := chatGPTExplicitBlockKind(lower); blocked {
@@ -287,6 +288,30 @@ func chatGPTSameWebHost(rawURL string) bool {
 	return host == "chatgpt.com" || host == "chat.openai.com"
 }
 
+func isForeignChatGPTRedirect(code int, hdr http.Header, finalURL string) bool {
+	if finalURL != "" && !chatGPTSameWebHost(finalURL) {
+		return true
+	}
+	if code < 300 || code >= 400 {
+		return false
+	}
+	loc := strings.TrimSpace(hdr.Get("Location"))
+	if loc == "" {
+		return false
+	}
+	ref, err := url.Parse(loc)
+	if err != nil {
+		return true
+	}
+	target := ref
+	if finalURL != "" {
+		if base, baseErr := url.Parse(finalURL); baseErr == nil {
+			target = base.ResolveReference(ref)
+		}
+	}
+	return !chatGPTSameWebHost(target.String())
+}
+
 // chatGPTExplicitBlockKind 仅用于小体积 API/错误响应或非应用壳页面：识别 OpenAI 明确的
 // 国家/地区或 IP/代理限制代码与文案。200 的应用壳 HTML 可能内联 i18n 常量，不走此全文匹配。
 func chatGPTExplicitBlockKind(lower string) (kind string, ok bool) {
@@ -358,7 +383,7 @@ func looksLikeChatGPTDocument(lower string) bool {
 	if !strings.Contains(lower, "chatgpt") || hasStrongChatGPTChallenge(lower) {
 		return false
 	}
-	for _, tok := range []string{"cdn.oaistatic.com", "__remixcontext", "__next_data__", `id="root"`, "<title>chatgpt", "auth.openai.com"} {
+	for _, tok := range []string{"cdn.oaistatic.com", "__remixcontext", "__next_data__", `id="root"`, "<title>chatgpt", "auth.openai.com", "data-build="} {
 		if strings.Contains(lower, tok) {
 			return true
 		}
@@ -376,7 +401,7 @@ func chatGPTLockedWebEvidence(kind string, source string) chatGPTWebEvidence {
 
 func chatGPTBrowserSecHeaders() map[string]string {
 	return map[string]string{
-		"Sec-Ch-Ua":          `"Chromium";v="131", "Not_A Brand";v="24"`,
+		"Sec-Ch-Ua":          `"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"`,
 		"Sec-Ch-Ua-Mobile":   "?0",
 		"Sec-Ch-Ua-Platform": `"Windows"`,
 	}
@@ -416,7 +441,7 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		"Sec-Fetch-Site":  "same-origin",
 		"Accept-Language": "en-US,en;q=0.9",
 	})
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, chatGPTSessionURL, sessionHeaders, nil, 256*1024)
+	code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTSessionURL, sessionHeaders, nil, 256*1024)
 	if err != nil {
 		reason := "session_request_error"
 		if errors.Is(err, context.DeadlineExceeded) || isTimeoutErr(err) {
@@ -425,14 +450,14 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		return chatGPTWebEvidence{reason: reason, err: fmt.Errorf("ChatGPT 网页会话探测未完成: %w", err)}
 	}
 	lower := strings.ToLower(string(body))
-	if finalURL != "" && !chatGPTSameWebHost(finalURL) {
+	if isForeignChatGPTRedirect(code, hdr, finalURL) {
 		return chatGPTWebEvidence{reason: "session_foreign_redirect", err: fmt.Errorf("ChatGPT 会话接口重定向到非官方主机")}
 	}
 	if code == http.StatusTooManyRequests {
 		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 网页会话接口 HTTP 429，边缘限流")}
 	}
-	// A successful JSON object can contain challenge strings in unrelated fields.
-	if (code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(lower) {
+	// A successful JSON object can contain challenge strings in unrelated fields; cf-mitigated header is always authoritative.
+	if isCFMitigatedChallenge(hdr) || ((code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(lower)) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
 	}
 	if code == http.StatusOK {
@@ -476,19 +501,20 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		"Sec-Fetch-User":            "?1",
 		"Upgrade-Insecure-Requests": "1",
 	})
-	docCode, docBody, docURL, docErr := doRequestRead(ctx, cli, http.MethodGet, chatGPTHomeURL, docHeaders, nil, 768*1024)
+	docCode, docHdr, docBody, docURL, docErr := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTHomeURL, docHeaders, nil, 768*1024)
 	if docErr != nil {
 		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d 非结论响应，首页复核失败: %w", code, docErr)}
 	}
 	docLower := strings.ToLower(string(docBody))
-	if finalDocURL := docURL; finalDocURL != "" && !chatGPTSameWebHost(finalDocURL) {
+	if isForeignChatGPTRedirect(docCode, docHdr, docURL) {
 		return chatGPTWebEvidence{reason: "session_foreign_redirect", err: fmt.Errorf("ChatGPT 首页重定向到非官方主机")}
 	}
-	shell := docCode == http.StatusOK && looksLikeChatGPTDocument(docLower)
+	docMitigated := isCFMitigatedChallenge(docHdr)
+	shell := docCode == http.StatusOK && !docMitigated && looksLikeChatGPTDocument(docLower)
 	if docCode == http.StatusTooManyRequests {
 		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 首页 HTTP 429，边缘限流")}
 	}
-	if hasStrongChatGPTChallenge(docLower) {
+	if docMitigated || hasStrongChatGPTChallenge(docLower) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 首页返回验证页")}
 	}
 	if !shell {
@@ -512,8 +538,9 @@ func isTimeoutErr(err error) bool {
 
 // detectChatGPTWeb 检测 ChatGPT 网页端：地区合规 + chatgpt.com 匿名会话边缘核验。
 //   - √：地区受支持且匿名会话接口返回合法 JSON（仍未验证账号登录/订阅）。
-//   - √：地区受支持，但会话端点未确认；此差异保留在诊断信息中，不在 CSV 单元格显示备注。
-//   - -（风控）：地区受支持，但 chatgpt.com 会话/首页明确返回 403 验证、WAF 拒绝或 429 限流。
+//   - √：地区受支持且首页文档壳可达（会话端点未确认）；备注“风控未验证”仅保留在诊断信息中。
+//   - -（风控）：地区受支持，但 chatgpt.com 会话/首页明确返回 403、cf-mitigated 验证页或 429 限流。
+//   - -（错误/未确认）：会话与首页均超时、请求失败、外跳或返回非结论响应，不再兜底为 √。
 //   - ×：OpenAI 明确返回不支持国家/地区、合规国家在不支持名单或明确 IP/代理限制。
 func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 	regCh := make(chan chatGPTRegionEvidence, 1)
@@ -550,22 +577,30 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 			Reason:       "session_ok",
 		}
 	}
-	evidence := reg.evidence + "；网页会话探测未完成，风控未验证"
+	if web.shellOK {
+		return Result{
+			Status:       StatusUnlocked,
+			Region:       reg.region,
+			RegionSource: reg.regionSource,
+			Note:         "风控未验证",
+			Evidence:     reg.evidence + "；ChatGPT 首页可达，会话端点未确认",
+			Reason:       "document_only",
+		}
+	}
 	reason := web.reason
 	if reason == "" {
 		reason = "session_unverified"
 	}
-	if web.shellOK {
-		evidence = reg.evidence + "；ChatGPT 首页可达，会话端点未确认"
-		reason = "document_only"
+	err := web.err
+	if err == nil {
+		err = fmt.Errorf("ChatGPT 网页会话未完成验证，无法确认可用性")
 	}
 	return Result{
-		Status:       StatusUnlocked,
+		Status:       StatusError,
 		Region:       reg.region,
 		RegionSource: reg.regionSource,
-		Note:         "风控未验证",
-		Evidence:     evidence,
 		Reason:       reason,
+		Err:          err,
 	}
 }
 
@@ -1313,15 +1348,16 @@ var (
 	errClaudeRegionRedirect = errors.New("claude redirected to official region-unavailable page")
 )
 
+func isCFMitigatedChallenge(hdr http.Header) bool {
+	return strings.EqualFold(strings.TrimSpace(hdr.Get("cf-mitigated")), "challenge")
+}
+
 func isCFChallengeResponse(hdr http.Header, lowerBody string) bool {
-	if strings.EqualFold(strings.TrimSpace(hdr.Get("cf-mitigated")), "challenge") {
-		return true
-	}
-	return strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl")
+	return isCFMitigatedChallenge(hdr) || strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl")
 }
 
 func isClaudeAPIForbiddenBlock(hdr http.Header, body []byte) bool {
-	if strings.EqualFold(strings.TrimSpace(hdr.Get("cf-mitigated")), "challenge") {
+	if isCFMitigatedChallenge(hdr) {
 		return false
 	}
 	var parsed struct {
@@ -1338,7 +1374,7 @@ func isClaudeAPIForbiddenBlock(hdr http.Header, body []byte) bool {
 }
 
 func isClaudeBootstrapRegionUnavailable(hdr http.Header, body []byte) bool {
-	if strings.EqualFold(strings.TrimSpace(hdr.Get("cf-mitigated")), "challenge") {
+	if isCFMitigatedChallenge(hdr) {
 		return false
 	}
 	var parsed struct {
@@ -1597,7 +1633,7 @@ func detectClaudeWebWithTrace(ctx context.Context, env *SharedEnv) (Result, stri
 	}
 	headers := map[string]string{
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-		"Sec-Ch-Ua":                 `"Chromium";v="131", "Not_A Brand";v="24"`,
+		"Sec-Ch-Ua":                 `"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"`,
 		"Sec-Ch-Ua-Mobile":          "?0",
 		"Sec-Ch-Ua-Platform":        `"Windows"`,
 		"Sec-Fetch-Dest":            "document",
