@@ -139,15 +139,26 @@ def wait_run(run_id, quiet=False):
         time.sleep(5)
 
 
+def _is_matching_result_issue(item, pat):
+    if item.get("title") != pat:
+        return False
+    author = item.get("author") or {}
+    if not author.get("is_bot") or author.get("login") not in ("app/github-actions", "github-actions[bot]"):
+        return False
+    body = (item.get("body") or "").lstrip()
+    first_line = body.splitlines()[0].strip() if body else ""
+    return first_line == pat
+
+
 def find_result_issue(run_id):
-    """按 run id 精确定位结果 issue（标题里带 run id，避免撞到别的期）。"""
+    """按 run id、正文首行标记与 bot 作者精确定位结果 issue，避免误读伪造或旧记录。"""
     pat = f"{ISSUE_MARK} {run_id}"
     for _ in range(12):
-        r = gh("issue", "list", "--state", "all", "--search", f"{ISSUE_MARK} in:title",
-               "--limit", "10", "--json", "number,title")
+        r = gh("issue", "list", "--state", "all", "--search", f"{pat} in:title",
+               "--limit", "20", "--json", "number,title,body,author")
         if r.returncode == 0:
             for it in json.loads(r.stdout or "[]"):
-                if pat == it["title"]:
+                if _is_matching_result_issue(it, pat):
                     return it["number"]
         time.sleep(3)
     return None
@@ -161,7 +172,7 @@ def read_issue(number):
 
 
 def restore_artifact(path, size, encoded, allowed):
-    """Restore only requested relative paths without following symlinks (POSIX)."""
+    """Restore only requested relative paths atomically without following symlinks (POSIX)."""
     if path not in allowed or not path or "\\" in path or ntpath.isabs(path) or ntpath.splitdrive(path)[0]:
         raise ValueError("unexpected or absolute artifact path")
     parts = path.split("/")
@@ -170,8 +181,13 @@ def restore_artifact(path, size, encoded, allowed):
     data = base64.b64decode(encoded, validate=True)
     if len(data) != int(size):
         raise ValueError("artifact size mismatch")
-    # Directory FDs plus O_NOFOLLOW prevent symlink swaps and traversal.
-    if not hasattr(os, "O_NOFOLLOW") or os.open not in os.supports_dir_fd:
+    # Directory FDs plus O_NOFOLLOW/O_EXCL temp file + atomic replace prevent symlink swaps and partial overwrites.
+    if (
+        not hasattr(os, "O_NOFOLLOW")
+        or os.open not in os.supports_dir_fd
+        or os.rename not in os.supports_dir_fd
+        or os.unlink not in os.supports_dir_fd
+    ):
         raise ValueError("safe artifact restoration is unsupported on this platform")
     fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -183,9 +199,20 @@ def restore_artifact(path, size, encoded, allowed):
             next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = next_fd
-        out = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-        with os.fdopen(out, "wb") as f:
-            f.write(data)
+        tmp_name = f".{parts[-1]}.tmp.{uuid.uuid4().hex}"
+        out = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        try:
+            with os.fdopen(out, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.rename(tmp_name, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
+        except BaseException:
+            try:
+                os.unlink(tmp_name, dir_fd=fd)
+            except OSError:
+                pass
+            raise
     finally:
         os.close(fd)
     return len(data)

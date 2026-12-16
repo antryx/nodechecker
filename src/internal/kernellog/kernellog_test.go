@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/metacubex/mihomo/log"
 )
 
 func TestCaptureStopIsFastIdempotentAndNilSafe(t *testing.T) {
@@ -83,5 +85,33 @@ func TestHeadTailBufferPreservesHeadAndTailWithinMax(t *testing.T) {
 	b3.add("D")
 	if g, d := b3.snapshot(); len(g) != 3 || d != 2 || g[0] != "A" || g[2] != "D" || !strings.Contains(g[1], "2 行") {
 		t.Fatalf("maxLines=3: got=%v dropped=%d", g, d)
+	}
+}
+
+func TestCaptureReceivesEventsWhenLevelSilent(t *testing.T) {
+	prev := log.Level()
+	log.SetLevel(log.SILENT)
+	t.Cleanup(func() { log.SetLevel(prev) })
+
+	var out []string
+	var stats CaptureStats
+	stop := CaptureFiltered(&out, 10, nil, &stats)
+	marker := "kernellog-silent-check-marker"
+	log.Warnln("%s", marker)
+	time.Sleep(20 * time.Millisecond)
+	stop()
+
+	if stats.Total == 0 {
+		t.Fatalf("expected CaptureFiltered to receive log events even under log.SILENT")
+	}
+	found := false
+	for _, line := range out {
+		if strings.Contains(line, marker) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected marker %q in captured lines %v", marker, out)
 	}
 }
