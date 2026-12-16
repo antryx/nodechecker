@@ -429,3 +429,40 @@ func TestLooksLikeIPAndOutputSourceDirValidation(t *testing.T) {
 		t.Fatalf("existing {source}-substituted dir should not warn: %+v", is)
 	}
 }
+
+func TestValidateSplitSubdirSecurity(t *testing.T) {
+	bad := []string{
+		"../../escaped",
+		`..\..\escaped`,
+		"a/../b",
+		".",
+		"/etc",
+		`\Windows`,
+		`\\server\share`,
+		`C:\Temp`,
+		"bad\x00dir",
+		"bad*dir",
+		"CON",
+		"a/lpt1.bak",
+		"trailing.",
+	}
+	for _, d := range bad {
+		cfg := config.DefaultConfig()
+		cfg.Output.SplitSubdir = d
+		res := &Result{}
+		checkOutput(res, cfg)
+		is := findIssue(res.Issues, "output.split_subdir")
+		if is == nil || is.Level != LevelError {
+			t.Errorf("SplitSubdir=%q 应报 LevelError，实际: %+v", d, res.Issues)
+		}
+	}
+	for _, d := range []string{"", "batch1", "2026/daily", "reports/", "拆分报表"} {
+		cfg := config.DefaultConfig()
+		cfg.Output.SplitSubdir = d
+		res := &Result{}
+		checkOutput(res, cfg)
+		if is := findIssue(res.Issues, "output.split_subdir"); is != nil {
+			t.Errorf("合法 SplitSubdir=%q 不应报错，实际: %+v", d, is)
+		}
+	}
+}

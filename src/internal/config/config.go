@@ -7,6 +7,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -358,4 +359,55 @@ func (c *Config) Normalize() {
 	if c.Output.LockedSymbol == "" {
 		c.Output.LockedSymbol = "×"
 	}
+}
+
+// CleanSplitSubdir 校验并归一化 output.split_subdir，只允许相对于 csv_file 所在目录的安全子目录。
+// 空字符串表示与报表同目录；任何路径穿越、绝对路径、控制字符、非法字符或 Windows 保留设备名均返回错误。
+func CleanSplitSubdir(raw string) (string, error) {
+	d := strings.TrimSpace(raw)
+	if d == "" {
+		return "", nil
+	}
+	for _, r := range d {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("包含控制字符")
+		}
+	}
+	if strings.ContainsAny(d, `*?"<>|:`) {
+		return "", fmt.Errorf("包含非法字符")
+	}
+	if filepath.IsAbs(d) || strings.HasPrefix(d, "/") || strings.HasPrefix(d, `\`) {
+		return "", fmt.Errorf("不能使用绝对路径")
+	}
+	trimmed := strings.TrimRight(d, `/\`)
+	if trimmed == "" {
+		return "", fmt.Errorf("不能使用根目录")
+	}
+	norm := strings.ReplaceAll(trimmed, `\`, "/")
+	parts := strings.Split(norm, "/")
+	cleaned := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			return "", fmt.Errorf("包含空路径段")
+		}
+		if seg == "." || seg == ".." {
+			return "", fmt.Errorf("不能包含 %q 路径段", seg)
+		}
+		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+			return "", fmt.Errorf("路径段 %q 不能以点号或空格结尾", seg)
+		}
+		if isWindowsReservedName(seg) {
+			return "", fmt.Errorf("路径段 %q 为 Windows 保留设备名", seg)
+		}
+		cleaned = append(cleaned, seg)
+	}
+	return filepath.FromSlash(strings.Join(cleaned, "/")), nil
+}
+
+func isWindowsReservedName(seg string) bool {
+	base := strings.ToUpper(strings.TrimRight(strings.SplitN(seg, ".", 2)[0], " "))
+	if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$" || base == "CONOUT$" {
+		return true
+	}
+	return len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9'
 }

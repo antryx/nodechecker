@@ -2,6 +2,7 @@ package exporter
 
 import (
 	"encoding/csv"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -308,5 +309,74 @@ func TestSplitTimeOnlyTemplateKeepsTimestamp(t *testing.T) {
 	base := filepath.Base(res.Files[0].Path)
 	if !regexp.MustCompile(`^时间测试_\d{8}_\d{6}\.csv$`).MatchString(base) {
 		t.Fatalf("{time} 模板丢失时间戳，got %q", base)
+	}
+}
+
+func TestSplitSubdirBlocksTraversalAndAllowsSafeNested(t *testing.T) {
+	baseParent := t.TempDir()
+	outDir := filepath.Join(baseParent, "out")
+	groups := []parser.SourceGroup{
+		{Kind: "subscription", Source: "https://example.test/sub", Alias: "节点源", Entries: []parser.NodeEntry{{Index: 1, Name: "n1"}}},
+	}
+	reports := []tester.NodeReport{{Index: 1, Name: "n1", Alive: true, Region: "US"}}
+
+	bad := []string{
+		"..",
+		"../escaped",
+		"../../escaped",
+		`..\..\escaped`,
+		"a/../../escaped",
+		`a\..\b`,
+		".",
+		"./sub",
+		"a/./b",
+		"/tmp/abs",
+		`\abs`,
+		`\\server\share`,
+		`C:\Windows`,
+		"C:rel",
+		"a//b",
+		"sub.",
+		"sub ",
+		"CON",
+		"a/nul.txt",
+		"bad\x00dir",
+		"bad*dir",
+	}
+	for _, subdir := range bad {
+		t.Run("reject_"+subdir, func(t *testing.T) {
+			for _, tmpl := range []string{
+				filepath.Join(outDir, "result.csv"),
+				filepath.Join(outDir, "{source}", "result.csv"),
+			} {
+				cfg := config.DefaultConfig()
+				cfg.Output.CSVFile = tmpl
+				cfg.Output.SplitSubdir = subdir
+				if res, err := WriteSplitBySource(cfg, groups, reports); err == nil {
+					t.Fatalf("SplitSubdir=%q tmpl=%q 应被拒绝，实际返回 res=%+v", subdir, tmpl, res)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(baseParent, "escaped")); !os.IsNotExist(err) {
+				t.Fatalf("SplitSubdir=%q 在输出目录外创建了目录: %v", subdir, err)
+			}
+		})
+	}
+
+	// 合法嵌套相对子目录应正常工作，且文件位于 outDir 下。
+	for _, good := range []string{"batch1", "2026/daily", "reports/"} {
+		cfg := config.DefaultConfig()
+		cfg.Output.CSVFile = filepath.Join(outDir, "result.csv")
+		cfg.Output.SplitSubdir = good
+		res, err := WriteSplitBySource(cfg, groups, reports)
+		if err != nil {
+			t.Fatalf("SplitSubdir=%q 应被允许，实际报错: %v", good, err)
+		}
+		if len(res.Files) != 1 || res.Files[0].Err != nil {
+			t.Fatalf("SplitSubdir=%q 导出失败: %+v", good, res)
+		}
+		rel, rerr := filepath.Rel(outDir, res.Files[0].Path)
+		if rerr != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+			t.Fatalf("导出文件越界: path=%q outDir=%q rel=%q err=%v", res.Files[0].Path, outDir, rel, rerr)
+		}
 	}
 }
