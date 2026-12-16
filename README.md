@@ -24,7 +24,7 @@ inputs:
 
 - **通用口径（1:1 与符号语义）**：
   - 一个来源输入 N 个节点，输出 N 行，原顺序保留；不可用节点和订阅中的提示节点也保留。不可用节点的地区及未检测的解锁列显示 `-`；平台请求出错也显示 `-`，`×` 表示检测判定未解锁。
-- **Claude**：先探 `claude.ai/login`（带浏览器 TLS 指纹，官方多域名/多语言 `app-unavailable-in-region` 跳转直接判 `×`）；仅在遇 `cf-mitigated: challenge` 软风控或静态受限地区待复核时并发调用无凭据 `GET api.anthropic.com/v1/models` 与 `GET claude.ai/api/bootstrap` 交叉校验（`403` `forbidden` / `Request not allowed` 判 `×`，`401` 放行显示纯 `√` + 国家码，内部备注 `风控未验证` 仅供诊断日志区分）；非验证页的 `403` 硬封锁、外跳或异常页显示 `-` 而不被 API 洗白；
+- **Claude**：先探 `claude.ai/login`（带浏览器 TLS 指纹，官方多域名/多语言 `app-unavailable-in-region` 跳转直接判 `×`）；仅在遇 `cf-mitigated: challenge` 软风控或静态受限地区待复核时并发调用无凭据 `GET api.anthropic.com/v1/models` 与 `GET claude.ai/api/bootstrap` 交叉校验（`bootstrap` 返 `403` `permission_error` / `region_unavailable` 或 API 返 `403` `forbidden` / `Request not allowed` 判 `×`，API `401` 放行且无 `region_unavailable` 时显示纯 `√` + 国家码，内部备注 `风控未验证` 仅供诊断日志区分）；非验证页的 `403` 硬封锁、外跳或异常页显示 `-` 而不被 API 洗白；
 - **Gemini**：Gemini 先核对页面身份与页面政策地区（ISO-3）：页面明确给出 Gemini 专属不支持/不可用文案显示 `×`；支持地区（含 EU 功能标为 `false` 或缺失）显示 `√`；受限区候选或跨源冲突会结合同节点 `policies.google.com` 自识别国家、服务边缘国家与落地国交叉核验，主备正则多值、双页结论互斥或受限属性冲突显示 `-`（中国大陆官方仅 Workspace 开放，匿名判受限不代表 Workspace 账号不可登录），遇 `/sorry/`、429 或同意页跳转也显示 `-`；
 - **Disney+**：
   - Disney+ 并发使用桌面浏览器 TLS 请求 `www.disneyplus.com/`（同平台 `www`/`disneyplus.com`、`preview.disneyplus.com` 标准 HTTPS 手工至多 4 跳，读取上限 1 MiB）与匿名 `disney.api.edge.bamgrid.com/graph/v1/device/graphql` `registerDevice`（现行网页端主路径，全程不带账号、邮箱或密码）：只读精确路径 `extensions.sdk.session.inSupportedLocation`（严格 JSON 布尔）与 `location.countryCode`（兼容同级 `extensions.sdk.countryCode`），且判解锁还须同次响应实际签发匿名设备授权（`extensions.sdk.token.accessToken` 或 `data.registerDevice` 的 `token`/`grant`）；成立时以 `Bearer <accessToken>` 只读查询 `/v1/public/graphql` `globalization` 作旁证，普通旁证失败不抹杀已成立会话。

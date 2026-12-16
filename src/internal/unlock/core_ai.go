@@ -1298,8 +1298,9 @@ func geminiFlagStateAny(arrayRe, jsonRe *regexp.Regexp, body []byte) string {
 // just a moment / cf_chl）。实测显示：
 //   - GET api.anthropic.com/v1/models 不经过人机验证且无请求体，支持地区返 401 authentication_error，
 //     受限地区/受限网络返 403 {"error":{"type":"forbidden","message":"Request not allowed"}}；
-//   - GET claude.ai/api/bootstrap（Android 客户端请求头）可直接返回 Anthropic 后端认定的
-//     statsig.user.country，比外部 GeoIP 库和边缘 trace 更权威。
+//   - GET claude.ai/api/bootstrap（Android 客户端请求头）在支持地区可直接返回 Anthropic
+//     后端认定的 statsig.user.country，比外部 GeoIP 库和边缘 trace 更权威；在受限地区（已实测 HK）
+//     则返回 HTTP 403 {"error":{"type":"permission_error","details":{"error_code":"region_unavailable"}}}。
 const (
 	claudeModelsURL     = "https://api.anthropic.com/v1/models"
 	claudeBootstrapURL  = "https://claude.ai/api/bootstrap"
@@ -1334,6 +1335,30 @@ func isClaudeAPIForbiddenBlock(hdr http.Header, body []byte) bool {
 	}
 	return strings.EqualFold(strings.TrimSpace(parsed.Error.Type), "forbidden") &&
 		strings.EqualFold(strings.TrimSpace(parsed.Error.Message), "Request not allowed")
+}
+
+func isClaudeBootstrapRegionUnavailable(hdr http.Header, body []byte) bool {
+	if strings.EqualFold(strings.TrimSpace(hdr.Get("cf-mitigated")), "challenge") {
+		return false
+	}
+	var parsed struct {
+		Error struct {
+			Type    string `json:"type"`
+			Details struct {
+				ErrorCode string `json:"error_code"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(parsed.Error.Type), "permission_error") &&
+		strings.EqualFold(strings.TrimSpace(parsed.Error.Details.ErrorCode), "region_unavailable")
+}
+
+type claudeBootstrapResult struct {
+	country           string
+	regionUnavailable bool
 }
 
 func isOfficialClaudeRegionBlockURL(u *url.URL) bool {
@@ -1374,9 +1399,11 @@ func applyClaudeRegion(r *Result, bootstrapCC, traceLoc string) {
 	}
 }
 
-// probeClaudeBootstrapCountry 读取 Anthropic 后端 /api/bootstrap 的 statsig.user.country。
-// 仅作地区来源增强，失败或缺少有效 ISO-2 时返回空串，不影响主判定。
-func probeClaudeBootstrapCountry(ctx context.Context, env *SharedEnv) string {
+// probeClaudeBootstrap 读取 Anthropic 后端 /api/bootstrap：
+//   - HTTP 200 JSON 提取 statsig.user.country 作为地区来源增强；
+//   - HTTP 403 且含结构化 permission_error / region_unavailable（无 cf-mitigated）作为明确锁区证据。
+// 其余情况或失败均返回空结构，不影响主判定。
+func probeClaudeBootstrap(ctx context.Context, env *SharedEnv) claudeBootstrapResult {
 	cli := env.NewClient(0)
 	headers := map[string]string{
 		"User-Agent":                claudeAndroidUA,
@@ -1384,14 +1411,23 @@ func probeClaudeBootstrapCountry(ctx context.Context, env *SharedEnv) string {
 		"Accept":                    "application/json",
 	}
 	code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, claudeBootstrapURL, headers, nil, 128*1024)
-	if err != nil || code != http.StatusOK {
-		return ""
+	if err != nil {
+		return claudeBootstrapResult{}
 	}
 	if u, parseErr := url.Parse(finalURL); parseErr != nil || !strings.EqualFold(u.Hostname(), "claude.ai") {
-		return ""
+		return claudeBootstrapResult{}
 	}
 	if isCFChallengeResponse(hdr, "") {
-		return ""
+		return claudeBootstrapResult{}
+	}
+	if code == http.StatusForbidden {
+		if isClaudeBootstrapRegionUnavailable(hdr, body) {
+			return claudeBootstrapResult{regionUnavailable: true}
+		}
+		return claudeBootstrapResult{}
+	}
+	if code != http.StatusOK {
+		return claudeBootstrapResult{}
 	}
 	var parsed struct {
 		Statsig struct {
@@ -1401,13 +1437,13 @@ func probeClaudeBootstrapCountry(ctx context.Context, env *SharedEnv) string {
 		} `json:"statsig"`
 	}
 	if json.Unmarshal(body, &parsed) != nil {
-		return ""
+		return claudeBootstrapResult{}
 	}
 	cc := strings.ToUpper(strings.TrimSpace(parsed.Statsig.User.Country))
 	if !validISOAlpha2(cc) {
-		return ""
+		return claudeBootstrapResult{}
 	}
-	return cc
+	return claudeBootstrapResult{country: cc}
 }
 
 // probeClaudeAPIRegion 用无凭据 GET /v1/models 判定 Claude 支持地区 / 网络封锁。
@@ -1468,12 +1504,22 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 		return res
 	}
 
-	bootCh := make(chan string, 1)
-	goSafeSend(bootCh, "", func() string { return probeClaudeBootstrapCountry(ctx, env) })
+	bootCh := make(chan claudeBootstrapResult, 1)
+	goSafeSend(bootCh, claudeBootstrapResult{}, func() claudeBootstrapResult { return probeClaudeBootstrap(ctx, env) })
 	api := probeClaudeAPIRegion(ctx, env)
-	bootstrapCC := <-bootCh
+	boot := <-bootCh
+	bootstrapCC := boot.country
 
 	if res.Reason == "static_region_inconclusive" {
+		if boot.regionUnavailable {
+			locked := Result{
+				Status:   StatusLocked,
+				Reason:   "bootstrap_region_blocked",
+				Evidence: "Claude /api/bootstrap 返回 region_unavailable（不支持地区）",
+			}
+			applyClaudeRegion(&locked, "", traceLoc)
+			return locked
+		}
 		switch api.Status {
 		case StatusLocked:
 			applyClaudeRegion(&api, bootstrapCC, traceLoc)
@@ -1502,7 +1548,18 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 		}
 	}
 
-	// challenge 分支：API 无结论时保留网页侧原始 challenge 原因。
+	// challenge 分支：bootstrap 明确返回 region_unavailable 时直接判锁区，不被 API 401 洗白，
+	// 也在 API 超时/429 时给出确定性结论。
+	if boot.regionUnavailable {
+		locked := Result{
+			Status:   StatusLocked,
+			Reason:   "bootstrap_region_blocked",
+			Evidence: "Claude /api/bootstrap 返回 region_unavailable（不支持地区）",
+		}
+		applyClaudeRegion(&locked, "", traceLoc)
+		return locked
+	}
+	// 否则 API 无结论时保留网页侧原始 challenge 原因。
 	if api.Status == StatusError {
 		return res
 	}

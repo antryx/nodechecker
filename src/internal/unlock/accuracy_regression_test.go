@@ -411,6 +411,147 @@ func TestAccuracyClaudeAPIFallbackAndRegionProvenance(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("bootstrap 403 region_unavailable", func(t *testing.T) {
+		const bootBlockedBody = `{"type":"error","error":{"type":"permission_error","message":"Claude isn't available in your region.","details":{"error_code":"region_unavailable","error_visibility":"user_facing","action":"contact_support"}}}`
+		for _, tc := range []struct {
+			name       string
+			loginCode  int
+			loginCF    string
+			loginBody  string
+			trace      string
+			bootCF     string
+			bootBody   string
+			apiCode    int
+			apiBody    string
+			wantStatus Status
+			wantReason string
+			wantRegion string
+			wantSrc    string
+			wantCell   string
+		}{
+			{
+				name:       "challenge + bootstrap region_unavailable overrides api 401",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=HK\n",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusUnauthorized,
+				apiBody:    `{"type":"error","error":{"type":"authentication_error"}}`,
+				wantStatus: StatusLocked,
+				wantReason: "bootstrap_region_blocked",
+				wantRegion: "HK",
+				wantSrc:    "claude_trace",
+				wantCell:   "×",
+			},
+			{
+				name:       "challenge + bootstrap region_unavailable settles api error",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=HK\n",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusTooManyRequests,
+				wantStatus: StatusLocked,
+				wantReason: "bootstrap_region_blocked",
+				wantRegion: "HK",
+				wantSrc:    "claude_trace",
+				wantCell:   "×",
+			},
+			{
+				name:       "challenge + bootstrap region_unavailable with api 403",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=HK\n",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusForbidden,
+				apiBody:    `{"type":"error","error":{"type":"forbidden","message":"Request not allowed"}}`,
+				wantStatus: StatusLocked,
+				wantReason: "bootstrap_region_blocked",
+				wantRegion: "HK",
+				wantSrc:    "claude_trace",
+				wantCell:   "×",
+			},
+			{
+				name:       "static blocked trace + bootstrap region_unavailable locks even on api 401",
+				loginCode:  http.StatusOK,
+				loginBody:  "<title>Claude</title><form>Sign in</form>",
+				trace:      "loc=HK\n",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusUnauthorized,
+				apiBody:    `{"type":"error","error":{"type":"authentication_error"}}`,
+				wantStatus: StatusLocked,
+				wantReason: "bootstrap_region_blocked",
+				wantRegion: "HK",
+				wantSrc:    "claude_trace",
+				wantCell:   "×",
+			},
+			{
+				name:       "bootstrap region_unavailable with cf-mitigated ignored",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=US\n",
+				bootCF:     "challenge",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusUnauthorized,
+				apiBody:    `{"type":"error","error":{"type":"authentication_error"}}`,
+				wantStatus: StatusUnlocked,
+				wantReason: "api_region_allowed",
+				wantRegion: "US",
+				wantSrc:    "claude_trace",
+				wantCell:   "√ US",
+			},
+			{
+				name:       "bootstrap other permission_error code ignored",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=US\n",
+				bootBody:   `{"type":"error","error":{"type":"permission_error","message":"Denied","details":{"error_code":"account_disabled"}}}`,
+				apiCode:    http.StatusUnauthorized,
+				apiBody:    `{"type":"error","error":{"type":"authentication_error"}}`,
+				wantStatus: StatusUnlocked,
+				wantReason: "api_region_allowed",
+				wantRegion: "US",
+				wantSrc:    "claude_trace",
+				wantCell:   "√ US",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/cdn-cgi/trace":
+						_, _ = io.WriteString(w, tc.trace)
+					case "/login":
+						if tc.loginCF != "" {
+							w.Header().Set("cf-mitigated", tc.loginCF)
+						}
+						w.WriteHeader(tc.loginCode)
+						_, _ = io.WriteString(w, tc.loginBody)
+					case "/api/bootstrap":
+						w.Header().Set("Content-Type", "application/json")
+						if tc.bootCF != "" {
+							w.Header().Set("cf-mitigated", tc.bootCF)
+						}
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, tc.bootBody)
+					case "/v1/models":
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.apiCode)
+						_, _ = io.WriteString(w, tc.apiBody)
+					}
+				}))
+				defer srv.Close()
+				tr := srv.Client().Transport.(*http.Transport).Clone()
+				tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+				tr.DialContext = redirectToLocalServer(srv)
+				defer tr.CloseIdleConnections()
+				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
+				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.Region != tc.wantRegion || got.RegionSource != tc.wantSrc || got.FormatCellWithRegion("√", "×", true) != tc.wantCell {
+					t.Fatalf("got %+v cell=%q; want status=%v reason=%q region=%q src=%q cell=%q",
+						got, got.FormatCellWithRegion("√", "×", true), tc.wantStatus, tc.wantReason, tc.wantRegion, tc.wantSrc, tc.wantCell)
+				}
+			})
+		}
+	})
 }
 
 func TestChatGPTWebComplianceBlockedCountryLocked(t *testing.T) {
