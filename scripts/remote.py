@@ -24,6 +24,7 @@ import ntpath
 import shlex
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -199,6 +200,12 @@ def restore_artifact(path, size, encoded, allowed):
             next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             os.close(fd)
             fd = next_fd
+        try:
+            st = os.lstat(parts[-1], dir_fd=fd)
+        except FileNotFoundError:
+            st = None
+        if st is not None and stat.S_ISLNK(st.st_mode):
+            raise OSError("refusing to overwrite symlink target")
         tmp_name = f".{parts[-1]}.tmp.{uuid.uuid4().hex}"
         out = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
         try:
