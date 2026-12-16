@@ -454,7 +454,8 @@ func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvid
 		e.googlePending = pending
 		e.googleMu.Unlock()
 
-		cli := e.NewClient(3)
+		// 使用桌面浏览器 TLS 指纹，减少部分出口下标准 Go TLS 失败而浏览器指纹成功（200）的差异。
+		cli := e.NewBrowserClient(3)
 		code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://policies.google.com/terms?hl=en-US", nil, nil, 512*1024)
 		ev := googleGeoEvidence{}
 		var geoErr error

@@ -664,9 +664,10 @@ func detectGemini(ctx context.Context, env *SharedEnv) Result {
 			if item.o.conclusive && item.o.result.Status == StatusLocked && item.o.explicitUnavailable {
 				cancelWave()
 			} else if grace == nil && (item.o.result.Reason == "parsed" && cand != "" || item.o.result.Reason == "bot_detected") {
-				// 主/次页已拿到可解析政策地区（或明确验证页）时，给另一页 400ms 交叉窗口，
-				// 不让慢速次页把单平台耗时拖满整个 attemptCtx。
-				grace = time.NewTimer(400 * time.Millisecond)
+				// 主/次页已拿到可解析政策地区（或明确验证页）时，给另一页 1500ms 交叉窗口：
+				// Gemini 匿名页约 900KB，高延迟节点下双页差值常超过 400ms（实测可见 >2s），
+				// 适度放宽避免过早取消次页导致丢掉交叉证据，同时不让慢速次页拖满整个 attemptCtx。
+				grace = time.NewTimer(1500 * time.Millisecond)
 				graceC = grace.C
 			}
 		case <-graceC:
