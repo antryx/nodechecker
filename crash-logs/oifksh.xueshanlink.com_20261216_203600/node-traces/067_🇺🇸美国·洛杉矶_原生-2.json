@@ -1,0 +1,16 @@
+{
+  "index": 67,
+  "name": "🇺🇸美国·洛杉矶|原生-2",
+  "type": "vless",
+  "server": "mg3.xueshanlink.ca:20600",
+  "source": "https://oifksh.xueshanlink.com/[已隐藏]",
+  "attempts": 1,
+  "stages": [
+    {
+      "name": "复用同一入口的检测结果",
+      "elapsed_ms": 0,
+      "ok": true,
+      "detail": "本行与 #066 的代理配置完全相同（仅名字不同），未重复拨号；完整链路见 node-traces/066_*.json"
+    }
+  ]
+}
