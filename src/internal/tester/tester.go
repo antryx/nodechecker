@@ -690,7 +690,9 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		var kernelStats kernellog.CaptureStats
 		stopKernel := func() {}
 		if trace != nil && r.cfg.Advanced.DebugKeepMihomoLogs {
-			stopKernel = kernellog.CaptureFiltered(&kernelLines, r.cfg.Advanced.DebugLogMaxPerNode, makeKernelLogFilter(entry, nodeHosts), &kernelStats)
+			// 为单次尝试的分隔标题预留 1 行，避免 debuglog 按 MaxLogLines 截取末尾时把标题与头部裁掉。
+			captureLimit := max(r.cfg.Advanced.DebugLogMaxPerNode-1, 1)
+			stopKernel = kernellog.CaptureFiltered(&kernelLines, captureLimit, makeKernelLogFilter(entry, nodeHosts), &kernelStats)
 		}
 
 		cur := func() NodeReport {
@@ -802,19 +804,27 @@ func makeKernelLogFilter(entry parser.NodeEntry, knownHosts map[string]struct{})
 		}
 		if len(knownHosts) > 0 && strings.HasPrefix(line, "[DNS] ") {
 			rest := line[len("[DNS] "):]
+			host := ""
 			for _, pfx := range []string{"cache hit ", "cache miss ", "resolve "} {
 				if strings.HasPrefix(rest, pfx) {
 					after := rest[len(pfx):]
 					if sp := strings.IndexByte(after, ' '); sp >= 0 {
 						after = after[:sp]
 					}
-					host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(after)), ".")
-					if host != "" && host != selfHost {
-						if _, isOther := knownHosts[host]; isOther {
-							return false
-						}
-					}
+					host = after
 					break
+				}
+			}
+			// 兼容 Mihomo "[DNS] <host> --> [ip] ..." 直出格式
+			if host == "" {
+				if arrow := strings.Index(rest, " --> "); arrow > 0 {
+					host = rest[:arrow]
+				}
+			}
+			host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+			if host != "" && host != selfHost {
+				if _, isOther := knownHosts[host]; isOther {
+					return false
 				}
 			}
 		}
