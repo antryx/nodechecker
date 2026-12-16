@@ -337,7 +337,7 @@ func TestSplitSubdirBlocksTraversalAndAllowsSafeNested(t *testing.T) {
 		"C:rel",
 		"a//b",
 		"sub.",
-		"sub ",
+		"sub /nested",
 		"CON",
 		"a/nul.txt",
 		"bad\x00dir",
