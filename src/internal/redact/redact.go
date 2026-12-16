@@ -71,16 +71,25 @@ func SetSubscriptionSecrets(rawURLs []string) {
 }
 
 // URL retains only scheme and host; paths, userinfo, query and fragment are secret.
+// Bare DNS transport URLs (udp/tcp/tls/quic without userinfo, path, query, or fragment)
+// keep their host:port so kernel DNS diagnostics remain actionable.
 func URL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
 		return "[链接已隐藏]"
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
+	switch scheme {
+	case "http", "https":
+		return scheme + "://" + u.Host + "/[已隐藏]"
+	case "udp", "tcp", "tls", "quic":
+		if u.User == nil && (u.Path == "" || u.Path == "/") && u.RawQuery == "" && u.Fragment == "" {
+			return scheme + "://" + u.Host
+		}
+		return scheme + "://[链接已隐藏]"
+	default:
 		return scheme + "://[链接已隐藏]"
 	}
-	return scheme + "://" + u.Host + "/[已隐藏]"
 }
 
 func Text(s string) string {

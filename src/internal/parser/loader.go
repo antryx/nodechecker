@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/antryx/nodechecker/internal/config"
@@ -67,11 +69,13 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 	var groups []SourceGroup
 	var warnings []string
 
-	fetcher := func(subURL string) ([]byte, error) {
-		return fetchProvider(subURL, cfg)
+	// 1. 远程订阅链接（有界并发拉取，按配置书写顺序写回分组与告警）
+	type subTask struct {
+		idx    int
+		url    string
+		rawURL string
 	}
-
-	// 1. 远程订阅链接（每条链接一个分组）
+	var subTasks []subTask
 	for _, rawURL := range cfg.Subscriptions {
 		// Configured subscription URLs are complete values, not URLs extracted
 		// from prose. Trailing punctuation can be part of the path or token.
@@ -79,22 +83,45 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 		if u == "" {
 			continue
 		}
-		u = EnsureScheme(u)
-		g := SourceGroup{Kind: "subscription", Source: u}
-		if alias, ok := cfg.SourceNames[u]; ok {
-			g.Alias = alias
-		} else if alias, ok := cfg.SourceNames[rawURL]; ok {
-			g.Alias = alias
+		subTasks = append(subTasks, subTask{idx: len(subTasks), url: EnsureScheme(u), rawURL: rawURL})
+	}
+	if len(subTasks) > 0 {
+		subGroups := make([]SourceGroup, len(subTasks))
+		subWarns := make([]string, len(subTasks))
+		subSem := make(chan struct{}, min(4, len(subTasks)))
+		var subWG sync.WaitGroup
+		for _, task := range subTasks {
+			subWG.Add(1)
+			go func(t subTask) {
+				defer subWG.Done()
+				subSem <- struct{}{}
+				defer func() { <-subSem }()
+				g := SourceGroup{Kind: "subscription", Source: t.url}
+				if alias, ok := cfg.SourceNames[t.url]; ok {
+					g.Alias = alias
+				} else if alias, ok := cfg.SourceNames[t.rawURL]; ok {
+					g.Alias = alias
+				}
+				budget, cancel := newProviderBudget(cfg)
+				defer cancel()
+				entries, err := loadFromRemoteURL(t.url, cfg, budget.fetcher(cfg))
+				if err != nil {
+					g.Err = err.Error()
+					subWarns[t.idx] = fmt.Sprintf("订阅 [%s] 拉取/解析异常: %v", t.url, err)
+					subGroups[t.idx] = g
+					return
+				}
+				g.Entries = entries
+				subGroups[t.idx] = g
+			}(task)
 		}
-		entries, err := loadFromRemoteURL(u, cfg, fetcher)
-		if err != nil {
-			g.Err = err.Error()
-			warnings = append(warnings, fmt.Sprintf("订阅 [%s] 拉取/解析异常: %v", u, err))
-			groups = append(groups, g)
-			continue
+		subWG.Wait()
+		groups = append(groups, subGroups...)
+		for _, w := range subWarns {
+			if w != "" {
+				warnings = append(warnings, w)
+			}
 		}
-		g.Entries = entries
-		groups = append(groups, g)
 	}
 
 	// 2. 本地节点文件（每个文件一个分组）
@@ -114,7 +141,9 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 			groups = append(groups, g)
 			continue
 		}
-		entries, err := ParseContentOrderPreserving(data, path, cfg.ExpandProviders, fetcher)
+		budget, cancel := newProviderBudget(cfg)
+		entries, err := ParseContentOrderPreserving(data, path, cfg.ExpandProviders, budget.fetcher(cfg))
+		cancel()
 		if err != nil {
 			g.Err = err.Error()
 			warnings = append(warnings, fmt.Sprintf("解析本地文件 [%s] 异常: %v", path, err))
@@ -128,7 +157,9 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 	// 3. 配置文件中手动填写的单行节点（合并为一个分组）
 	if joined := strings.Join(cfg.ManualNodes, "\n"); strings.TrimSpace(joined) != "" {
 		g := SourceGroup{Kind: "manual", Source: "manual_nodes", Alias: cfg.SourceNames["manual_nodes"]}
-		entries, err := ParseContentOrderPreserving([]byte(joined), "manual_nodes", cfg.ExpandProviders, fetcher)
+		budget, cancel := newProviderBudget(cfg)
+		entries, err := ParseContentOrderPreserving([]byte(joined), "manual_nodes", cfg.ExpandProviders, budget.fetcher(cfg))
+		cancel()
 		if err != nil {
 			g.Err = err.Error()
 			warnings = append(warnings, fmt.Sprintf("解析 manual_nodes 异常: %v", err))
@@ -178,8 +209,7 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 	// 注意：只有「逐字节相同」才提前停止，内容确有差异时行为与原来完全一致。
 	var prevBody []byte
 	var prevUA string
-	// 失败路径要能被解释：记录实际下载了几次、共多少字节，最后拼进错误信息，
-	// 免得用户只看到「未能识别订阅内容格式」而不知道程序已经悄悄拉了 3 份同样的东西。
+	var invalidEntries []NodeEntry
 	tried := 0
 	totalBytes := 0
 	// 换 UA 的字节预算：几十 MB 都解析不了就别再继续换 UA 了（UA 敏感面板的首个响应通常只有几百 KB）。
@@ -195,37 +225,60 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		data, err := fetch(subURL, ua)
 		if err != nil {
 			lastErr = err
+			if isNonRetryableSubError(err) {
+				return nil, err
+			}
 			continue
 		}
 		tried++
 		totalBytes += len(data)
-		entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
-		if parseErr == nil && len(entries) > 0 {
-			return entries, nil
-		}
-		if parseErr != nil {
-			lastErr = parseErr
-		}
+		// 先于 ParseContentOrderPreserving 去重，避免重复展开 proxy-providers。
 		if prevBody != nil && bytes.Equal(prevBody, data) {
-			slog.Debug("订阅内容与上一 UA 完全一致，跳过剩余 UA 重试", "previous_ua", prevUA)
+			slog.Debug("订阅内容与上一 UA 完全一致，跳过重复解析与剩余 UA 重试", "previous_ua", prevUA)
 			break
 		}
 		prevBody, prevUA = data, ua
+		entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
+		if parseErr == nil && len(entries) > 0 {
+			if valid, invalid := countValidEntries(entries); valid > 0 {
+				return entries, nil
+			} else {
+				if invalidEntries == nil {
+					invalidEntries = entries
+				}
+				lastErr = fmt.Errorf("未解析出任何有效节点（%d 行均解析失败）", invalid)
+			}
+		} else if parseErr != nil {
+			lastErr = parseErr
+		}
 		if totalBytes >= uaRetryByteBudget {
 			slog.Debug("已下载内容超过 UA 重试字节预算，停止换 UA", "total_bytes", totalBytes, "tried", tried)
 			break
 		}
 	}
 
-	// 若原始 URL 未带 flag=meta 且未解析出节点，尝试追加 flag=meta（兼容部分机场面板）
+	// 若原始 URL 未带 flag=meta 且未解析出有效节点，尝试追加 flag=meta（兼容部分机场面板）
 	if metaURL, ok := appendFlagMetaURL(subURL); ok {
 		if data, err := fetch(metaURL, config.DefaultSubUserAgent); err == nil {
 			tried++
 			totalBytes += len(data)
-			if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
-				return entries, nil
+			if prevBody == nil || !bytes.Equal(prevBody, data) {
+				if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
+					if valid, _ := countValidEntries(entries); valid > 0 {
+						return entries, nil
+					}
+					if invalidEntries == nil {
+						invalidEntries = entries
+					}
+				}
 			}
 		}
+	}
+
+	// 严格 1:1 模式：若所有回退都只解析出无效占位行，运行时仍保留这些占位行供 CSV 展示；
+	// -validate -online 会在 ProbeSubscription 中据此报失败。
+	if len(invalidEntries) > 0 {
+		return invalidEntries, nil
 	}
 
 	if lastErr != nil {
@@ -236,6 +289,27 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		return nil, fmt.Errorf("%w（已用 %d 个 UA 尝试、共下载 %.1f MB 仍无法解析）", lastErr, tried, float64(totalBytes)/(1<<20))
 	}
 	return nil, fmt.Errorf("未从订阅中解析到任何节点")
+}
+
+func countValidEntries(entries []NodeEntry) (valid, invalid int) {
+	for _, e := range entries {
+		if e.ParseError == "" && e.RawConfig != nil {
+			valid++
+		} else {
+			invalid++
+		}
+	}
+	return valid, invalid
+}
+
+// isNonRetryableSubError 识别换 UA 或追加 flag=meta 也不可能恢复的确定性错误（404 / 410 / 非法协议）。
+// 401/403/400/5xx/超时仍保留回退，兼容按 UA 放行的机场面板。
+func isNonRetryableSubError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return msg == "HTTP 状态码 404" || msg == "HTTP 状态码 410" || msg == "仅支持 HTTP(S) 订阅地址"
 }
 
 func appendFlagMetaURL(subURL string) (string, bool) {
@@ -254,24 +328,73 @@ func appendFlagMetaURL(subURL string) (string, bool) {
 	return metaURL, true
 }
 
+const (
+	maxProviderRequests   = 32
+	maxProviderTotalBytes = 64 << 20
+)
+
+type providerBudget struct {
+	ctx        context.Context
+	reqs       atomic.Int64
+	totalBytes atomic.Int64
+}
+
+func providerBudgetDuration(timeoutSec int) time.Duration {
+	if timeoutSec <= 0 {
+		timeoutSec = 25
+	}
+	sec := max(timeoutSec*2, 30)
+	sec = min(sec, 90)
+	return time.Duration(sec) * time.Second
+}
+
+func newProviderBudget(cfg config.InputsConfig) (*providerBudget, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), providerBudgetDuration(cfg.SubTimeoutSec))
+	return &providerBudget{ctx: ctx}, cancel
+}
+
+func (b *providerBudget) fetcher(cfg config.InputsConfig) func(string) ([]byte, error) {
+	return func(providerURL string) ([]byte, error) {
+		if b.ctx.Err() != nil {
+			return nil, fmt.Errorf("provider 展开总超时预算已耗尽")
+		}
+		if b.reqs.Add(1) > maxProviderRequests {
+			return nil, fmt.Errorf("provider 请求数超过单来源上限（%d）", maxProviderRequests)
+		}
+		if b.totalBytes.Load() >= maxProviderTotalBytes {
+			return nil, fmt.Errorf("provider 累计字节超过单来源上限（%d MiB）", maxProviderTotalBytes>>20)
+		}
+		data, err := fetchProviderWithContext(b.ctx, providerURL, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if b.totalBytes.Add(int64(len(data))) > maxProviderTotalBytes {
+			return nil, fmt.Errorf("provider 累计字节超过单来源上限（%d MiB）", maxProviderTotalBytes>>20)
+		}
+		return data, nil
+	}
+}
+
 func fetchProvider(subURL string, cfg config.InputsConfig) ([]byte, error) {
+	return fetchProviderWithContext(context.Background(), subURL, cfg)
+}
+
+func fetchProviderWithContext(parentCtx context.Context, subURL string, cfg config.InputsConfig) ([]byte, error) {
 	if strings.TrimSpace(cfg.SubProxy) != "" {
 		return nil, fmt.Errorf("自动展开 provider 不支持前置代理：无法验证最终拨号地址")
 	}
-	return fetchWithPolicyStatus(subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, "", true, true, nil)
-}
-
-func fetchWithUA(subURL, ua string, cfg config.InputsConfig) ([]byte, error) {
-	return fetchWithPolicyStatus(subURL, ua, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, nil)
+	return fetchWithPolicyContext(parentCtx, subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, "", true, true, nil)
 }
 
 // ProbeResult 在线校验单个订阅（-validate -online）的结果
 type ProbeResult struct {
-	URL        string
-	StatusCode int
-	Bytes      int
-	Nodes      int
-	Err        error
+	URL          string
+	StatusCode   int
+	Bytes        int
+	Nodes        int
+	ValidNodes   int
+	InvalidNodes int
+	Err          error
 }
 
 // ProbeSubscription 按运行时策略拉取并解析订阅，返回最后一次尝试的 HTTP 状态码 / 字节数 / 节点数。
@@ -279,10 +402,14 @@ type ProbeResult struct {
 func ProbeSubscription(subURL string, cfg config.InputsConfig) ProbeResult {
 	u := EnsureScheme(strings.TrimSpace(subURL))
 	res := ProbeResult{URL: u}
-	entries, err := loadFromRemoteURLStatus(u, cfg, func(providerURL string) ([]byte, error) {
-		return fetchProvider(providerURL, cfg)
-	}, &res)
+	budget, cancel := newProviderBudget(cfg)
+	defer cancel()
+	entries, err := loadFromRemoteURLStatus(u, cfg, budget.fetcher(cfg), &res)
 	res.Nodes, res.Err = len(entries), err
+	res.ValidNodes, res.InvalidNodes = countValidEntries(entries)
+	if res.Err == nil && res.Nodes > 0 && res.ValidNodes == 0 {
+		res.Err = fmt.Errorf("仅解析出 %d 条无效占位行，无可用节点", res.InvalidNodes)
+	}
 	return res
 }
 
@@ -290,6 +417,10 @@ func ProbeSubscription(subURL string, cfg config.InputsConfig) ProbeResult {
 // provider 为 true 时走「只许公网」的拨号策略（自动展开的 proxy-provider 永远不允许指内网）；
 // 用户订阅则走 dialSubscriptionTarget——默认放行回环、拒绝私网/保留段，allowPrivate 可关闭该限制。
 func fetchWithPolicyStatus(subURL, ua string, timeoutSec int, proxyStr string, provider, allowPrivate bool, statusOut *int) ([]byte, error) {
+	return fetchWithPolicyContext(context.Background(), subURL, ua, timeoutSec, proxyStr, provider, allowPrivate, statusOut)
+}
+
+func fetchWithPolicyContext(parentCtx context.Context, subURL, ua string, timeoutSec int, proxyStr string, provider, allowPrivate bool, statusOut *int) ([]byte, error) {
 	if err := validateFetchURL(subURL); err != nil {
 		return nil, err
 	}
@@ -320,17 +451,15 @@ func fetchWithPolicyStatus(subURL, ua string, timeoutSec int, proxyStr string, p
 	}
 
 	client := &http.Client{
-		Timeout:   time.Duration(timeoutSec) * time.Second,
-		Transport: roundTripper,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("订阅重定向次数过多")
-			}
-			return validateFetchURL(req.URL.String())
-		},
+		Timeout:       time.Duration(timeoutSec) * time.Second,
+		Transport:     roundTripper,
+		CheckRedirect: checkSubscriptionRedirect,
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
@@ -364,6 +493,21 @@ func fetchWithPolicyStatus(subURL, ua string, timeoutSec int, proxyStr string, p
 		return nil, fmt.Errorf("订阅内容超过 64 MiB 上限")
 	}
 	return data, nil
+}
+
+func checkSubscriptionRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("订阅重定向次数过多")
+	}
+	if err := validateFetchURL(req.URL.String()); err != nil {
+		return err
+	}
+	if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+		return fmt.Errorf("订阅重定向禁止从 HTTPS 降级到 HTTP")
+	}
+	// 剥离 Referer，防止带 token 的订阅地址通过重定向泄露给目标站或 CDN。
+	req.Header.Del("Referer")
+	return nil
 }
 
 func validateFetchURL(raw string) error {
@@ -524,20 +668,48 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 				entries = append(entries, parseClashProxySliceOrderPreserving(proxies, source)...)
 			}
 
-			// 3b. Clash proxy-providers 自动展开
+			// 3b. Clash proxy-providers 自动展开（有界并发拉取，按原始声明顺序拼接）
 			if expandProviders && fetcher != nil {
-				for _, provURL := range ExtractClashProviderURLs(val) {
-					provData, err := fetcher(provURL)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "[警告] provider %s 拉取失败: %s\n", redact.URL(provURL), redact.Text(err.Error()))
-						continue
+				provURLs := ExtractClashProviderURLs(val)
+				if len(provURLs) > maxProviderRequests {
+					fmt.Fprintf(os.Stderr, "[警告] 订阅包含 %d 个 provider，超出单来源上限 %d，仅展开前 %d 个\n", len(provURLs), maxProviderRequests, maxProviderRequests)
+					provURLs = provURLs[:maxProviderRequests]
+				}
+				if len(provURLs) > 0 {
+					type provResult struct {
+						entries []NodeEntry
+						warn    string
 					}
-					subEntries, err := ParseContentOrderPreserving(provData, provURL, false, nil)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "[警告] provider %s 解析失败: %s\n", redact.URL(provURL), redact.Text(err.Error()))
-						continue
+					results := make([]provResult, len(provURLs))
+					sem := make(chan struct{}, min(4, len(provURLs)))
+					var wg sync.WaitGroup
+					for i, provURL := range provURLs {
+						wg.Add(1)
+						go func(idx int, u string) {
+							defer wg.Done()
+							sem <- struct{}{}
+							defer func() { <-sem }()
+							provData, err := fetcher(u)
+							if err != nil {
+								results[idx].warn = fmt.Sprintf("[警告] provider %s 拉取失败: %s\n", redact.URL(u), redact.Text(err.Error()))
+								return
+							}
+							subEntries, err := ParseContentOrderPreserving(provData, u, false, nil)
+							if err != nil {
+								results[idx].warn = fmt.Sprintf("[警告] provider %s 解析失败: %s\n", redact.URL(u), redact.Text(err.Error()))
+								return
+							}
+							results[idx].entries = subEntries
+						}(i, provURL)
 					}
-					entries = append(entries, subEntries...)
+					wg.Wait()
+					for _, res := range results {
+						if res.warn != "" {
+							fmt.Fprint(os.Stderr, res.warn)
+							continue
+						}
+						entries = append(entries, res.entries...)
+					}
 				}
 			}
 			if len(entries) > 0 {
@@ -573,9 +745,12 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 				}
 			}
 
-			// 3f. 单条 Clash 节点 YAML/JSON 对象（含 type 与 server）
+			// 3f. 单条 Sing-Box / Clash 节点 YAML/JSON 对象（含 type 与 server）
 			if _, hasType := val["type"]; hasType {
 				if _, hasSrv := val["server"]; hasSrv {
+					if isSingBoxOutboundObj(val) {
+						return mapsToEntries(ConvertSingBoxOutbounds([]any{val}), source), nil
+					}
 					return parseClashProxySliceOrderPreserving([]any{val}, source), nil
 				}
 			}
@@ -886,10 +1061,22 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 			return
 		}
 
-		// D. 单行 JSON / YAML Flow 对象（如 `{name: ..., type: vless, ...}` 或 Xray 单行 outbound JSON）
+		// D. 单行 JSON / YAML Flow 对象（如 `{name: ..., type: vless, ...}` 或 Sing-Box / Xray 单行 outbound JSON）
 		if trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
 			var obj map[string]any
 			if safeYAMLUnmarshal(trimmed, &obj) == nil && len(obj) > 0 {
+				if outbounds, ok := obj["outbounds"].([]any); ok {
+					if isXrayOutbounds(outbounds) {
+						entries = append(entries, mapsToEntries(ConvertXrayOutbounds(outbounds), source)...)
+					} else {
+						entries = append(entries, mapsToEntries(ConvertSingBoxOutbounds(outbounds), source)...)
+					}
+					return
+				}
+				if endpoints, ok := obj["endpoints"].([]any); ok {
+					entries = append(entries, mapsToEntries(ConvertSingBoxOutbounds(endpoints), source)...)
+					return
+				}
 				if _, hasProto := obj["protocol"]; hasProto {
 					if node := convertXrayOutbound(obj); node != nil {
 						entries = append(entries, mapToEntry(node, "", source))
@@ -897,6 +1084,10 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 					}
 				}
 				if _, hasType := obj["type"]; hasType {
+					if isSingBoxOutboundObj(obj) {
+						entries = append(entries, mapsToEntries(ConvertSingBoxOutbounds([]any{obj}), source)...)
+						return
+					}
 					entries = append(entries, parseClashProxySliceOrderPreserving([]any{obj}, source)...)
 					return
 				}
@@ -904,7 +1095,8 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		}
 
 		// E. Surfboard / Surge / Loon / Shadowrocket / Quantumult X 键值配置行
-		if strings.Contains(lineStr, "=") && !strings.Contains(lineStr, "://") {
+		// 仅检查 '=' 左侧是否含 "://"：ws-headers="Origin:https://example.com" 等值内 URL 必须照常解析。
+		if eqIdx := strings.IndexByte(lineStr, '='); eqIdx > 0 && !strings.Contains(lineStr[:eqIdx], "://") {
 			if kvNodes := ParseBracketKVProxies(trimmed); len(kvNodes) > 0 {
 				entries = append(entries, mapsToEntries(kvNodes, source)...)
 				return
@@ -926,6 +1118,18 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		return nil, fmt.Errorf("未识别到有效行级节点")
 	}
 	return entries, nil
+}
+
+func isSingBoxOutboundObj(obj map[string]any) bool {
+	if _, hasSP := obj["server_port"]; hasSP {
+		return true
+	}
+	if _, hasTag := obj["tag"]; hasTag {
+		if _, hasName := obj["name"]; !hasName {
+			return true
+		}
+	}
+	return false
 }
 
 // brokenBracketProxyEntry 保留无效 Surge/QuanX 节点的行位，不保留凭据。

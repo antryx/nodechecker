@@ -3,6 +3,7 @@ package unlock
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/antryx/nodechecker/internal/config"
@@ -69,6 +71,7 @@ type IPProfile struct {
 	// 原始探测源成功标记与信号
 	HasIPPure    bool
 	HasIPAPI     bool
+	HasIPAPIRisk bool // ip-api 显式返回了 proxy 字段（未缺失）
 	HasIPInfo    bool // ipinfo.io（免费 HTTPS 伴生源）
 	HasWHOIS     bool
 	RawRes       bool // ippure isResidential
@@ -90,7 +93,12 @@ type cachedIPProfile struct {
 	profile *IPProfile
 }
 
-var ipProfileCache sync.Map // key: "ip|country" -> *cachedIPProfile
+const maxIPCacheEntries = 4096
+
+var (
+	ipProfileCache      sync.Map // key: "ip|country" -> *cachedIPProfile
+	ipProfileCacheCount atomic.Int64
+)
 
 // RIPEstat fallback is explicitly direct: ignore environment proxy settings.
 var directWHOISClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{Proxy: nil}}
@@ -103,12 +111,18 @@ type cachedWHOIS struct {
 	ok                      bool
 }
 
-var ripeWHOISCache sync.Map // key: "202.50.253.41" -> *cachedWHOIS
+var (
+	ripeWHOISCache      sync.Map // key: "202.50.253.41" -> *cachedWHOIS
+	ripeWHOISCacheCount atomic.Int64
+)
 
 // ipapiCooldowns 记录「单个出口 IP」在 ip-api 上的限流冷却截止时间。
 // 所有情报请求都经被测节点代理发出，45 次/分钟免费额度按出口 IP 计（免费共享节点常被其他用户打满），
 // 因此冷却必须按出口 IP 隔离，绝不能全局停用而影响其他出口正常的节点。
-var ipapiCooldowns sync.Map // key: exit IP -> time.Time (cooldown until)
+var (
+	ipapiCooldowns      sync.Map // key: exit IP -> time.Time (cooldown until)
+	ipapiCooldownsCount atomic.Int64
+)
 
 func init() {
 	Register(PlatformDef{
@@ -236,7 +250,8 @@ var (
 	}
 	govKeywords = []string{
 		"government", "ministry of", "department of defense", "military",
-		"municipal", "prefecture", "state of ", "federal ",
+		"municipal", "prefecture", "state of ",
+		"federal government", "federal agency", "federal ministry", "federal bureau", "u.s. federal",
 	}
 	eduKeywords = []string{
 		"university", "college", "institute of technology", "polytechnic",
@@ -313,64 +328,82 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		if fetchCtx == nil {
 			fetchCtx = context.Background()
 		}
+		releaseFetchCtx := func() {}
 		if e.RootCtx != nil {
 			// 同时受单次尝试超时（ctx）与整轮取消（RootCtx）约束，不能用 RootCtx 覆盖单次超时。
 			c, cancel := context.WithCancel(fetchCtx)
 			stop := context.AfterFunc(e.RootCtx, cancel)
-			defer func() { stop(); cancel() }()
+			releaseFetchCtx = func() { stop(); cancel() }
 			fetchCtx = c
 		}
 
 		var prof *IPProfile
 		timedOut := false
-		cacheKey := e.LandingIP + "|" + e.LandingCountry
+		cacheKey := ipProfileCacheKey(e.LandingIP, e.LandingCountry)
 		if e.LandingIP != "" {
-			actual, loaded := ipProfileCache.LoadOrStore(cacheKey, &cachedIPProfile{done: make(chan struct{})})
-			entry := actual.(*cachedIPProfile)
-			if !loaded {
-				go func() {
-					// close 必须无条件执行：一旦 panic 跳过它，同出口的后续节点会一直等到自己的
-					// 上下文超时才继续（表现为「卡住」而不是崩溃，更难排查）。
-					defer close(entry.done)
-					defer func() {
-						if recovered := recover(); recovered != nil {
-							ipProfileCache.CompareAndDelete(cacheKey, entry)
-							reportSubtaskPanic(recovered)
+			var entry *cachedIPProfile
+			loaded := false
+			if existing, ok := ipProfileCache.Load(cacheKey); ok {
+				entry, loaded = existing.(*cachedIPProfile), true
+			} else if ipProfileCacheCount.Load() < maxIPCacheEntries {
+				cand := &cachedIPProfile{done: make(chan struct{})}
+				actual, wasLoaded := ipProfileCache.LoadOrStore(cacheKey, cand)
+				entry, loaded = actual.(*cachedIPProfile), wasLoaded
+				if !wasLoaded {
+					ipProfileCacheCount.Add(1)
+				}
+			}
+			if entry != nil {
+				deleteProfile := func() {
+					if ipProfileCache.CompareAndDelete(cacheKey, entry) {
+						ipProfileCacheCount.Add(-1)
+					}
+				}
+				if !loaded {
+					go func() {
+						// close 必须无条件执行：一旦 panic 跳过它，同出口的后续节点会一直等到自己的
+						// 上下文超时才继续（表现为「卡住」而不是崩溃，更难排查）。
+						defer close(entry.done)
+						defer func() {
+							if recovered := recover(); recovered != nil {
+								deleteProfile()
+								reportSubtaskPanic(recovered)
+							}
+						}()
+						shared := e.RootCtx
+						if shared == nil {
+							shared = context.Background()
+						}
+						qctx, cancel := context.WithTimeout(shared, 9*time.Second)
+						defer cancel()
+						entry.profile = e.buildIPProfile(qctx)
+						if entry.profile == nil {
+							deleteProfile()
+						} else {
+							p := entry.profile
+							hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.FraudScore >= 0
+							// 必须有真实的归属判定依据（登记国 / 广播标记 / CDN / 公共 DNS）才长期留存。
+							// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
+							hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
+								p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS ||
+								publicDNSIPs[p.IP] || cdnASNs[p.ASN] != ""
+							if !hasAnySource || !hasAttrEvidence {
+								// 超时或缺少归属依据的半残画像不长期留存，同出口后续节点在限流窗口恢复后可重新拿到真值。
+								deleteProfile()
+							}
 						}
 					}()
-					shared := e.RootCtx
-					if shared == nil {
-						shared = context.Background()
-					}
-					qctx, cancel := context.WithTimeout(shared, 9*time.Second)
-					defer cancel()
-					entry.profile = e.buildIPProfile(qctx)
-					if entry.profile == nil {
-						ipProfileCache.CompareAndDelete(cacheKey, entry)
-					} else {
-						p := entry.profile
-						hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.FraudScore >= 0
-						// 必须有真实的归属判定依据（登记国 / 广播标记 / CDN / 公共 DNS）才长期留存。
-						// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
-						hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
-							p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS ||
-							publicDNSIPs[p.IP] || cdnASNs[p.ASN] != ""
-						if !hasAnySource || !hasAttrEvidence {
-							// 超时或缺少归属依据的半残画像不长期留存，同出口后续节点在限流窗口恢复后可重新拿到真值。
-							ipProfileCache.CompareAndDelete(cacheKey, entry)
-						}
-					}
-				}()
-			}
-			select {
-			case <-entry.done:
-				if fetchCtx.Err() != nil {
-					timedOut = true
-				} else {
-					prof = entry.profile
 				}
-			case <-fetchCtx.Done():
-				timedOut = true
+				select {
+				case <-entry.done:
+					if fetchCtx.Err() != nil {
+						timedOut = true
+					} else {
+						prof = entry.profile
+					}
+				case <-fetchCtx.Done():
+					timedOut = true
+				}
 			}
 		}
 		if timedOut {
@@ -387,8 +420,17 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		e.ipProfilePending = nil
 		close(pending)
 		e.ipProfileMu.Unlock()
+		releaseFetchCtx()
 		return prof
 	}
+}
+
+func ipProfileCacheKey(ip, country string) string {
+	normIP := whoisCacheKey(ip)
+	if normIP == "" {
+		normIP = strings.TrimSpace(ip)
+	}
+	return normIP + "|" + strings.ToUpper(strings.TrimSpace(country))
 }
 
 // acceptProfileSourceIP 拒绝缺少或不匹配目标的自查数据；不同协议族的出口不能混用。
@@ -517,29 +559,29 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			Org         string `json:"org"`
 			AS          string `json:"as"`
 			Reverse     string `json:"reverse"`
-			Mobile      bool   `json:"mobile"`
-			Proxy       bool   `json:"proxy"`
-			Hosting     bool   `json:"hosting"`
+			Mobile      *bool  `json:"mobile"`
+			Proxy       *bool  `json:"proxy"`
+			Hosting     *bool  `json:"hosting"`
 			Query       string `json:"query"`
 		}
-		_ = json.Unmarshal(body, &res)
+		unmarshalErr := json.Unmarshal(body, &res)
 		quotaKey := initialIP
-		if quotaKey == "" {
+		if quotaKey == "" && unmarshalErr == nil {
 			quotaKey = strings.TrimSpace(res.Query)
 		}
 		rl, rlErr := strconv.Atoi(strings.TrimSpace(hdr.Get("X-Rl")))
 		ttl, _ := strconv.Atoi(strings.TrimSpace(hdr.Get("X-Ttl")))
 		quotaFail := code == http.StatusTooManyRequests || (rlErr == nil && rl <= 0) ||
-			(res.Status == "fail" && (strings.Contains(strings.ToLower(res.Message), "quota") || strings.Contains(strings.ToLower(res.Message), "limit")))
+			(unmarshalErr == nil && res.Status == "fail" && (strings.Contains(strings.ToLower(res.Message), "quota") || strings.Contains(strings.ToLower(res.Message), "limit")))
 		if quotaFail {
 			if quotaKey != "" {
 				noteIPAPICooldown(quotaKey, ttl)
 			}
-			if code != http.StatusOK || res.Status != "success" {
+			if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
 				return
 			}
 		}
-		if code != http.StatusOK || res.Status != "success" {
+		if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
 			return
 		}
 		mu.Lock()
@@ -578,9 +620,16 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		if value := strings.ToLower(strings.TrimSpace(res.Reverse)); value != "" {
 			p.ReverseDNS = value
 		}
-		p.RawMobile = res.Mobile
-		p.RawHosting = res.Hosting
-		p.RawProxy = res.Proxy
+		if res.Mobile != nil {
+			p.RawMobile = *res.Mobile
+		}
+		if res.Hosting != nil {
+			p.RawHosting = *res.Hosting
+		}
+		if res.Proxy != nil {
+			p.RawProxy = *res.Proxy
+			p.HasIPAPIRisk = true
+		}
 	})
 
 	// 数据源 2b：ipinfo.io（免费 HTTPS 伴生源，约 5 万次/月，无需 key）
@@ -754,7 +803,9 @@ func ipapiCoolingDown(exitIP string) bool {
 	if time.Now().Before(until) {
 		return true
 	}
-	ipapiCooldowns.CompareAndDelete(exitIP, until)
+	if ipapiCooldowns.CompareAndDelete(exitIP, until) {
+		ipapiCooldownsCount.Add(-1)
+	}
 	return false
 }
 
@@ -768,7 +819,23 @@ func noteIPAPICooldown(exitIP string, ttlSec int) {
 		ttlSec = 30
 	}
 	ttlSec = min(max(ttlSec, 5), 60)
-	ipapiCooldowns.Store(exitIP, time.Now().Add(time.Duration(ttlSec)*time.Second))
+	now := time.Now()
+	if _, exists := ipapiCooldowns.Load(exitIP); !exists && ipapiCooldownsCount.Load() >= maxIPCacheEntries {
+		ipapiCooldowns.Range(func(k, v any) bool {
+			if until, ok := v.(time.Time); ok && !now.Before(until) {
+				if ipapiCooldowns.CompareAndDelete(k, v) {
+					ipapiCooldownsCount.Add(-1)
+				}
+			}
+			return true
+		})
+		if ipapiCooldownsCount.Load() >= maxIPCacheEntries {
+			return
+		}
+	}
+	if _, loaded := ipapiCooldowns.Swap(exitIP, now.Add(time.Duration(ttlSec)*time.Second)); !loaded {
+		ipapiCooldownsCount.Add(1)
+	}
 }
 
 // fetchIPAPI 与 doRequestRead 类似，但额外返回响应头以读取 ip-api 官方限流配额 X-Rl / X-Ttl。
@@ -821,16 +888,31 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 	if key == "" {
 		return queryRIPEStatWHOIS(waitCtx, cli, ip)
 	}
-	actual, loaded := ripeWHOISCache.LoadOrStore(key, &cachedWHOIS{done: make(chan struct{})})
-	entry := actual.(*cachedWHOIS)
+	var entry *cachedWHOIS
+	loaded := false
+	if existing, ok := ripeWHOISCache.Load(key); ok {
+		entry, loaded = existing.(*cachedWHOIS), true
+	} else if ripeWHOISCacheCount.Load() < maxIPCacheEntries {
+		cand := &cachedWHOIS{done: make(chan struct{})}
+		actual, wasLoaded := ripeWHOISCache.LoadOrStore(key, cand)
+		entry, loaded = actual.(*cachedWHOIS), wasLoaded
+		if !wasLoaded {
+			ripeWHOISCacheCount.Add(1)
+		}
+	}
+	if entry == nil {
+		qctx, cancel := context.WithTimeout(waitCtx, 7*time.Second)
+		defer cancel()
+		return queryRIPEStatWHOIS(qctx, cli, ip)
+	}
 	if !loaded {
 		if sharedCtx == nil {
 			sharedCtx = context.Background()
 		}
 		goSafe(func() {
 			defer func() {
-				if !entry.ok {
-					ripeWHOISCache.CompareAndDelete(key, entry)
+				if !entry.ok && ripeWHOISCache.CompareAndDelete(key, entry) {
+					ripeWHOISCacheCount.Add(-1)
 				}
 				close(entry.done)
 			}()
@@ -1032,9 +1114,9 @@ func EvaluateCleanIPModel(p *IPProfile) {
 	asnIsCarrier := knownCarrierISPASNs[p.ASN]
 	hasServerRDNS := containsAnyLabelToken(p.ReverseDNS, rdnsServerTokens)
 	hasResRDNS := containsAnyToken(p.ReverseDNS, rdnsResidentialTokens)
-	orgHasHosting := containsAnyToken(strings.ToLower(p.OrgName+" "+p.WHOISDescr+" "+p.ASOrg), hostingKeywords)
-	isGov := containsAnyToken(allText, govKeywords) || strings.HasSuffix(p.ReverseDNS, ".gov") || strings.HasSuffix(p.ReverseDNS, ".mil")
-	isEdu := containsAnyToken(allText, eduKeywords) || strings.HasSuffix(p.ReverseDNS, ".edu") || strings.Contains(p.ReverseDNS, ".edu.") || strings.Contains(p.ReverseDNS, ".ac.")
+	orgHasHosting := containsAnyWordToken(strings.ToLower(p.OrgName+" "+p.WHOISDescr+" "+p.ASOrg), hostingKeywords)
+	isGov := containsAnyWordToken(allText, govKeywords) || isGovRDNS(p.ReverseDNS)
+	isEdu := containsAnyWordToken(allText, eduKeywords) || isEduRDNS(p.ReverseDNS)
 
 	switch {
 	case isGov && !p.RawHosting:
@@ -1079,7 +1161,7 @@ func EvaluateCleanIPModel(p *IPProfile) {
 		p.Badges = appendUnique(p.Badges, "隐私中继")
 	} else if p.PrimaryType == TypeResidential || p.PrimaryType == TypeMobile {
 		// 住宅或移动线路若命中代理标记或极高欺诈分 -> 标记「住宅代理」
-		if p.RawProxy || containsAnyToken(allText, resellerKeywords) || p.FraudScore >= 75 {
+		if p.RawProxy || containsAnyWordToken(allText, resellerKeywords) || p.FraudScore >= 75 {
 			p.Badges = appendUnique(p.Badges, "住宅代理")
 		}
 	} else if p.RawProxy {
@@ -1099,13 +1181,13 @@ func checkCDNAndRelay(p *IPProfile, allText string) (isCDN, isRelay bool) {
 		return true, true
 	}
 	if _, ok := cdnASNs[p.ASN]; ok {
-		if p.ASN == 13335 && containsAnyToken(allText, []string{"cloudflare warp", "cloudflarewarp"}) {
+		if p.ASN == 13335 && containsAnyWordToken(allText, []string{"cloudflare warp", "cloudflarewarp"}) {
 			return true, true
 		}
 		return true, false
 	}
-	if strings.Contains(p.ReverseDNS, ".cloudfront.net") || containsAnyToken(allText, cdnKeywords) {
-		if containsAnyToken(allText, []string{"cloudflare warp", "cloudflarewarp"}) {
+	if strings.Contains(p.ReverseDNS, ".cloudfront.net") || containsAnyWordToken(allText, cdnKeywords) {
+		if containsAnyWordToken(allText, []string{"cloudflare warp", "cloudflarewarp"}) {
 			return true, true
 		}
 		return true, false
@@ -1121,7 +1203,7 @@ func detectThirdPartySubnetOrg(p *IPProfile) bool {
 	if org == "" {
 		return false
 	}
-	if containsAnyToken(org, resellerKeywords) {
+	if containsAnyWordToken(org, resellerKeywords) {
 		return true
 	}
 	// 若 Org 与 ISP / ASOrg 无交集词根（例如 ISP="Cox Communications Inc."，Org="Chiron Software LLC"）
@@ -1196,6 +1278,59 @@ func containsAnyToken(haystack string, tokens []string) bool {
 	return false
 }
 
+func isWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// containsAnyWordToken 按单词边界匹配关键词，避免 "aws" 命中 "Dawson"、
+// "server" 命中 "Observer" 等子串误判；带尾部空格的短语按左边界 + 完整短语匹配。
+func containsAnyWordToken(haystack string, tokens []string) bool {
+	if haystack == "" {
+		return false
+	}
+	for _, t := range tokens {
+		if t == "" {
+			continue
+		}
+		checkLeft := isWordChar(t[0])
+		checkRight := isWordChar(t[len(t)-1])
+		idx := 0
+		for {
+			i := strings.Index(haystack[idx:], t)
+			if i < 0 {
+				break
+			}
+			start := idx + i
+			end := start + len(t)
+			leftOK := !checkLeft || start == 0 || !isWordChar(haystack[start-1])
+			rightOK := !checkRight || end == len(haystack) || !isWordChar(haystack[end])
+			if leftOK && rightOK {
+				return true
+			}
+			idx = start + 1
+		}
+	}
+	return false
+}
+
+func isGovRDNS(rdns string) bool {
+	r := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rdns)), ".")
+	if strings.HasSuffix(r, ".gov") || strings.HasSuffix(r, ".mil") {
+		return true
+	}
+	parts := strings.Split(r, ".")
+	return len(parts) >= 3 && (parts[len(parts)-2] == "gov" || parts[len(parts)-2] == "mil") && len(parts[len(parts)-1]) == 2
+}
+
+func isEduRDNS(rdns string) bool {
+	r := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(rdns)), ".")
+	if strings.HasSuffix(r, ".edu") {
+		return true
+	}
+	parts := strings.Split(r, ".")
+	return len(parts) >= 3 && (parts[len(parts)-2] == "edu" || parts[len(parts)-2] == "ac") && len(parts[len(parts)-1]) == 2
+}
+
 // containsAnyLabelToken 与 containsAnyToken 类似，但对「以点结尾的单标签词」
 // （如 host. / vps. / cloud. / vds. / dedicated.）要求其出现在域名标签的起始边界，
 // 避免 Afrihost 这类正规运营商域名（afrihost.co.za 内含 "host."）被误判为机房。
@@ -1263,10 +1398,31 @@ func detectIPUsage(ctx context.Context, env *SharedEnv) Result {
 	return Result{RawValue: prof.PrimaryType}
 }
 
-// hasRiskEvidence 是否至少有一个携带代理/欺诈风险信号的来源成功返回（或已确证为 CDN / 公共 DNS 基础设施）。
+// riskEvidence 返回是否存在正面风险字段或基础设施依据，以及可读的证据摘要（供 -debug trace 审计）。
+func riskEvidence(p *IPProfile) (bool, string) {
+	var parts []string
+	if p.FraudScore >= 0 {
+		parts = append(parts, fmt.Sprintf("ippure(fraud=%d)", p.FraudScore))
+	}
+	if p.HasIPAPIRisk {
+		parts = append(parts, fmt.Sprintf("ip-api(proxy=%t)", p.RawProxy))
+	}
+	if p.Attribution == AttrCDN {
+		parts = append(parts, "infra(CDN)")
+	} else if p.Attribution == AttrPublicDNS {
+		parts = append(parts, "infra(PublicDNS)")
+	}
+	if len(parts) == 0 {
+		return false, ""
+	}
+	return true, strings.Join(parts, ", ")
+}
+
+// hasRiskEvidence 是否至少有一个携带代理/欺诈风险字段的来源成功返回（或已确证为 CDN / 公共 DNS 基础设施）。
+// 仅返回 IP / 国家而缺少 fraudScore 或 proxy 字段的响应不算风险证据，避免把缺失字段报成「无」。
 func hasRiskEvidence(p *IPProfile) bool {
-	return p.HasIPAPI || p.HasIPPure || p.FraudScore >= 0 ||
-		p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS
+	ok, _ := riskEvidence(p)
+	return ok
 }
 
 func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
@@ -1277,13 +1433,22 @@ func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
 	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0) {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
+	hasEv, ev := riskEvidence(prof)
 	if len(prof.Badges) == 0 {
-		if !hasRiskEvidence(prof) {
-			// 风险源全部失败/限流时输出「-」（未确认），不得把「没查到」报成「无」；
+		if !hasEv {
+			// 风险字段全部缺失/失败/限流时输出「-」（未确认），不得把「没查到」报成「无」；
 			// 不返回伪 DeadlineExceeded，避免 detectWithRetry 对已达上限的共享出口做无谓重试。
-			return Result{RawValue: "-"}
+			return Result{RawValue: "-", Reason: "risk_source_missing", Evidence: "无可用风险字段（ippure fraudScore / ip-api proxy 缺失）"}
 		}
-		return Result{RawValue: "无"}
+		isInfra := prof.Attribution == AttrCDN || prof.Attribution == AttrPublicDNS
+		hasNumericRisk := prof.FraudScore >= 0 || prof.HasIPAPIRisk
+		if isInfra && (prof.FraudScore >= 85 || prof.RawProxy || !hasNumericRisk) {
+			return Result{RawValue: "无", Reason: "infra_exempt", Evidence: "基础设施单列（未叠加代理/滥用标签）: " + ev}
+		}
+		return Result{RawValue: "无", Reason: "risk_clear", Evidence: "风险源确认无命中: " + ev}
 	}
-	return Result{RawValue: strings.Join(prof.Badges, "/")}
+	if ev == "" {
+		ev = "heuristic"
+	}
+	return Result{RawValue: strings.Join(prof.Badges, "/"), Reason: "risk_badge", Evidence: ev}
 }

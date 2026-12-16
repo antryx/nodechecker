@@ -492,8 +492,10 @@ func checkOutput(res *Result, cfg *config.Config) {
 			res.add(LevelInfo, field, "输出文件后缀不是 .csv", "Excel / WPS 主要通过后缀识别文件类型，建议保持 .csv")
 		}
 	}
-	if d := strings.TrimSpace(o.SplitSubdir); d != "" && strings.ContainsAny(d, `*?"<>|:`) {
-		res.add(LevelError, "output.split_subdir", fmt.Sprintf("拆分导出子目录名包含非法字符: %s", d), "Windows 目录名不能包含非法字符")
+	if d := strings.TrimSpace(o.SplitSubdir); d != "" {
+		if _, err := config.CleanSplitSubdir(d); err != nil {
+			res.add(LevelError, "output.split_subdir", fmt.Sprintf("拆分导出子目录无效: %s（%v）", d, err), "仅支持 csv_file 所在目录下的相对子目录名，不能包含 ..、绝对路径、Windows 保留名或非法字符")
+		}
 	}
 	for key, alias := range cfg.Inputs.SourceNames {
 		if strings.TrimSpace(alias) == "" {

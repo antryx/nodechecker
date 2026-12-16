@@ -3,6 +3,7 @@ package parser
 import (
 	"fmt"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 
@@ -213,7 +214,7 @@ func NormalizeNode(m map[string]any) bool {
 		}
 		port := ToIntPort(m["port"])
 		validPort := port > 0 && port <= 65535
-		if !validPort && t == "mieru" {
+		if t == "mieru" {
 			if pr, ok := m["port-range"].(string); ok && isValidPortRange(pr) {
 				validPort = true
 				delete(m, "port") // Mihomo 规定 port 与 port-range 不可同时存在
@@ -333,8 +334,9 @@ func parseHeadersValue(v any) any {
 		return nil
 	}
 	headers := make(map[string]any, 2)
-	// Surge/Loon 使用 "|" 或 ";" 分隔多个 Header
-	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == '|' || r == ';' }) {
+	// Surge/Loon 使用 "|" 或 ";" 分隔多个 Header；但 User-Agent / Cookie 值内可能自带 ";"，
+	// 因此仅在 ";" 之后紧跟合法 HTTP Header 名称（token:）时才视作分隔符。
+	for _, part := range splitHeaderParts(s) {
 		if k, val, ok := strings.Cut(part, ":"); ok {
 			k = strings.TrimSpace(k)
 			val = strings.TrimSpace(val)
@@ -347,6 +349,50 @@ func parseHeadersValue(v any) any {
 		return nil
 	}
 	return headers
+}
+
+func isHTTPHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && !strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+func startsWithHeaderName(s string) bool {
+	s = strings.TrimSpace(s)
+	idx := strings.IndexByte(s, ':')
+	return idx > 0 && isHTTPHeaderName(s[:idx])
+}
+
+func splitHeaderParts(s string) []string {
+	var out []string
+	for _, chunk := range strings.Split(s, "|") {
+		chunk = strings.TrimSpace(chunk)
+		if chunk == "" {
+			continue
+		}
+		start := 0
+		for i := 0; i < len(chunk); i++ {
+			if chunk[i] == ';' && startsWithHeaderName(chunk[i+1:]) {
+				if p := strings.TrimSpace(chunk[start:i]); p != "" {
+					out = append(out, p)
+				}
+				start = i + 1
+			}
+		}
+		if p := strings.TrimSpace(chunk[start:]); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // FixupProxyLink 修复非标准链接头与常见转义
@@ -386,31 +432,51 @@ func ToIntPort(v any) int {
 		return int(val)
 	case int64:
 		return int(val)
-	// 无符号整数（go-yaml 常用 uint64）
+	// 无符号整数（go-yaml 常用 uint64）；越界返回 0，避免回绕成负数
 	case uint:
+		if uint64(val) > math.MaxInt {
+			return 0
+		}
 		return int(val)
 	case uint8:
 		return int(val)
 	case uint16:
 		return int(val)
 	case uint32:
+		if uint64(val) > math.MaxInt {
+			return 0
+		}
 		return int(val)
 	case uint64:
+		if val > math.MaxInt {
+			return 0
+		}
 		return int(val)
-	// 浮点（JSON 默认 float64）
+	// 浮点（JSON 默认 float64）；仅接受无小数部分的有限整数
 	case float32:
-		return int(val)
+		f := float64(val)
+		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < math.MinInt || f > math.MaxInt {
+			return 0
+		}
+		return int(f)
 	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) || math.Trunc(val) != val || val < math.MinInt || val > math.MaxInt {
+			return 0
+		}
 		return int(val)
 	// 很多 JSON 解析器开启 UseNumber 选项时会产生该类型
 	case json.Number:
-		if p, err := val.Int64(); err == nil {
+		if p, err := val.Int64(); err == nil && p >= math.MinInt && p <= math.MaxInt {
 			return int(p)
 		}
 		return 0
 	case string:
 		s := strings.TrimSpace(val)
-		if i := strings.IndexByte(s, '.'); i > 0 {
+		if i := strings.IndexByte(s, '.'); i >= 0 {
+			frac := s[i+1:]
+			if i == 0 || frac == "" || strings.Trim(frac, "0") != "" {
+				return 0
+			}
 			s = s[:i]
 		}
 		if p, err := strconv.Atoi(s); err == nil {

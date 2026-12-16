@@ -382,18 +382,12 @@ type SharedEnv struct {
 	chatGPTWebPending chan struct{}
 	chatGPTWebDone    bool
 	chatGPTWebData    chatGPTWebEvidence
-
-	biliZoneMu      sync.Mutex
-	biliZonePending chan struct{}
-	biliZoneDone    bool
-	biliZoneCode    string
-	biliZoneCC      string
-	biliZoneBucket  string
 }
 
 // NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。
+// maxRedirects == 0 表示禁止跟随重定向；maxRedirects < 0 使用默认值 5。
 func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
-	if maxRedirects <= 0 {
+	if maxRedirects < 0 {
 		maxRedirects = 5
 	}
 	return &http.Client{

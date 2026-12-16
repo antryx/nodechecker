@@ -16,6 +16,8 @@ func TestSourceLogName(t *testing.T) {
 		want  string
 	}{
 		{parser.SourceGroup{Kind: "subscription", Source: "https://user:pass@example.com/private?token=secret"}, "example.com"},
+		{parser.SourceGroup{Kind: "subscription", Source: "https://user:pass@example.com/private?token=secret", Alias: "我的机场"}, "我的机场"},
+		{parser.SourceGroup{Kind: "subscription", Source: "https://user:pass@example.com/private?token=secret", Alias: "https://a.example/sub?token=secret"}, "https___a.example_[已隐藏]"},
 		{parser.SourceGroup{Kind: "subscription", Source: "not-a-valid-url"}, "订阅"},
 		{parser.SourceGroup{Kind: "file", Source: "/path/to/nodes.txt"}, "nodes.txt"},
 		{parser.SourceGroup{Kind: "manual", Source: "secret"}, "手动节点"},

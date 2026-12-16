@@ -274,6 +274,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 			conv["transport"] = m["transport"]
 			if pr := strField(m, "port_range"); pr != "" {
 				conv["port-range"] = pr
+				delete(conv, "port") // Mihomo 规定 port 与 port-range 不可同时存在
 			}
 			if mp := strField(m, "multiplexing"); mp != "" {
 				conv["multiplexing"] = mp
@@ -322,6 +323,40 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 					}
 					if res, ok := peer["reserved"]; ok {
 						conv["reserved"] = res
+					}
+				}
+				if len(peers) > 1 {
+					var outPeers []any
+					for _, rawPeer := range peers {
+						pm, ok := rawPeer.(map[string]any)
+						if !ok {
+							continue
+						}
+						cp := map[string]any{}
+						if ep := strField(pm, "server", "address"); ep != "" {
+							cp["server"] = ep
+						}
+						if pp := ToIntPort(lo.CoalesceOrEmpty(pm["server_port"], pm["port"])); pp > 0 {
+							cp["port"] = pp
+						}
+						if pk := strField(pm, "public_key", "public-key"); pk != "" {
+							cp["public-key"] = pk
+						}
+						if psk := strField(pm, "pre_shared_key", "pre-shared-key"); psk != "" {
+							cp["pre-shared-key"] = psk
+						}
+						if aips, ok := pm["allowed_ips"]; ok {
+							cp["allowed-ips"] = aips
+						}
+						if res, ok := pm["reserved"]; ok {
+							cp["reserved"] = res
+						}
+						if len(cp) > 0 {
+							outPeers = append(outPeers, cp)
+						}
+					}
+					if len(outPeers) > 0 {
+						conv["peers"] = outPeers
 					}
 				}
 			}
@@ -649,6 +684,41 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 		}
 		if psk := strField(peer, "preSharedKey"); psk != "" {
 			node["pre-shared-key"] = psk
+		}
+		if len(peers) > 1 {
+			var outPeers []any
+			for _, rawPeer := range peers {
+				pm, ok := rawPeer.(map[string]any)
+				if !ok {
+					continue
+				}
+				ph, pp := SplitHostPortLoose(strField(pm, "endpoint"))
+				cp := map[string]any{}
+				if ph != "" {
+					cp["server"] = ph
+				}
+				if pi := ToIntPort(pp); pi > 0 {
+					cp["port"] = pi
+				}
+				if pk := strField(pm, "publicKey", "public-key"); pk != "" {
+					cp["public-key"] = pk
+				}
+				if psk := strField(pm, "preSharedKey", "pre-shared-key"); psk != "" {
+					cp["pre-shared-key"] = psk
+				}
+				if aips, ok := pm["allowedIPs"]; ok {
+					cp["allowed-ips"] = aips
+				}
+				if res, ok := pm["reserved"]; ok {
+					cp["reserved"] = res
+				}
+				if len(cp) > 0 {
+					outPeers = append(outPeers, cp)
+				}
+			}
+			if len(outPeers) > 0 {
+				node["peers"] = outPeers
+			}
 		}
 		if mtu := ToIntPort(settings["mtu"]); mtu > 0 {
 			node["mtu"] = mtu
@@ -1184,71 +1254,6 @@ func ConvertGeneralJSONArray(list []any) []map[string]any {
 				}
 			}
 		}
-	}
-	return nodes
-}
-
-// ExtractAndParseProxies 提取分散的 proxies: 块并解析（无单行 64KB 限制）
-func ExtractAndParseProxies(data []byte) []map[string]any {
-	// 没有 proxies: 就不可能有块，省掉整份数据的逐行扫描
-	if !bytes.Contains(data, []byte("proxies:")) {
-		return nil
-	}
-	var nodes []map[string]any
-	var buffer bytes.Buffer
-	inBlock := false
-
-	// 解析缓冲区的辅助函数
-	parseBuf := func() {
-		if buffer.Len() == 0 {
-			return
-		}
-		var c struct {
-			Proxies []map[string]any `yaml:"proxies"`
-		}
-		// 尝试解析 YAML
-		if err := safeYAMLUnmarshal(buffer.Bytes(), &c); err == nil {
-			for _, p := range c.Proxies {
-				if NormalizeNode(p) {
-					nodes = append(nodes, p)
-				}
-			}
-		}
-		buffer.Reset()
-	}
-
-	forEachLine(data, func(line []byte) bool {
-		trim := bytes.TrimSpace(line)
-
-		if bytes.HasPrefix(line, []byte("proxies:")) {
-			if inBlock {
-				parseBuf()
-			}
-			inBlock = true
-			buffer.Write(line)
-			buffer.WriteByte('\n')
-			return true
-		}
-
-		if inBlock {
-			// 保持块内容收集：空行、注释、或有缩进的行
-			switch {
-			case len(trim) == 0, bytes.HasPrefix(trim, []byte("#")):
-				buffer.Write(line)
-				buffer.WriteByte('\n')
-			case bytes.HasPrefix(line, []byte(" ")), bytes.HasPrefix(line, []byte("\t")):
-				buffer.Write(line)
-				buffer.WriteByte('\n')
-			default:
-				inBlock = false
-				parseBuf()
-			}
-		}
-		return true
-	})
-
-	if inBlock {
-		parseBuf()
 	}
 	return nodes
 }

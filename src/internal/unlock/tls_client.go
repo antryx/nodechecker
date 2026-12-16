@@ -194,8 +194,9 @@ func (e *SharedEnv) BrowserTransport() http.RoundTripper {
 
 // NewBrowserClient 基于 BrowserTransport 创建模拟桌面浏览器 TLS 指纹的 HTTP 客户端。
 // 与 NewClient 相同：刻意不设 http.Client.Timeout，超时统一由外层 ctx 控制。
+// maxRedirects == 0 表示禁止跟随重定向；maxRedirects < 0 使用默认值 5。
 func (e *SharedEnv) NewBrowserClient(maxRedirects int) *http.Client {
-	if maxRedirects <= 0 {
+	if maxRedirects < 0 {
 		maxRedirects = 5
 	}
 	return &http.Client{

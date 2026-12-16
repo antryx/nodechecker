@@ -94,6 +94,8 @@ const (
 )
 
 // chatGPTRegionEvidence 单节点共享的 OpenAI 地区证据（合规接口 + Cloudflare 边缘交叉核验）。
+// api.openai.com/compliance/cookie_requirements 不保证返回 country；缺少 country 但存在
+// cookie_consent_required 时回退采用服务边缘国家码（chatgpt_trace）。
 // 仅静态名单中的 trace 国家码不构成明确限制；合规国家与边缘国家冲突时保持未知。
 type chatGPTRegionEvidence struct {
 	region       string
@@ -1243,7 +1245,7 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 		cross.cfCC == candCC ||
 		(cross.googleCC != "" && geminiBlockedAlpha2[cross.googleCC] && (src == "both" || (src == "main" && primary.pageKind == "shell")))
 	if corroboratedBlocked {
-		evidence := "Gemini 政策地区在受限名单且独立地区信号印证（中国大陆官方为 Workspace only）"
+		evidence := geminiBlockedEvidence("Gemini 政策地区在受限名单且独立地区信号印证", cand)
 		return finish(Result{Status: StatusLocked, Region: cand, PageRegion: cand, Reason: "policy_region_blocked", Evidence: evidence, RegionSource: "gemini_page"})
 	}
 	if src == "alt" || src == "alt_in_main_multi" {
@@ -1262,9 +1264,16 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 		Region:       cand,
 		PageRegion:   cand,
 		Reason:       "policy_region_blocked",
-		Evidence:     "Gemini 页面政策地区在受限名单且功能标记未显示开放（中国大陆官方为 Workspace only）",
+		Evidence:     geminiBlockedEvidence("Gemini 页面政策地区在受限名单且功能标记未显示开放", cand),
 		RegionSource: "gemini_page",
 	})
+}
+
+func geminiBlockedEvidence(base, cand string) string {
+	if cand == "CHN" {
+		return base + "（中国大陆官方为 Workspace only）"
+	}
+	return fmt.Sprintf("%s（地区 %s）", base, cand)
 }
 
 func geminiSrcRank(src string) int {
@@ -1398,9 +1407,9 @@ func geminiFlagStateAny(arrayRe, jsonRe *regexp.Regexp, body []byte) string {
 // 403（not available in your region）。因此用无凭据 API 请求即可独立判定地区。
 const (
 	claudeAPIURL = "https://api.anthropic.com/v1/messages"
-	// claudeAPIProbeBody 故意留空 messages：无凭据时先被鉴权拦截（401），
-	// 不会真正消耗模型调用；不支持地区则在边缘就被 403 拦下。
-	claudeAPIProbeBody = `{"model":"claude-3-5-haiku-latest","max_tokens":1,"messages":[]}`
+	// claudeAPIProbeBody 故意留空 messages：无凭据时先经过边缘地区校验（403）再到鉴权拦截（401），
+	// 不触达模型校验或消耗模型调用。
+	claudeAPIProbeBody = `{"model":"claude-haiku-4-5","max_tokens":1,"messages":[]}`
 )
 
 // probeClaudeAPIRegion 用无凭据 API 请求判定 Claude 支持地区。

@@ -469,12 +469,10 @@ jobs:
           PY
           # 结果 Issue 只是最新一期的快照：先成功建出新 issue，再关闭上一期。
           # 反过来做的话，一旦 create 失败（正文超限、限流），旧结果已被关掉 → 本期结果彻底消失。
-          OLD_ISSUES=$(gh issue list --state open --search "Node Checker 结果 in:title" --json number --jq '.[].number')
-          gh issue create \
+          OLD_ISSUES=$(gh issue list --state open --search "Node Checker 结果 in:title" --json number --jq '.[].number' || true)
+          if gh issue create \
             --title "Node Checker 结果 $(date -u '+%Y-%m-%d %H:%M UTC')" \
-            --body-file issue-body.md
-          NEW_ISSUE_OK=$?
-          if [ "$NEW_ISSUE_OK" -eq 0 ]; then
+            --body-file issue-body.md; then
             for old in $OLD_ISSUES; do
               gh issue close "$old" --comment "已有更新一期结果，此条自动归档。" || true
             done
@@ -508,13 +506,13 @@ jobs:
   package:
     if: ${{ inputs.build_package }}
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-latest
     steps:
-      - name: Check out selected branch
+      - name: Check out dispatched commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ github.sha }}
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -564,15 +562,38 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Attach package to existing release
-        if: ${{ inputs.release_tag != '' }}
+  publish_release:
+    needs: package
+    if: ${{ inputs.build_package && inputs.release_tag != '' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built package artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: node-checker-windows-package
+
+      - name: Verify release tag matches built commit and attach package
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          EXPECTED_SHA: ${{ github.sha }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Expected a version tag such as v1.5.0."
+            exit 1
+          fi
+          TAG_OBJ_TYPE="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type')"
+          TAG_OBJ_SHA="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')"
+          if [[ "$TAG_OBJ_TYPE" == "tag" ]]; then
+            TAG_COMMIT="$(gh api "repos/$GH_REPO/git/tags/$TAG_OBJ_SHA" --jq '.object.sha')"
+          else
+            TAG_COMMIT="$TAG_OBJ_SHA"
+          fi
+          if [[ "$TAG_COMMIT" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Release tag $RELEASE_TAG points to $TAG_COMMIT, not built commit $EXPECTED_SHA."
             exit 1
           fi
           sha256sum -c node-checker-windows.zip.sha256
