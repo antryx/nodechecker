@@ -9,8 +9,8 @@ import (
 func TestP2EvaluateCleanIPModelWordBoundaries(t *testing.T) {
 	// False-positive regressions: substrings inside legitimate non-hosting/gov/edu names.
 	fpCases := []struct {
-		name string
-		prof *IPProfile
+		name          string
+		prof          *IPProfile
 		forbidPrimary string
 	}{
 		{
