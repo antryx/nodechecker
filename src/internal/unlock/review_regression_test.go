@@ -21,48 +21,6 @@ func localEnv(t *testing.T, status int, body string) (*SharedEnv, func()) {
 	}}
 	return &SharedEnv{LandingCountry: "US", BaseTransport: tr}, func() { tr.CloseIdleConnections(); srv.Close() }
 }
-func TestChatGPTMobileHTTP429NotUnlocked(t *testing.T) {
-	e, close := localEnv(t, 429, "rate limited")
-	defer close()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
-	defer cancel()
-	for _, f := range []func(context.Context, *SharedEnv) Result{detectChatGPTAndroid, detectChatGPTIOS} {
-		r := f(ctx, e)
-		if r.Status != StatusError {
-			t.Fatalf("429 reported as %+v", r)
-		}
-	}
-}
-
-func TestChatGPTMobileEvidence(t *testing.T) {
-	tests := []struct {
-		name string
-		code int
-		body string
-		want Status
-	}{
-		{"incidental vpn", 200, `{"notice":"vpn settings are available"}`, StatusError},
-		{"explicit vpn", 403, `{"error":"vpn_detected"}`, StatusLocked},
-		{"unsupported country", 403, `{"error":"unsupported_country"}`, StatusLocked},
-		{"isp restriction", 403, `{"error":"disallowed_isp"}`, StatusLocked},
-		{"cloudflare challenge", 403, `<html>Just a moment... cf_chl</html>`, StatusError},
-		{"ambiguous 403", 403, `Forbidden`, StatusError},
-		{"rate limit", 429, `rate limited`, StatusError},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			e, close := localEnv(t, tc.code, tc.body)
-			defer close()
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			for _, f := range []func(context.Context, *SharedEnv) Result{detectChatGPTAndroid, detectChatGPTIOS} {
-				if r := f(ctx, e); r.Status != tc.want {
-					t.Errorf("got %+v; want %v", r, tc.want)
-				}
-			}
-		})
-	}
-}
 
 func TestNetflixLateErrorAndTruncation(t *testing.T) {
 	cases := []struct {

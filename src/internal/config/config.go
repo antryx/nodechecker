@@ -210,7 +210,7 @@ func DefaultConfig() *Config {
 			Retries:            2,
 			Platforms: []string{
 				"ip_native", "ip_usage", "ip_badges",
-				"chatgpt_web", "chatgpt_android", "chatgpt_ios",
+				"chatgpt_web",
 				"gemini", "claude",
 				"netflix",
 				"disney",

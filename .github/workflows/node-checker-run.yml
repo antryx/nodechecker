@@ -182,7 +182,7 @@ jobs:
                   continue
               for item in data.get("unlock", []):
                   platform = item.get("platform", "")
-                  if platform not in ("chatgpt_web", "chatgpt_android", "chatgpt_ios"):
+                  if platform != "chatgpt_web":
                       continue
                   error = item.get("error", "")
                   allowed_reasons = {
@@ -190,22 +190,19 @@ jobs:
                       "missing_country", "invalid_response", "challenge_or_forbidden", "challenge",
                       "rate_limited", "http_error", "request_error", "timeout", "insufficient_evidence",
                       "session_ok", "session_timeout", "session_request_error", "session_unverified",
-                      "session_foreign_redirect", "document_only", "mobile_region_ok",
-                      "missing_mobile_evidence", "unexpected_mobile_status",
+                      "session_foreign_redirect", "document_only",
                   }
                   reason = item.get("reason", "")
                   if reason not in allowed_reasons:
                       reason = next((label for fragment, label in [
                           ("缺少有效国家信息", "missing_country"),
-                          ("缺少可用性证据", "missing_mobile_evidence"),
-                          ("状态不明确", "unexpected_mobile_status"),
                           ("地区证据不一致", "region_conflict"),
                           ("静态名单", "static_region"),
                           ("遇到验证", "challenge_or_forbidden"),
                           ("HTTP 429", "rate_limited"),
                       ] if fragment in error), "other")
                   note = item.get("note") or "-"
-                  if note not in ("-", "风控未验证", "地区支持"):
+                  if note not in ("-", "风控未验证"):
                       note = "other"
                   src = item.get("region_source") or "-"
                   if src not in ("-", "openai_compliance", "chatgpt_trace"):

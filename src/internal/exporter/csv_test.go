@@ -303,18 +303,17 @@ func TestWriteCSVDeduplicatesPlatformAliases(t *testing.T) {
 }
 
 func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
-	platforms := []string{"ip_native", "chatgpt_web", "chatgpt_android", "gemini", "claude", "netflix", "disney"}
+	platforms := []string{"ip_native", "chatgpt_web", "gemini", "claude", "netflix", "disney"}
 	reports := []tester.NodeReport{
 		{
 			Index: 1, Name: "de-evidenced", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 3.2,
 			Unlocks: map[string]unlock.Result{
-				"ip_native":       {Status: unlock.StatusUnlocked, RawValue: "原生 IP"},
-				"chatgpt_web":     {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance"},
-				"chatgpt_android": {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance", Note: "地区支持"},
-				"gemini":          {Status: unlock.StatusUnlocked, Region: "DEU", RegionSource: "gemini_page"},
-				"claude":          {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "anthropic_api", Note: "风控未验证"},
-				"netflix":         {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "netflix_request_country", Note: "仅自制"},
-				"disney":          {Status: unlock.StatusLocked},
+				"ip_native":   {Status: unlock.StatusUnlocked, RawValue: "原生 IP"},
+				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance"},
+				"gemini":      {Status: unlock.StatusUnlocked, Region: "DEU", RegionSource: "gemini_page"},
+				"claude":      {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "anthropic_api", Note: "风控未验证"},
+				"netflix":     {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "netflix_request_country", Note: "仅自制"},
+				"disney":      {Status: unlock.StatusLocked},
 			},
 		},
 		{
@@ -363,25 +362,23 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 	rowsOff := readRows(t, symbolOnly)
 
 	wantOn := map[string][3]string{
-		"ip_native":       {"原生 IP", "-", "-"},
-		"chatgpt_web":     {"√ DE", "√ IT", "-"},
-		"chatgpt_android": {"√ DE", "-", "-"},
-		"gemini":          {"√ DE", "-", "-"},
-		"claude":          {"√", "-", "-"},
-		"netflix":         {"√ DE", "√", "-"},
-		"disney":          {"×", "-", "-"},
+		"ip_native":   {"原生 IP", "-", "-"},
+		"chatgpt_web": {"√ DE", "√ IT", "-"},
+		"gemini":      {"√ DE", "-", "-"},
+		"claude":      {"√", "-", "-"},
+		"netflix":     {"√ DE", "√", "-"},
+		"disney":      {"×", "-", "-"},
 	}
 	wantOff := map[string][3]string{
-		"ip_native":       {"原生 IP", "-", "-"},
-		"chatgpt_web":     {"√", "√", "-"},
-		"chatgpt_android": {"√", "-", "-"},
-		"gemini":          {"√", "-", "-"},
-		"claude":          {"√", "-", "-"},
-		"netflix":         {"√", "√", "-"},
-		"disney":          {"×", "-", "-"},
+		"ip_native":   {"原生 IP", "-", "-"},
+		"chatgpt_web": {"√", "√", "-"},
+		"gemini":      {"√", "-", "-"},
+		"claude":      {"√", "-", "-"},
+		"netflix":     {"√", "√", "-"},
+		"disney":      {"×", "-", "-"},
 	}
 	header := map[string]string{
-		"ip_native": "核心归属", "chatgpt_web": "ChatGPT网页", "chatgpt_android": "ChatGPT安卓",
+		"ip_native": "核心归属", "chatgpt_web": "ChatGPT网页",
 		"gemini": "Gemini", "claude": "Claude",
 		"netflix": "Netflix", "disney": "Disney+",
 	}

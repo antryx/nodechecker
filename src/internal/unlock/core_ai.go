@@ -62,18 +62,6 @@ func init() {
 		Detect:     detectChatGPTWeb,
 	})
 	Register(PlatformDef{
-		ID:         "chatgpt_android",
-		ColumnName: "ChatGPT安卓",
-		Category:   CategoryAI,
-		Detect:     detectChatGPTAndroid,
-	})
-	Register(PlatformDef{
-		ID:         "chatgpt_ios",
-		ColumnName: "ChatGPT_iOS",
-		Category:   CategoryAI,
-		Detect:     detectChatGPTIOS,
-	})
-	Register(PlatformDef{
 		ID:         "gemini",
 		ColumnName: "Gemini",
 		Category:   CategoryAI,
@@ -590,100 +578,6 @@ func validOpenAIRegion(region string) bool {
 		return false // Cloudflare 未知地区占位码，不能当作有效国家
 	}
 	return region[0] >= 'A' && region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z'
-}
-
-func chatGPTMobileEvidence(code int, body []byte) *Result {
-	lower := strings.ToLower(string(body))
-	if code == http.StatusTooManyRequests {
-		r := fmtErrReason("rate_limited", fmt.Errorf("ChatGPT 接口 HTTP 429，无法确认可用性"))
-		return &r
-	}
-	if hasStrongChatGPTChallenge(lower) {
-		r := fmtErrReason("challenge", fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
-		return &r
-	}
-	if kind, ok := chatGPTExplicitBlockKind(lower); ok {
-		r := fmtLocked()
-		r.Reason = "unsupported_region"
-		r.Evidence = "移动端接口返回不支持当前国家/地区"
-		if kind == "ip" {
-			r.Reason = "ip_blocked"
-			r.Evidence = "移动端接口返回明确 IP/代理限制"
-		}
-		return &r
-	}
-	if code == http.StatusForbidden || strings.Contains(lower, "cf_chl") || strings.Contains(lower, "just a moment") {
-		r := fmtErrReason("challenge", fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性"))
-		return &r
-	}
-	if code < 200 || code >= 300 {
-		r := fmtErrReason("http_error", fmt.Errorf("ChatGPT 接口 HTTP %d，无法确认可用性", code))
-		return &r
-	}
-	var parsed struct {
-		Status string `json:"status"`
-		OK     *bool  `json:"ok"`
-	}
-	if json.Unmarshal(body, &parsed) != nil || (parsed.OK == nil && parsed.Status == "") {
-		r := fmtErrReason("missing_mobile_evidence", fmt.Errorf("ChatGPT 移动端响应缺少可用性证据"))
-		return &r
-	}
-	status := strings.ToLower(strings.TrimSpace(parsed.Status))
-	if (parsed.OK != nil && !*parsed.OK) || (status != "" && status != "ok" && status != "normal" && status != "healthy" && status != "operational") {
-		r := fmtErrReason("unexpected_mobile_status", fmt.Errorf("ChatGPT 移动端状态不明确"))
-		return &r
-	}
-	return nil
-}
-
-// detectChatGPTMobile 检测移动端状态接口并结合共享地区证据分级。
-// server_status/v1 证明平台边缘健康且地区可用；不检查登录或
-// Play Integrity / App Attest 设备校验。CSV 按用户关心的访问结果显示为 √。
-func detectChatGPTMobile(ctx context.Context, env *SharedEnv, statusURL string, headers map[string]string) Result {
-	regCh := make(chan chatGPTRegionEvidence, 1)
-	goSafeSend(regCh, chatGPTRegionEvidence{reason: "request_error", err: fmt.Errorf("地区探测异常")}, func() chatGPTRegionEvidence { return env.assessChatGPTRegion(ctx) })
-
-	cli := env.NewClient(3)
-	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, statusURL, headers, nil, 64*1024)
-	if err != nil {
-		return fmtErr(err)
-	}
-	if result := chatGPTMobileEvidence(code, body); result != nil {
-		return *result
-	}
-	reg := <-regCh
-	if reg.locked || reg.err != nil || reg.region == "" {
-		return reg.toResult()
-	}
-	return Result{
-		Status:       StatusUnlocked,
-		Region:       reg.region,
-		RegionSource: reg.regionSource,
-		Note:         "地区支持",
-		Evidence:     "移动端状态接口正常；" + reg.evidence + "；未验证登录与设备完整性校验",
-		Reason:       "mobile_region_ok",
-	}
-}
-
-// detectChatGPTAndroid 以 Android 原生客户端请求形态检测服务状态与地区可用性
-func detectChatGPTAndroid(ctx context.Context, env *SharedEnv) Result {
-	headers := map[string]string{
-		"User-Agent":       "ChatGPT/1.2026.0 (Linux; Android 15; Pixel 8 Pro)",
-		"Accept":           "application/json",
-		"Accept-Language":  "en-US,en;q=0.9",
-		"X-Requested-With": "com.openai.chatgpt",
-	}
-	return detectChatGPTMobile(ctx, env, "https://android.chat.openai.com/public-api/mobile/server_status/v1", headers)
-}
-
-// detectChatGPTIOS 以 iOS 原生客户端请求形态检测服务状态与地区可用性（Bundle ID: com.openai.chat）
-func detectChatGPTIOS(ctx context.Context, env *SharedEnv) Result {
-	headers := map[string]string{
-		"User-Agent":      "ChatGPT/1.2026.0 (iPhone; iOS 18.2; Scale/3.00)",
-		"Accept":          "application/json",
-		"Accept-Language": "en-US,en;q=0.9",
-	}
-	return detectChatGPTMobile(ctx, env, "https://ios.chat.openai.com/public-api/mobile/server_status/v1", headers)
 }
 
 const geminiAnonConsentCookie = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20220301-11-p0.en+FX+700"

@@ -39,26 +39,6 @@ func TestFirstStageResultOutcomes(t *testing.T) {
 	}
 }
 
-func TestFirstStageChatGPTMobileStatusEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		body string
-		want bool
-	}{
-		{`{"status":"ok"}`, true},
-		{`{"status":"normal"}`, true},
-		{`{"ok":true}`, true},
-		{`{"ok":false}`, false},
-		{`{"status":"error"}`, false},
-		{`{}`, false},
-		{`<html>200</html>`, false},
-	} {
-		got := chatGPTMobileEvidence(http.StatusOK, []byte(tc.body))
-		if (got == nil) != tc.want {
-			t.Errorf("body %s: %+v", tc.body, got)
-		}
-	}
-}
-
 func TestFirstStageChatGPTWebCookieResponseUsesServiceRegion(t *testing.T) {
 	for _, tc := range []struct {
 		body string

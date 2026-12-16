@@ -138,7 +138,7 @@ speedtest:
   skip_if_dead: true
 
 # ------------------------------------------------------------------------------
-# 5. 流媒体、AI 解锁与 IP 情报检测配置（默认启用 10 项检测器）
+# 5. 流媒体、AI 解锁与 IP 情报检测配置（默认启用 8 项检测器）
 # 可运行 `node-checker -list-platforms` 查看完整内置平台清单
 # ------------------------------------------------------------------------------
 unlock:
@@ -167,8 +167,6 @@ unlock:
 
     # --- AI 平台 ---
     - "chatgpt_web"       # ChatGPT网页：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；两源国家冲突为 -；网页被403/验证/限流为 -(风控)；会话探测未完成但基础访问可达仍为 √
-    - "chatgpt_android"   # ChatGPT安卓：状态接口正常且地区有效为 √（可附地区码；不检查登录与设备完整性）；明确地区/IP限制为 ×
-    - "chatgpt_ios"       # ChatGPT_iOS：同安卓，健康+有效地区为 √；状态不明/验证/地区缺失或冲突为 -
     - "gemini"            # Gemini
     - "claude"           # Claude
 
@@ -243,6 +241,6 @@ output:
   unlocked_symbol: "√"
   locked_symbol: "×"
   # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"）。
-  # 仅展示 ChatGPT 三端 / Gemini / Netflix / Disney+ 等平台自身响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
+  # 仅展示 ChatGPT 网页 / Gemini / Netflix / Disney+ 等平台自身响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
   # 设为 false 可恢复只输出 √ / √(备注) / × / -。
   show_unlock_region: true
