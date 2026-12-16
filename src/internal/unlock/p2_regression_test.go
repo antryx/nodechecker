@@ -46,7 +46,7 @@ func TestP2EvaluateCleanIPModelWordBoundaries(t *testing.T) {
 				IP: "203.0.113.13", LandingCountry: "US", WHOISCountry: "US",
 				ASN: 64504, ASOrg: "Example ISP", OrgName: "Example ISP",
 				ReverseDNS: "mail.ac.example.com",
-				HasIPAPI: true, HasWHOIS: true,
+				HasIPAPI:   true, HasWHOIS: true,
 			},
 			forbidPrimary: TypeEducation,
 		},

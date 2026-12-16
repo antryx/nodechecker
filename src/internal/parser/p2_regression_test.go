@@ -106,8 +106,8 @@ func TestP2SurgeWSHeadersWithURLAndSemicolons(t *testing.T) {
 		t.Fatalf("User-Agent truncated: got %q want %q", hdrs["User-Agent"], wantUA)
 	}
 
-	parsed := parseHeadersValue("Host:example.com; User-Agent:Mozilla/5.0 (X11; Linux x86_64); X-Test:a;b")
-	if parsed["Host"] != "example.com" || parsed["User-Agent"] != "Mozilla/5.0 (X11; Linux x86_64)" || parsed["X-Test"] != "a;b" {
+	parsed, ok := parseHeadersValue("Host:example.com; User-Agent:Mozilla/5.0 (X11; Linux x86_64); X-Test:a;b").(map[string]any)
+	if !ok || parsed["Host"] != "example.com" || parsed["User-Agent"] != "Mozilla/5.0 (X11; Linux x86_64)" || parsed["X-Test"] != "a;b" {
 		t.Fatalf("unexpected semicolon header parse: %#v", parsed)
 	}
 }
