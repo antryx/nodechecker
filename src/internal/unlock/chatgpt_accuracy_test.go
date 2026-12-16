@@ -35,12 +35,6 @@ func chatGPTOKRoutes() map[string]chatGPTRoute {
 		"chatgpt.com/": {
 			code: 200, body: `<html><head><title>ChatGPT</title><script src="https://cdn.oaistatic.com/app.js"></script></head><body><div id="root"></div></body></html>`,
 		},
-		"android.chat.openai.com/public-api/mobile/server_status/v1": {
-			code: 200, body: `{"status":"ok"}`,
-		},
-		"ios.chat.openai.com/public-api/mobile/server_status/v1": {
-			code: 200, body: `{"status":"ok"}`,
-		},
 	}
 }
 
@@ -156,10 +150,38 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
 		},
 		{
-			name:       "foreign redirect with json body never counts as session pass",
+			name:       "foreign redirect with json body returns request error",
 			session:    chatGPTRoute{code: 302, body: `{}`, headers: map[string]string{"Location": "https://example.invalid/session"}},
 			home:       &chatGPTRoute{code: 200, body: chatGPTDocFallback},
-			wantStatus: StatusUnlocked, wantNote: "风控未验证", wantReason: "session_unverified",
+			wantStatus: StatusError, wantReason: "session_foreign_redirect", wantCategory: "请求失败",
+		},
+		{
+			name:       "home foreign redirect returns request error",
+			session:    chatGPTRoute{code: 404, body: `Not Found`},
+			home:       &chatGPTRoute{code: 302, body: ``, headers: map[string]string{"Location": "https://example.invalid/"}},
+			wantStatus: StatusError, wantReason: "session_foreign_redirect", wantCategory: "请求失败",
+		},
+		{
+			name:       "session relative redirect falls back to home document",
+			session:    chatGPTRoute{code: 302, body: ``, headers: map[string]string{"Location": "/api/auth/login"}},
+			wantStatus: StatusUnlocked, wantNote: "风控未验证", wantReason: "document_only",
+		},
+		{
+			name:       "session cf-mitigated header with empty title 403 is risk control",
+			session:    chatGPTRoute{code: 403, body: `<html></html>`, headers: map[string]string{"cf-mitigated": "challenge"}},
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+		},
+		{
+			name:       "home data-build shell passes as document_only",
+			session:    chatGPTRoute{code: 404, body: `Not Found`},
+			home:       &chatGPTRoute{code: 200, body: `<html data-build="prod-123"><head><title>ChatGPT: AI</title></head></html>`},
+			wantStatus: StatusUnlocked, wantNote: "风控未验证", wantReason: "document_only",
+		},
+		{
+			name:       "home cf-mitigated header overrides data-build html",
+			session:    chatGPTRoute{code: 404, body: `Not Found`},
+			home:       &chatGPTRoute{code: 200, body: `<html data-build="prod-123"><head><title>ChatGPT</title></head></html>`, headers: map[string]string{"cf-mitigated": "challenge"}},
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
 		},
 		{
 			name:       "endpoint drift with chatgpt home document is risk unverified",
@@ -179,10 +201,15 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			wantStatus: StatusError, wantReason: "rate_limited", wantCategory: "风控",
 		},
 		{
-			name:       "transient upstream failure keeps region support with explicit note",
+			name:       "transient upstream failure without home shell returns error",
 			session:    chatGPTRoute{code: 502, body: `Bad Gateway`},
 			home:       &chatGPTRoute{code: 200, body: chatGPTDocFallback},
-			wantStatus: StatusUnlocked, wantNote: "风控未验证", wantReason: "session_unverified",
+			wantStatus: StatusError, wantReason: "session_unverified", wantCategory: "证据不足",
+		},
+		{
+			name:       "transient upstream failure with valid home shell still unlocks",
+			session:    chatGPTRoute{code: 502, body: `Bad Gateway`},
+			wantStatus: StatusUnlocked, wantNote: "风控未验证", wantReason: "document_only",
 		},
 	}
 
@@ -258,89 +285,6 @@ func TestChatGPTWebRegionStillGatesSession(t *testing.T) {
 	}
 }
 
-func TestChatGPTMobileRequiresRegionAndLabelsTier(t *testing.T) {
-	for _, platform := range []struct {
-		name   string
-		host   string
-		detect func(context.Context, *SharedEnv) Result
-	}{
-		{"android", "android.chat.openai.com", detectChatGPTAndroid},
-		{"ios", "ios.chat.openai.com", detectChatGPTIOS},
-	} {
-		t.Run(platform.name+" healthy with region", func(t *testing.T) {
-			routes := chatGPTOKRoutes()
-			routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{code: 200, body: `{"country":"jp"}`}
-			routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: 200, body: "loc=JP\n"}
-			var mu sync.Mutex
-			var gotHeaders http.Header
-			env, cleanup := newChatGPTRouteEnv(t, routes, nil, func(r *http.Request) {
-				if strings.EqualFold(r.Host, platform.host) {
-					mu.Lock()
-					gotHeaders = r.Header.Clone()
-					mu.Unlock()
-				}
-			})
-			defer cleanup()
-			got := platform.detect(context.Background(), env)
-			if got.Status != StatusUnlocked || got.Note != "地区支持" || got.Region != "JP" || got.Reason != "mobile_region_ok" {
-				t.Fatalf("unexpected mobile tier: %+v", got)
-			}
-			if cell := got.FormatCell("√", "×"); cell != "√" {
-				t.Fatalf("cell=%q", cell)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if gotHeaders.Get("Origin") != "" || gotHeaders.Get("Referer") != "" {
-				t.Fatalf("native probe should not carry browser Origin/Referer: %v", gotHeaders)
-			}
-			if ua := gotHeaders.Get("User-Agent"); !strings.HasPrefix(ua, "ChatGPT/") || strings.Contains(ua, "Mozilla/") {
-				t.Fatalf("mixed webview UA should be replaced by native UA: %q", ua)
-			}
-			if platform.name == "android" && gotHeaders.Get("X-Requested-With") != "com.openai.chatgpt" {
-				t.Fatalf("android package header missing: %v", gotHeaders)
-			}
-			if platform.name == "ios" && gotHeaders.Get("X-Requested-With") == "com.openai.chatgpt" {
-				t.Fatalf("ios should not claim android package id: %v", gotHeaders)
-			}
-		})
-
-		t.Run(platform.name+" compliance blocked country locks", func(t *testing.T) {
-			routes := chatGPTOKRoutes()
-			routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{code: 200, body: `{"country":"RU"}`}
-			routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: 200, body: "loc=RU\n"}
-			env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-			defer cleanup()
-			got := platform.detect(context.Background(), env)
-			if got.Status != StatusLocked || got.Reason != "unsupported_region" {
-				t.Fatalf("compliance RU should lock mobile too: %+v", got)
-			}
-		})
-
-		t.Run(platform.name+" missing region never bare unlocked", func(t *testing.T) {
-			routes := chatGPTOKRoutes()
-			routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{code: 200, body: `{}`}
-			routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: 503, body: "unavailable"}
-			env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-			defer cleanup()
-			got := platform.detect(context.Background(), env)
-			if got.Status != StatusError || got.Reason != "missing_country" {
-				t.Fatalf("missing region must be unknown: %+v", got)
-			}
-		})
-
-		t.Run(platform.name+" explicit isp restriction locks", func(t *testing.T) {
-			routes := chatGPTOKRoutes()
-			routes[platform.host+"/public-api/mobile/server_status/v1"] = chatGPTRoute{code: 403, body: `{"error":"disallowed_isp"}`}
-			env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-			defer cleanup()
-			got := platform.detect(context.Background(), env)
-			if got.Status != StatusLocked || got.Reason != "ip_blocked" {
-				t.Fatalf("explicit disallowed_isp must lock: %+v", got)
-			}
-		})
-	}
-}
-
 func TestChatGPTSharedProbesSingleflight(t *testing.T) {
 	routes := chatGPTOKRoutes()
 	routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{code: 200, body: `{"country":"TW"}`}
@@ -349,8 +293,6 @@ func TestChatGPTSharedProbesSingleflight(t *testing.T) {
 		"api.openai.com/compliance/cookie_requirements",
 		"chatgpt.com/cdn-cgi/trace",
 		"chatgpt.com/api/auth/session",
-		"android.chat.openai.com/public-api/mobile/server_status/v1",
-		"ios.chat.openai.com/public-api/mobile/server_status/v1",
 	}
 	counts := make(map[string]*atomic.Int32, len(keys))
 	for _, k := range keys {
@@ -360,7 +302,7 @@ func TestChatGPTSharedProbesSingleflight(t *testing.T) {
 	defer cleanup()
 
 	detectors := []func(context.Context, *SharedEnv) Result{
-		detectChatGPTWeb, detectChatGPTAndroid, detectChatGPTIOS, detectChatGPTWeb,
+		detectChatGPTWeb, detectChatGPTWeb, detectChatGPTWeb,
 	}
 	results := make([]Result, len(detectors))
 	var wg sync.WaitGroup
@@ -497,5 +439,58 @@ func TestChatGPTTraceUnknownPlaceholderNotRegion(t *testing.T) {
 	got := detectChatGPTWeb(context.Background(), env)
 	if got.Status != StatusError || got.Reason != "missing_country" || got.Region == "XX" {
 		t.Fatalf("Cloudflare XX placeholder must not unlock: %+v", got)
+	}
+}
+
+func TestChatGPTComplianceCFMitigatedOverridesBlockText(t *testing.T) {
+	routes := chatGPTOKRoutes()
+	routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{
+		code:    http.StatusForbidden,
+		body:    `unsupported_country`,
+		headers: map[string]string{"cf-mitigated": "challenge"},
+	}
+	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
+	defer cleanup()
+	got := detectChatGPTWeb(context.Background(), env)
+	if got.Status != StatusError || got.Reason != "challenge_or_forbidden" {
+		t.Fatalf("cf-mitigated compliance must stay challenge_or_forbidden: %+v", got)
+	}
+}
+
+func TestChatGPTSessionTimeoutReturnsError(t *testing.T) {
+	routes := chatGPTOKRoutes()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := strings.ToLower(r.Host) + r.URL.Path
+		if key == "chatgpt.com/api/auth/session" {
+			select {
+			case <-time.After(500 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		rt, ok := routes[key]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(rt.code)
+		_, _ = io.WriteString(w, rt.body)
+	}))
+	defer srv.Close()
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr.DialContext = redirectToLocalServer(srv)
+	defer tr.CloseIdleConnections()
+	env := &SharedEnv{BaseTransport: tr}
+
+	// Pre-populate valid region so only session times out.
+	if reg := env.assessChatGPTRegion(context.Background()); reg.err != nil || reg.region != "US" {
+		t.Fatalf("unexpected region setup: %+v", reg)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	got := detectChatGPTWeb(ctx, env)
+	if got.Status != StatusError || got.Reason != "session_timeout" || got.UncertainCategory() != "超时" || got.FormatCellWithRegion("√", "×", true) != "-" {
+		t.Fatalf("session timeout must return StatusError '-': %+v cat=%q cell=%q", got, got.UncertainCategory(), got.FormatCellWithRegion("√", "×", true))
 	}
 }

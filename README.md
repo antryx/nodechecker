@@ -24,7 +24,7 @@ inputs:
 
 - **通用口径（1:1 与符号语义）**：
   - 一个来源输入 N 个节点，输出 N 行，原顺序保留；不可用节点和订阅中的提示节点也保留。不可用节点的地区及未检测的解锁列显示 `-`；平台请求出错也显示 `-`，`×` 表示检测判定未解锁。
-- **Claude**：Claude 若返回挑战页或缺少登录页标记则显示 `-`；
+- **Claude**：先探 `claude.ai/login`（带浏览器 TLS 指纹，官方多域名/多语言 `app-unavailable-in-region` 跳转直接判 `×`）；仅在遇 `cf-mitigated: challenge` 软风控或静态受限地区待复核时并发调用无凭据 `GET api.anthropic.com/v1/models` 与 `GET claude.ai/api/bootstrap` 交叉校验（`bootstrap` 返 `403` `permission_error` / `region_unavailable` 或 API 返 `403` `forbidden` / `Request not allowed` 判 `×`，API `401` 放行且无 `region_unavailable` 时显示纯 `√` + 国家码，内部备注 `风控未验证` 仅供诊断日志区分）；非验证页的 `403` 硬封锁、外跳或异常页显示 `-` 而不被 API 洗白；
 - **Gemini**：Gemini 先核对页面身份与页面政策地区（ISO-3）：页面明确给出 Gemini 专属不支持/不可用文案显示 `×`；支持地区（含 EU 功能标为 `false` 或缺失）显示 `√`；受限区候选或跨源冲突会结合同节点 `policies.google.com` 自识别国家、服务边缘国家与落地国交叉核验，主备正则多值、双页结论互斥或受限属性冲突显示 `-`（中国大陆官方仅 Workspace 开放，匿名判受限不代表 Workspace 账号不可登录），遇 `/sorry/`、429 或同意页跳转也显示 `-`；
 - **Disney+**：
   - Disney+ 并发使用桌面浏览器 TLS 请求 `www.disneyplus.com/`（同平台 `www`/`disneyplus.com`、`preview.disneyplus.com` 标准 HTTPS 手工至多 4 跳，读取上限 1 MiB）与匿名 `disney.api.edge.bamgrid.com/graph/v1/device/graphql` `registerDevice`（现行网页端主路径，全程不带账号、邮箱或密码）：只读精确路径 `extensions.sdk.session.inSupportedLocation`（严格 JSON 布尔）与 `location.countryCode`（兼容同级 `extensions.sdk.countryCode`），且判解锁还须同次响应实际签发匿名设备授权（`extensions.sdk.token.accessToken` 或 `data.registerDevice` 的 `token`/`grant`）；成立时以 `Bearer <accessToken>` 只读查询 `/v1/public/graphql` `globalization` 作旁证，普通旁证失败不抹杀已成立会话。
@@ -37,11 +37,11 @@ inputs:
 
 ## 结果与文件名
 
-默认启用 10 项检测：7 项媒体/AI 解锁检测，以及 `ip_native`、`ip_usage`、`ip_badges` 三项 IP 情报。默认 CSV 为 16 列；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
+默认启用 8 项检测：5 项媒体/AI 解锁检测，以及 `ip_native`、`ip_usage`、`ip_badges` 三项 IP 情报。默认 CSV 为 14 列；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
 
 三项 IP 情报始终独立输出。如果已知落地 IP，只采用报告该 IP 的自查来源；若落地 IP 未知且多个有效自查来源报告不同 IP，不按响应速度或多数票选取：核心归属、接入用途显示“未知”，IP 标签显示 `-`（未确认），诊断原因为 `ip_source_conflict`。仅一个来源成功时仍可使用该来源，无法保证它与其他服务访问所用出口相同；超时或失败的来源不构成冲突。
 
-`output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ CH`、`√ US`、`√(网页异常) IT`。注意 `地区支持`、`风控未验证`、`仅自制` 三个备注按设计不写进 CSV（Netflix 的「仅自制」在 CSV 里就是纯 `√ IT`），因此带括号的备注实际只会出现 `网页异常`（覆盖 ChatGPT 三端、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合））。`×`、`-`、`核心归属` 等直接取值列不变；Claude（取落地国或边缘 `loc`）等无独立访问者地区来源或未注明来源的结果保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不改变解锁判定。设为 `false` 可恢复只输出符号与备注。以上结论均不验证账号登录、订阅状态或实际播放。
+`output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ CH`、`√ US`、`√(网页异常) IT`。注意 `地区支持`、`风控未验证`、`仅自制` 三个备注按设计不写进 CSV（Netflix 的「仅自制」在 CSV 里就是纯 `√ IT`），因此带括号的备注实际只会出现 `网页异常`（覆盖 ChatGPT 网页、Claude 的 `bootstrap statsig` / `claude.ai` trace、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合））。`×`、`-`、`核心归属` 等直接取值列不变；无独立访问者地区来源或未注明来源的结果（包括旧版 `anthropic_api` 落地国回退）保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不改变解锁判定。设为 `false` 可恢复只输出符号与备注。以上结论均不验证账号登录、订阅状态或实际播放。
 
 订阅配置了 `source_names` 别名时，CSV 使用别名命名；没有别名时只用订阅域名，不包含链接路径或参数。同一次测试中域名或别名相同时会加 `_2`、`_3` 等编号。不同次运行即使在同一秒生成同名文件，也会在时间戳后追加 `_2`、`_3` 避免覆盖；分源导出使用硬链接原子发布，输出文件系统不支持硬链接时会安全报错而不会覆盖旧文件。Unix 新建 CSV 默认仅当前用户可读写（0600，受更严格 umask 约束）；如需共享，请自行调整权限。诊断日志只做尽力脱敏，仍可能包含节点名称、IP、SNI 或本机信息，分享前请检查。为防止 Excel/WPS 把恶意节点名当作公式，以 `=`、`+`、`-` 或 `@` 等开头的外部文本可能会添加单引号前缀（单独的 `-` 占位符不变）。
 

@@ -60,8 +60,8 @@ func TestActivePlatformIDsAllModeExcludesImplicitRisk(t *testing.T) {
 func TestRetainedPlatformCatalog(t *testing.T) {
 	want := map[string]bool{
 		"ip_native": true, "ip_usage": true, "ip_badges": true,
-		"chatgpt_web": true, "chatgpt_android": true, "chatgpt_ios": true,
-		"gemini": true, "claude": true,
+		"chatgpt_web": true,
+		"gemini":      true, "claude": true,
 		"netflix": true, "disney": true,
 	}
 	ids := AllPlatformIDs()
@@ -77,10 +77,10 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing platforms: %v", want)
 	}
-	if len(MediaPlatformIDs()) != 7 {
-		t.Fatal("expected 7 media/AI detectors")
+	if len(MediaPlatformIDs()) != 5 {
+		t.Fatal("expected 5 media/AI detectors")
 	}
-	for _, id := range []string{"copilot", "meta_ai", "steam", "youtube", "youtube_cdn", "tiktok", "bilibili_hkmctw", "bilibili_tw", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
+	for _, id := range []string{"chatgpt_android", "chatgpt_ios", "copilot", "meta_ai", "steam", "youtube", "youtube_cdn", "tiktok", "bilibili_hkmctw", "bilibili_tw", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
 		if _, ok := GetPlatform(id); ok {
 			t.Errorf("removed detector %q is still registered", id)
 		}

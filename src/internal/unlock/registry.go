@@ -86,13 +86,14 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 }
 
 // csvViewerRegion 仅接受「平台响应直接给出访问者国家」的来源，并归一为严格 ISO-2：
-//   - 接受：OpenAI 合规接口与 ChatGPT 服务边缘、Gemini 页面政策地区（ISO-3 精确转 ISO-2）、
+//   - 接受：OpenAI 合规接口与 ChatGPT 服务边缘、Claude bootstrap statsig / 服务边缘、Gemini 页面政策地区（ISO-3 精确转 ISO-2）、
 //     Netflix 页面请求国家或同源地区 URL、Disney+ BAM 匿名设备会话自报国家（含同次签发的匿名授权）。
-//   - 排除：未注明来源的历史结果、Claude API/网页（Region 取自落地国或边缘 loc）、
+//   - 排除：未注明来源的历史结果、旧版 Claude API 落地国（anthropic_api）、
 //     UK/XX/AN/LAX 等非严格 ISO 码。
 func (r Result) csvViewerRegion() string {
 	switch r.RegionSource {
 	case "openai_compliance", "chatgpt_trace",
+		"claude_bootstrap", "claude_trace",
 		"gemini_page",
 		"netflix_request_country", "netflix_country_name",
 		"netflix_originating_url", "netflix_final_url", "netflix_redirect",
@@ -163,15 +164,15 @@ func (r Result) UncertainCategory() string {
 // timeout / challenge / request_error / insufficient_evidence 四类。
 func normalizeUncertainReason(r Result) string {
 	switch r.Reason {
-	case "timeout":
+	case "timeout", "session_timeout":
 		return "timeout"
 	case "challenge", "bot_detected", "forbidden_ambiguous", "api_forbidden_ambiguous", "rate_limited", "challenge_or_forbidden", "soft_block_shell":
 		return "challenge"
-	case "request_error", "http_error", "foreign_redirect":
+	case "request_error", "http_error", "foreign_redirect", "session_request_error", "session_foreign_redirect":
 		return "request_error"
 	case "insufficient_evidence", "ip_source_conflict", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
 		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
-		"static_region", "static_region_inconclusive", "missing_country",
+		"static_region", "static_region_inconclusive", "missing_country", "session_unverified",
 		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
 		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon":
 		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
@@ -453,7 +454,8 @@ func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvid
 		e.googlePending = pending
 		e.googleMu.Unlock()
 
-		cli := e.NewClient(3)
+		// 使用桌面浏览器 TLS 指纹，减少部分出口下标准 Go TLS 失败而浏览器指纹成功（200）的差异。
+		cli := e.NewBrowserClient(3)
 		code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://policies.google.com/terms?hl=en-US", nil, nil, 512*1024)
 		ev := googleGeoEvidence{}
 		var geoErr error
@@ -724,7 +726,7 @@ func isTransientNetError(err error) bool {
 	return false
 }
 
-const defaultDesktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+const defaultDesktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
 
 // doRequestRead 发送 HTTP 请求并安全读取（自动解压 gzip/br 且限制最大读取字节数）
 func doRequestRead(
@@ -735,12 +737,24 @@ func doRequestRead(
 	reqBody io.Reader,
 	maxBytes int64,
 ) (statusCode int, body []byte, finalURL string, err error) {
+	statusCode, _, body, finalURL, err = doRequestReadHeaders(ctx, client, method, targetURL, headers, reqBody, maxBytes)
+	return statusCode, body, finalURL, err
+}
+
+func doRequestReadHeaders(
+	ctx context.Context,
+	client *http.Client,
+	method, targetURL string,
+	headers map[string]string,
+	reqBody io.Reader,
+	maxBytes int64,
+) (statusCode int, respHeader http.Header, body []byte, finalURL string, err error) {
 	if maxBytes <= 0 {
 		maxBytes = 256 * 1024
 	}
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, reqBody)
 	if err != nil {
-		return 0, nil, "", err
+		return 0, nil, nil, "", err
 	}
 	req.Header.Set("User-Agent", defaultDesktopUA)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8")
@@ -752,10 +766,11 @@ func doRequestRead(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, "", err
+		return 0, nil, nil, "", err
 	}
 	defer resp.Body.Close()
 
+	respHeader = resp.Header.Clone()
 	if resp.Request != nil && resp.Request.URL != nil {
 		finalURL = resp.Request.URL.String()
 	}
@@ -765,7 +780,7 @@ func doRequestRead(
 	case "gzip":
 		gz, gzErr := gzip.NewReader(resp.Body)
 		if gzErr != nil {
-			return resp.StatusCode, nil, finalURL, fmt.Errorf("gzip 解压失败: %w", gzErr)
+			return resp.StatusCode, respHeader, nil, finalURL, fmt.Errorf("gzip 解压失败: %w", gzErr)
 		}
 		defer gz.Close()
 		reader = gz
@@ -775,9 +790,9 @@ func doRequestRead(
 
 	data, readErr := io.ReadAll(io.LimitReader(reader, maxBytes))
 	if readErr != nil && !errors.Is(readErr, io.EOF) {
-		return resp.StatusCode, data, finalURL, readErr
+		return resp.StatusCode, respHeader, data, finalURL, readErr
 	}
-	return resp.StatusCode, data, finalURL, nil
+	return resp.StatusCode, respHeader, data, finalURL, nil
 }
 
 func fetchCFTraceLoc(ctx context.Context, client *http.Client, traceURL string) string {

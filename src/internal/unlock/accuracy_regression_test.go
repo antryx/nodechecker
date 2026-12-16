@@ -150,9 +150,9 @@ func TestAccuracyClaudeAPIFallback(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				// 按路径分流：API 探针打 /v1/messages，网页通道打 /login 与
+				// 按路径分流：API 探针打 /v1/models，网页通道打 /login 与
 				// /cdn-cgi/trace；web 用例的正文只在网页请求上返回。
-				if r.URL.Path == "/v1/messages" {
+				if r.URL.Path == "/v1/models" {
 					tc.api(w)
 					return
 				}
@@ -222,29 +222,41 @@ func TestAccuracyForeignRedirects(t *testing.T) {
 
 func TestAccuracyClaudeOfficialRegionRedirect(t *testing.T) {
 	for _, tc := range []struct {
-		name, target, body string
-		code               int
-		want               Status
+		name, target string
+		loginCode    int
+		loginBody    string
+		want         Status
+		wantTarget   bool
 	}{
-		{"official region page", "https://claude.com/app-unavailable-in-region", "App unavailable", 200, StatusLocked},
-		{"official path with query", "https://claude.com/app-unavailable-in-region?locale=en", "App unavailable", 200, StatusLocked},
-		{"unrelated marketing page", "https://claude.com/", "Claude login", 200, StatusError},
-		{"lookalike domain", "https://claude.com.example/app-unavailable-in-region", "App unavailable", 200, StatusError},
-		{"rate limit", "https://claude.com/app-unavailable-in-region", "rate limited", 429, StatusError},
-		{"challenge", "https://claude.com/app-unavailable-in-region", "Just a moment cf_chl", 403, StatusError},
+		{"official region page", "https://claude.com/app-unavailable-in-region", http.StatusFound, "", StatusLocked, false},
+		{"official path with query", "https://claude.com/app-unavailable-in-region?locale=en", http.StatusFound, "", StatusLocked, false},
+		{"official localized path", "https://claude.com/ja/app-unavailable-in-region", http.StatusFound, "", StatusLocked, false},
+		{"legacy anthropic domain", "https://www.anthropic.com/app-unavailable-in-region", http.StatusFound, "", StatusLocked, false},
+		{"unrelated marketing page", "https://claude.com/", http.StatusFound, "", StatusError, false},
+		{"lookalike domain", "https://claude.com.example/app-unavailable-in-region", http.StatusFound, "", StatusError, false},
+		{"direct rate limit", "", http.StatusTooManyRequests, "rate limited", StatusError, false},
+		{"direct challenge", "", http.StatusForbidden, "Just a moment cf_chl", StatusError, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var fetchedTarget bool
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Host == "claude.ai" && r.URL.Path == "/login" {
-					http.Redirect(w, r, tc.target, http.StatusFound)
-					return
-				}
 				if r.URL.Path == "/cdn-cgi/trace" {
 					_, _ = io.WriteString(w, "loc=US\n")
 					return
 				}
-				w.WriteHeader(tc.code)
-				_, _ = io.WriteString(w, tc.body)
+				if r.Host == "claude.ai" && r.URL.Path == "/login" {
+					if tc.target != "" {
+						http.Redirect(w, r, tc.target, tc.loginCode)
+						return
+					}
+					w.WriteHeader(tc.loginCode)
+					_, _ = io.WriteString(w, tc.loginBody)
+					return
+				}
+				if r.URL.Path != "/v1/models" && r.URL.Path != "/api/bootstrap" {
+					fetchedTarget = true
+				}
+				w.WriteHeader(http.StatusOK)
 			}))
 			defer srv.Close()
 			tr := srv.Client().Transport.(*http.Transport).Clone()
@@ -255,8 +267,291 @@ func TestAccuracyClaudeOfficialRegionRedirect(t *testing.T) {
 			if got.Status != tc.want {
 				t.Fatalf("got %+v want %v", got, tc.want)
 			}
+			if fetchedTarget != tc.wantTarget {
+				t.Fatalf("fetchedTarget=%v want %v", fetchedTarget, tc.wantTarget)
+			}
 		})
 	}
+}
+
+func TestAccuracyClaudeAPIFallbackAndRegionProvenance(t *testing.T) {
+	t.Run("request not allowed json locks", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cdn-cgi/trace":
+				_, _ = io.WriteString(w, "loc=HK\n")
+			case "/login":
+				w.Header().Set("cf-mitigated", "challenge")
+				w.WriteHeader(http.StatusForbidden)
+			case "/api/bootstrap":
+				_, _ = io.WriteString(w, `{"statsig":{"user":{"country":"HK"}}}`)
+			case "/v1/models":
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"type":"error","error":{"type":"forbidden","message":"Request not allowed"}}`)
+			}
+		}))
+		defer srv.Close()
+		tr := srv.Client().Transport.(*http.Transport).Clone()
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tr.DialContext = redirectToLocalServer(srv)
+		defer tr.CloseIdleConnections()
+		got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
+		if got.Status != StatusLocked || got.Reason != "api_region_or_ip_blocked" || got.Region != "HK" || got.RegionSource != "claude_bootstrap" {
+			t.Fatalf("unexpected locked result: %+v", got)
+		}
+	})
+
+	t.Run("web hard 403 not washed white by api 401", func(t *testing.T) {
+		var modelsCalled bool
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/cdn-cgi/trace":
+				_, _ = io.WriteString(w, "loc=US\n")
+			case "/login":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `<html><title>Attention Required!</title>Sorry, you have been blocked</html>`)
+			case "/v1/models":
+				modelsCalled = true
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		}))
+		defer srv.Close()
+		tr := srv.Client().Transport.(*http.Transport).Clone()
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tr.DialContext = redirectToLocalServer(srv)
+		defer tr.CloseIdleConnections()
+		got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr})
+		if got.Status != StatusError || got.Reason != "web_hard_blocked" || modelsCalled {
+			t.Fatalf("hard block must not wash white (modelsCalled=%v): %+v", modelsCalled, got)
+		}
+	})
+
+	t.Run("static blocked trace cross-checked with api and bootstrap", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			apiCode    int
+			apiBody    string
+			bootCC     string
+			wantStatus Status
+			wantReason string
+			wantCell   string
+		}{
+			{"api denies -> locked", http.StatusForbidden, `{"type":"error","error":{"type":"forbidden","message":"Request not allowed"}}`, "HK", StatusLocked, "api_region_or_ip_blocked", "×"},
+			{"bootstrap confirms allowed -> unlocked", http.StatusUnauthorized, `{"type":"error","error":{"type":"authentication_error"}}`, "US", StatusUnlocked, "bootstrap_region_allowed", "√ US"},
+			{"bootstrap still blocked -> conflict", http.StatusUnauthorized, `{"type":"error","error":{"type":"authentication_error"}}`, "HK", StatusError, "region_conflict", "-"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/cdn-cgi/trace":
+						_, _ = io.WriteString(w, "loc=HK\n")
+					case "/login":
+						_, _ = io.WriteString(w, "<title>Claude</title><form>Sign in</form>")
+					case "/api/bootstrap":
+						_, _ = io.WriteString(w, `{"statsig":{"user":{"country":"`+tc.bootCC+`"}}}`)
+					case "/v1/models":
+						w.WriteHeader(tc.apiCode)
+						_, _ = io.WriteString(w, tc.apiBody)
+					}
+				}))
+				defer srv.Close()
+				tr := srv.Client().Transport.(*http.Transport).Clone()
+				tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+				tr.DialContext = redirectToLocalServer(srv)
+				defer tr.CloseIdleConnections()
+				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr})
+				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.FormatCellWithRegion("√", "×", true) != tc.wantCell {
+					t.Fatalf("got %+v cell=%q; want status=%v reason=%q cell=%q", got, got.FormatCellWithRegion("√", "×", true), tc.wantStatus, tc.wantReason, tc.wantCell)
+				}
+			})
+		}
+	})
+
+	t.Run("challenge provenance prefers bootstrap then trace then empty", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			trace   string
+			bootCC  string
+			wantCC  string
+			wantSrc string
+			cell    string
+		}{
+			{"bootstrap wins", "loc=US\n", "JP", "JP", "claude_bootstrap", "√ JP"},
+			{"trace fallback", "loc=DE\n", "", "DE", "claude_trace", "√ DE"},
+			{"landing never faked", "loc=XX\n", "", "", "", "√"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/cdn-cgi/trace":
+						_, _ = io.WriteString(w, tc.trace)
+					case "/login":
+						w.Header().Set("cf-mitigated", "challenge")
+						w.WriteHeader(http.StatusForbidden)
+					case "/api/bootstrap":
+						if tc.bootCC != "" {
+							_, _ = io.WriteString(w, `{"statsig":{"user":{"country":"`+tc.bootCC+`"}}}`)
+							return
+						}
+						w.WriteHeader(http.StatusForbidden)
+					case "/v1/models":
+						w.WriteHeader(http.StatusUnauthorized)
+					}
+				}))
+				defer srv.Close()
+				tr := srv.Client().Transport.(*http.Transport).Clone()
+				tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+				tr.DialContext = redirectToLocalServer(srv)
+				defer tr.CloseIdleConnections()
+				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "IT"})
+				if got.Status != StatusUnlocked || got.Region != tc.wantCC || got.RegionSource != tc.wantSrc || got.FormatCellWithRegion("√", "×", true) != tc.cell {
+					t.Fatalf("got %+v cell=%q", got, got.FormatCellWithRegion("√", "×", true))
+				}
+			})
+		}
+	})
+
+	t.Run("bootstrap 403 region_unavailable", func(t *testing.T) {
+		const bootBlockedBody = `{"type":"error","error":{"type":"permission_error","message":"Claude isn't available in your region.","details":{"error_code":"region_unavailable","error_visibility":"user_facing","action":"contact_support"}}}`
+		for _, tc := range []struct {
+			name       string
+			loginCode  int
+			loginCF    string
+			loginBody  string
+			trace      string
+			bootCF     string
+			bootBody   string
+			apiCode    int
+			apiBody    string
+			wantStatus Status
+			wantReason string
+			wantRegion string
+			wantSrc    string
+			wantCell   string
+		}{
+			{
+				name:       "challenge + bootstrap region_unavailable overrides api 401",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=HK\n",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusUnauthorized,
+				apiBody:    `{"type":"error","error":{"type":"authentication_error"}}`,
+				wantStatus: StatusLocked,
+				wantReason: "bootstrap_region_blocked",
+				wantRegion: "HK",
+				wantSrc:    "claude_trace",
+				wantCell:   "×",
+			},
+			{
+				name:       "challenge + bootstrap region_unavailable settles api error",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=HK\n",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusTooManyRequests,
+				wantStatus: StatusLocked,
+				wantReason: "bootstrap_region_blocked",
+				wantRegion: "HK",
+				wantSrc:    "claude_trace",
+				wantCell:   "×",
+			},
+			{
+				name:       "challenge + bootstrap region_unavailable with api 403",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=HK\n",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusForbidden,
+				apiBody:    `{"type":"error","error":{"type":"forbidden","message":"Request not allowed"}}`,
+				wantStatus: StatusLocked,
+				wantReason: "bootstrap_region_blocked",
+				wantRegion: "HK",
+				wantSrc:    "claude_trace",
+				wantCell:   "×",
+			},
+			{
+				name:       "static blocked trace + bootstrap region_unavailable locks even on api 401",
+				loginCode:  http.StatusOK,
+				loginBody:  "<title>Claude</title><form>Sign in</form>",
+				trace:      "loc=HK\n",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusUnauthorized,
+				apiBody:    `{"type":"error","error":{"type":"authentication_error"}}`,
+				wantStatus: StatusLocked,
+				wantReason: "bootstrap_region_blocked",
+				wantRegion: "HK",
+				wantSrc:    "claude_trace",
+				wantCell:   "×",
+			},
+			{
+				name:       "bootstrap region_unavailable with cf-mitigated ignored",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=US\n",
+				bootCF:     "challenge",
+				bootBody:   bootBlockedBody,
+				apiCode:    http.StatusUnauthorized,
+				apiBody:    `{"type":"error","error":{"type":"authentication_error"}}`,
+				wantStatus: StatusUnlocked,
+				wantReason: "api_region_allowed",
+				wantRegion: "US",
+				wantSrc:    "claude_trace",
+				wantCell:   "√ US",
+			},
+			{
+				name:       "bootstrap other permission_error code ignored",
+				loginCode:  http.StatusForbidden,
+				loginCF:    "challenge",
+				trace:      "loc=US\n",
+				bootBody:   `{"type":"error","error":{"type":"permission_error","message":"Denied","details":{"error_code":"account_disabled"}}}`,
+				apiCode:    http.StatusUnauthorized,
+				apiBody:    `{"type":"error","error":{"type":"authentication_error"}}`,
+				wantStatus: StatusUnlocked,
+				wantReason: "api_region_allowed",
+				wantRegion: "US",
+				wantSrc:    "claude_trace",
+				wantCell:   "√ US",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/cdn-cgi/trace":
+						_, _ = io.WriteString(w, tc.trace)
+					case "/login":
+						if tc.loginCF != "" {
+							w.Header().Set("cf-mitigated", tc.loginCF)
+						}
+						w.WriteHeader(tc.loginCode)
+						_, _ = io.WriteString(w, tc.loginBody)
+					case "/api/bootstrap":
+						w.Header().Set("Content-Type", "application/json")
+						if tc.bootCF != "" {
+							w.Header().Set("cf-mitigated", tc.bootCF)
+						}
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = io.WriteString(w, tc.bootBody)
+					case "/v1/models":
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.apiCode)
+						_, _ = io.WriteString(w, tc.apiBody)
+					}
+				}))
+				defer srv.Close()
+				tr := srv.Client().Transport.(*http.Transport).Clone()
+				tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+				tr.DialContext = redirectToLocalServer(srv)
+				defer tr.CloseIdleConnections()
+				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
+				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.Region != tc.wantRegion || got.RegionSource != tc.wantSrc || got.FormatCellWithRegion("√", "×", true) != tc.wantCell {
+					t.Fatalf("got %+v cell=%q; want status=%v reason=%q region=%q src=%q cell=%q",
+						got, got.FormatCellWithRegion("√", "×", true), tc.wantStatus, tc.wantReason, tc.wantRegion, tc.wantSrc, tc.wantCell)
+				}
+			})
+		}
+	})
 }
 
 func TestChatGPTWebComplianceBlockedCountryLocked(t *testing.T) {
@@ -309,21 +604,24 @@ func TestUncertainCategoryNormalization(t *testing.T) {
 func TestClaudeRedirectPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		target string
-		allow  bool
+		want   error
 	}{
-		{"https://claude.ai/login", true},
-		{"https://claude.com/app-unavailable-in-region?locale=en", true},
-		{"https://claude.com/other", false},
-		{"https://claude.ai.evil.example/login", false},
-		{"http://claude.ai/login", false},
-		{"https://claude.ai:8443/login", false},
+		{"https://claude.ai/login", nil},
+		{"https://claude.com/app-unavailable-in-region?locale=en", errClaudeRegionRedirect},
+		{"https://claude.com/ja/app-unavailable-in-region", errClaudeRegionRedirect},
+		{"https://www.anthropic.com/app-unavailable-in-region", errClaudeRegionRedirect},
+		{"https://claude.com/other", http.ErrUseLastResponse},
+		{"https://claude.com.example/app-unavailable-in-region", http.ErrUseLastResponse},
+		{"https://claude.ai.evil.example/login", http.ErrUseLastResponse},
+		{"http://claude.ai/login", http.ErrUseLastResponse},
+		{"https://claude.ai:8443/login", http.ErrUseLastResponse},
 	} {
 		req, err := http.NewRequest(http.MethodGet, tc.target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := claudeRedirectPolicy(req, []*http.Request{{}}); (got == nil) != tc.allow {
-			t.Errorf("%s: %v", tc.target, got)
+		if got := claudeRedirectPolicy(req, []*http.Request{{}}); !errors.Is(got, tc.want) {
+			t.Errorf("%s: got %v want %v", tc.target, got, tc.want)
 		}
 	}
 }

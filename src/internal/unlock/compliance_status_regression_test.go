@@ -26,10 +26,6 @@ func TestChatGPTComplianceRateLimitAndChallengeOverrideBlockMarkers(t *testing.T
 			if web.locked || !web.blocked {
 				t.Errorf("web: ambiguous response classified as locked: %+v", web)
 			}
-			mobile := chatGPTMobileEvidence(tc.code, []byte(tc.body))
-			if mobile == nil || mobile.Status != StatusError {
-				t.Errorf("mobile: ambiguous response classified as locked: %+v", mobile)
-			}
 		})
 	}
 }

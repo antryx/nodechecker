@@ -437,20 +437,20 @@ func TestGeminiEarlyStopDoesNotWaitForSlowSecondaryPage(t *testing.T) {
 			close(slowStarted)
 			select {
 			case <-r.Context().Done():
-			case <-time.After(4 * time.Second):
+			case <-time.After(5 * time.Second):
 				t.Errorf("root page was not canceled after grace window")
 			}
 		},
 	})
 	defer cleanup()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	start := time.Now()
 	got := detectGemini(ctx, env)
 	if got.Status != StatusUnlocked || got.Region != "ITA" {
 		t.Fatalf("unexpected result: %+v", got)
 	}
-	if elapsed := time.Since(start); elapsed > 2500*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 2800*time.Millisecond {
 		t.Fatalf("took %v; grace window should bound slow secondary page", elapsed)
 	}
 	select {
@@ -459,6 +459,32 @@ func TestGeminiEarlyStopDoesNotWaitForSlowSecondaryPage(t *testing.T) {
 	}
 	if !strings.Contains(got.Evidence, "root:skipped") {
 		t.Fatalf("canceled secondary page should be skipped in diag: %s", got.Evidence)
+	}
+}
+
+func TestGeminiGraceWindowWaitsForSlowerAppBlock(t *testing.T) {
+	env, cleanup := geminiTestEnv(t, geminiTestRoutes{
+		landing:  "US",
+		policies: policiesBody("USA"),
+		gemini: func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/app" {
+				select {
+				case <-time.After(600 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+				_, _ = io.WriteString(w, geminiTestDoc("<h1>Gemini isn't available in your country.</h1>"))
+				return
+			}
+			_, _ = io.WriteString(w, geminiShellDoc("USA", "true", "true"))
+		},
+	})
+	defer cleanup()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	got := detectGemini(ctx, env)
+	if got.Status != StatusLocked || got.Reason != "policy_region_blocked" {
+		t.Fatalf("grace window should allow slower /app block to win, got %+v", got)
 	}
 }
 
