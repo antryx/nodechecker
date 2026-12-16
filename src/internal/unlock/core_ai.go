@@ -1402,6 +1402,7 @@ func applyClaudeRegion(r *Result, bootstrapCC, traceLoc string) {
 // probeClaudeBootstrap 读取 Anthropic 后端 /api/bootstrap：
 //   - HTTP 200 JSON 提取 statsig.user.country 作为地区来源增强；
 //   - HTTP 403 且含结构化 permission_error / region_unavailable（无 cf-mitigated）作为明确锁区证据。
+//
 // 其余情况或失败均返回空结构，不影响主判定。
 func probeClaudeBootstrap(ctx context.Context, env *SharedEnv) claudeBootstrapResult {
 	cli := env.NewClient(0)
