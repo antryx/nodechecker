@@ -343,8 +343,8 @@ func TestSplitSubdirBlocksTraversalAndAllowsSafeNested(t *testing.T) {
 		"bad\x00dir",
 		"bad*dir",
 	}
-	for _, subdir := range bad {
-		t.Run("reject_"+subdir, func(t *testing.T) {
+	for i, subdir := range bad {
+		t.Run(fmt.Sprintf("reject_%d", i), func(t *testing.T) {
 			for _, tmpl := range []string{
 				filepath.Join(outDir, "result.csv"),
 				filepath.Join(outDir, "{source}", "result.csv"),
@@ -362,21 +362,26 @@ func TestSplitSubdirBlocksTraversalAndAllowsSafeNested(t *testing.T) {
 		})
 	}
 
-	// 合法嵌套相对子目录应正常工作，且文件位于 outDir 下。
+	// 合法嵌套相对子目录应正常工作，且文件位于 outDir 下（同时覆盖含 {source} 的目录模板）。
 	for _, good := range []string{"batch1", "2026/daily", "reports/"} {
-		cfg := config.DefaultConfig()
-		cfg.Output.CSVFile = filepath.Join(outDir, "result.csv")
-		cfg.Output.SplitSubdir = good
-		res, err := WriteSplitBySource(cfg, groups, reports)
-		if err != nil {
-			t.Fatalf("SplitSubdir=%q 应被允许，实际报错: %v", good, err)
-		}
-		if len(res.Files) != 1 || res.Files[0].Err != nil {
-			t.Fatalf("SplitSubdir=%q 导出失败: %+v", good, res)
-		}
-		rel, rerr := filepath.Rel(outDir, res.Files[0].Path)
-		if rerr != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-			t.Fatalf("导出文件越界: path=%q outDir=%q rel=%q err=%v", res.Files[0].Path, outDir, rel, rerr)
+		for _, tmpl := range []string{
+			filepath.Join(outDir, "result.csv"),
+			filepath.Join(outDir, "{source}", "result.csv"),
+		} {
+			cfg := config.DefaultConfig()
+			cfg.Output.CSVFile = tmpl
+			cfg.Output.SplitSubdir = good
+			res, err := WriteSplitBySource(cfg, groups, reports)
+			if err != nil {
+				t.Fatalf("SplitSubdir=%q tmpl=%q 应被允许，实际报错: %v", good, tmpl, err)
+			}
+			if len(res.Files) != 1 || res.Files[0].Err != nil {
+				t.Fatalf("SplitSubdir=%q tmpl=%q 导出失败: %+v", good, tmpl, res)
+			}
+			rel, rerr := filepath.Rel(outDir, res.Files[0].Path)
+			if rerr != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+				t.Fatalf("导出文件越界: path=%q outDir=%q rel=%q err=%v", res.Files[0].Path, outDir, rel, rerr)
+			}
 		}
 	}
 }
