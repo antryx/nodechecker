@@ -28,6 +28,7 @@ import (
 	"github.com/antryx/nodechecker/internal/debuglog"
 	"github.com/antryx/nodechecker/internal/kernellog"
 	"github.com/antryx/nodechecker/internal/parser"
+	"github.com/antryx/nodechecker/internal/preflight"
 	"github.com/antryx/nodechecker/internal/proxyclient"
 	"github.com/antryx/nodechecker/internal/unlock"
 )
@@ -70,12 +71,14 @@ type ProgressFunc func(done, total int, report NodeReport)
 
 // Runner 批量节点检测调度器
 type Runner struct {
-	cfg      *config.Config
-	bucket   *ratelimit.Bucket
-	speedSem chan struct{}
-	sink     *debuglog.Sink
-	debug    bool
-	reused   atomic.Int64 // 因「配置完全相同」而复用检测结果的行数（1:1 输出，但不是逐行拨号）
+	cfg            *config.Config
+	bucket         *ratelimit.Bucket
+	heavySem       chan struct{}
+	speedSem       chan struct{}
+	preflightHints preflight.Hints
+	sink           *debuglog.Sink
+	debug          bool
+	reused         atomic.Int64 // 因「配置完全相同」而复用检测结果的行数（1:1 输出，但不是逐行拨号）
 }
 
 // ReusedRowCount 返回本次运行里复用了别人检测结果的行数（0 表示每行都独立拨号）。
@@ -87,6 +90,11 @@ func (r *Runner) ReusedRowCount() int {
 func (r *Runner) SetDiagnostics(sink *debuglog.Sink, debug bool) {
 	r.sink = sink
 	r.debug = debug
+}
+
+// SetPreflightHints 注入预检阶段得到的不可达/DNS无结果域名提示（不直接判死，仅减少冗余备用探测）。
+func (r *Runner) SetPreflightHints(h preflight.Hints) {
+	r.preflightHints = h
 }
 
 // NewRunner 创建检测调度器
@@ -103,6 +111,7 @@ func NewRunner(cfg *config.Config) *Runner {
 	return &Runner{
 		cfg:      cfg,
 		bucket:   bucket,
+		heavySem: make(chan struct{}, max(cfg.Network.Concurrent, 1)),
 		speedSem: make(chan struct{}, max(cfg.Network.SpeedConcurrent, 1)),
 	}
 }
@@ -127,7 +136,14 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 	// 注意：这里只复用「同时存在」的行，不去重、不删行；ParseError 行与无法序列化的配置一律各自检测。
 	groups := groupIdenticalEntries(entries)
 	nodeHosts := collectNodeDomainHosts(entries)
-	workerCount := min(max(r.cfg.Network.Concurrent, 1), len(groups))
+	baseConcurrent := max(r.cfg.Network.Concurrent, 1)
+	probeWorkers := baseConcurrent
+	if baseConcurrent >= 4 {
+		// 冷启动探活阶段允许更高并发（默认 12 → 36），避免大量死节点占满并发位拖慢存活节点；
+		// 通过探活后的 RTT 采样 / 落地识别 / 解锁阶段仍严格受 heavySem（cap=concurrent）限制。
+		probeWorkers = min(baseConcurrent*3, 36)
+	}
+	workerCount := min(probeWorkers, len(groups))
 	jobCh := make(chan int, len(groups))
 	for gid := range len(groups) {
 		jobCh <- gid
@@ -420,181 +436,246 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		rep.Type = strings.ToLower(pClient.Proxy.Type().String())
 	}
 
-	// 阶段 1：测量冷启动 TTFB + 多轮复用连接 RTT / P95 分位数
-	latStart := time.Now()
+	// 阶段 1a：轻量冷启动探活（不占用 heavySem，使死节点快速排空）
+	var (
+		latHTTPCli  *http.Client
+		latTarget   string
+		coldElapsed time.Duration
+		coldStart   time.Time
+	)
 	if r.cfg.Latency.Enabled {
+		coldStart = time.Now()
 		latCtx, cancelLat := budget.context(ctx)
-		r.measureLatencySuite(latCtx, pClient, &rep)
+		latHTTPCli, latTarget, _ = r.probeColdConnect(latCtx, pClient, &rep)
 		cancelLat()
-		budget.settle(time.Since(latStart))
+		coldElapsed = time.Since(coldStart)
+		budget.settle(coldElapsed)
 		// 预算在冷启动探测期间就耗尽（只有把预算配得比两次探测超时还短才会发生）：
 		// 这是「没测完」，不能报成「节点不可达」，也不该触发不可达重测。
 		if budget.exhausted() && !rep.Alive && rep.FailureKind == "network" {
 			rep.ErrorMsg = "单节点总预算耗尽（node_timeout_sec），延迟探测未完成"
 			rep.FailureKind = "budget"
 		}
-		addStage(tr, "阶段1 延迟采样（TTFB / P95）", latStart, rep.Alive, stage1Detail(&rep))
 		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
+			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
 			return rep
 		}
-		if (rep.Alive || rep.FailureKind == "budget") && budget.markTruncated(&rep, "延迟采样", tr, latStart) {
+		if (rep.Alive || rep.FailureKind == "budget") && budget.exhausted() {
+			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
+			budget.markTruncated(&rep, "延迟采样", tr, coldStart)
 			return rep
 		}
 	}
 
-	// 阶段 2：识别落地 IP 与国家/地区码
-	geoStart := time.Now()
-	geoCtx, cancelGeo := budget.context(ctx)
-	ip, country := r.detectLandingGeo(geoCtx, pClient)
-	cancelGeo()
-	rep.LandingIP = ip
-	if country != "" {
-		rep.Region = country
-	}
-	if country != "" || (!r.cfg.Latency.Enabled && ip != "") {
-		rep.Alive = true
-	}
-	budget.settle(time.Since(geoStart))
-	addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
-	if budget.exhausted() {
-		if !rep.Alive {
-			rep.FailureKind = "budget"
-			rep.ErrorMsg = "单节点总预算耗尽，落地识别未完成"
-		}
-		budget.markTruncated(&rep, "落地识别", tr, geoStart)
-		return rep
-	}
-
-	// 关闭延迟检测时，单凭 IP 服务失败不能认定节点不可达。
-	// 启用 skip_if_dead 且尚无连通证据时，用主/备用探测地址做轻量连通检查，
-	// 不记录延迟数值；两者失败才按现有延迟探测策略跳过后续阶段。
-	if !r.cfg.Latency.Enabled && !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
-		start := time.Now()
-		probeCtx, cancelProbe := budget.context(ctx)
-		timeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
-		cli := pClient.HTTPClient(timeout, 3)
-		first := probeHTTPOnceTimed(probeCtx, cli, r.cfg.Latency.ProbeURL, timeout, false)
-		ok := first.OK
-		if !ok && probeCtx.Err() == nil {
-			fallback := r.cfg.Latency.FallbackProbeURL
-			if fallback == "" {
-				fallback = r.cfg.Latency.ProbeURL
+	// 进入重阶段（Keep-Alive RTT 采样 → 落地识别 → 解锁检测）：严格受 concurrent 并发位限制，
+	// 排队时间不计入单节点预算，且在进入阶段 4 测速前释放 heavySem。
+	earlyExit := false
+	releaseHeavy := func() {}
+	if r.heavySem != nil {
+		select {
+		case r.heavySem <- struct{}{}:
+			releaseHeavy = func() { <-r.heavySem }
+		case <-ctx.Done():
+			if r.cfg.Latency.Enabled {
+				addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
 			}
-			ok = probeHTTPOnceTimed(probeCtx, cli, fallback, timeout, false).OK
+			if !rep.Alive {
+				rep.FailureKind = "cancelled"
+				rep.ErrorMsg = "任务已取消"
+			}
+			return rep
 		}
-		cancelProbe()
-		budget.settle(time.Since(start))
-		rep.Alive = ok
-		addStage(tr, "连通性确认（未采样延迟）", start, ok, "落地识别未成功，使用主/备用探测地址确认")
+	}
+
+	func() {
+		defer releaseHeavy()
+
+		// 阶段 1b：Keep-Alive 连续 RTT 采样（P95）
+		if r.cfg.Latency.Enabled && rep.Alive && latHTTPCli != nil {
+			rttStart := time.Now()
+			rttCtx, cancelRTT := budget.context(ctx)
+			r.sampleKeepAliveRTT(rttCtx, latHTTPCli, latTarget, &rep)
+			cancelRTT()
+			rttElapsed := time.Since(rttStart)
+			budget.settle(rttElapsed)
+			if tr != nil {
+				tr.Stages = append(tr.Stages, debuglog.Stage{
+					Name:    "阶段1 延迟采样（TTFB / P95）",
+					Elapsed: roundMs(coldElapsed + rttElapsed),
+					OK:      rep.Alive,
+					Detail:  stage1Detail(&rep),
+				})
+			}
+			if budget.markTruncated(&rep, "延迟采样", tr, rttStart) {
+				earlyExit = true
+				return
+			}
+		} else if r.cfg.Latency.Enabled {
+			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
+		}
+
+		// 阶段 2：识别落地 IP 与国家/地区码
+		geoStart := time.Now()
+		geoCtx, cancelGeo := budget.context(ctx)
+		ip, country := r.detectLandingGeo(geoCtx, pClient)
+		cancelGeo()
+		rep.LandingIP = ip
+		if country != "" {
+			rep.Region = country
+		}
+		if country != "" || (!r.cfg.Latency.Enabled && ip != "") {
+			rep.Alive = true
+		}
+		budget.settle(time.Since(geoStart))
+		addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
 		if budget.exhausted() {
-			if !ok {
+			if !rep.Alive {
 				rep.FailureKind = "budget"
-				rep.ErrorMsg = "单节点总预算耗尽，连通性确认未完成"
+				rep.ErrorMsg = "单节点总预算耗尽，落地识别未完成"
 			}
-			budget.markTruncated(&rep, "连通性确认", tr, start)
-			return rep
+			budget.markTruncated(&rep, "落地识别", tr, geoStart)
+			earlyExit = true
+			return
 		}
-		if ctx.Err() != nil {
-			rep.FailureKind = "cancelled"
-			rep.ErrorMsg = "任务已取消"
-			return rep
-		}
-		if !ok {
-			rep.FailureKind = "network"
-			rep.ErrorMsg = first.Err
-			if rep.ErrorMsg == "" {
-				rep.ErrorMsg = "连通性确认失败"
-			}
-			return rep
-		}
-	}
 
-	// 阶段 3：流媒体与 AI 多平台并发解锁检测
-	platformIDs := ActivePlatformIDs(r.cfg)
-	if len(platformIDs) > 0 && (rep.Alive || !r.cfg.Latency.Enabled || !r.cfg.SpeedTest.SkipIfDead) {
-		unlockStart := time.Now()
-		unlockCtx, cancelUnlock := budget.context(ctx)
-		env := &unlock.SharedEnv{
-			BaseTransport:  pClient.Transport,
-			RootCtx:        unlockCtx,
-			LandingIP:      rep.LandingIP,
-			LandingCountry: country,
-			IPApiURL:       r.cfg.Unlock.IPApiURL,
-			IPHTTPSURL:     r.cfg.Unlock.IPHTTPSURL,
+		// 关闭延迟检测时，单凭 IP 服务失败不能认定节点不可达。
+		// 启用 skip_if_dead 且尚无连通证据时，用主/备用探测地址做轻量连通检查，
+		// 不记录延迟数值；两者失败才按现有延迟探测策略跳过后续阶段。
+		if !r.cfg.Latency.Enabled && !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
+			start := time.Now()
+			probeCtx, cancelProbe := budget.context(ctx)
+			timeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+			cli := pClient.HTTPClient(timeout, 3)
+			first := probeHTTPOnceTimed(probeCtx, cli, r.cfg.Latency.ProbeURL, timeout, false)
+			ok := first.OK
+			if !ok && probeCtx.Err() == nil && !r.shouldSkipFallbackProbe(rep.Type, rep.Server, first.Err) {
+				fallback := r.cfg.Latency.FallbackProbeURL
+				if fallback == "" {
+					fallback = r.cfg.Latency.ProbeURL
+				}
+				ok = probeHTTPOnceTimed(probeCtx, cli, fallback, timeout, false).OK
+			}
+			cancelProbe()
+			budget.settle(time.Since(start))
+			rep.Alive = ok
+			addStage(tr, "连通性确认（未采样延迟）", start, ok, "落地识别未成功，使用主/备用探测地址确认")
+			if budget.exhausted() {
+				if !ok {
+					rep.FailureKind = "budget"
+					rep.ErrorMsg = "单节点总预算耗尽，连通性确认未完成"
+				}
+				budget.markTruncated(&rep, "连通性确认", tr, start)
+				earlyExit = true
+				return
+			}
+			if ctx.Err() != nil {
+				rep.FailureKind = "cancelled"
+				rep.ErrorMsg = "任务已取消"
+				earlyExit = true
+				return
+			}
+			if !ok {
+				rep.FailureKind = "network"
+				rep.ErrorMsg = first.Err
+				if rep.ErrorMsg == "" {
+					rep.ErrorMsg = "连通性确认失败"
+				}
+				earlyExit = true
+				return
+			}
 		}
-		if tr != nil {
-			// 单 goroutine 写入，尚未进入并发 trace 回调
-			tr.LandingCountry = country
-		}
-		var traceMu sync.Mutex
-		rep.Unlocks = unlock.RunAllTraced(
-			unlockCtx,
-			env,
-			platformIDs,
-			r.cfg.Unlock.Concurrent,
-			r.cfg.Unlock.TimeoutSec,
-			r.cfg.Unlock.Retries,
-			func(res unlock.Result, elapsed time.Duration) {
-				if tr == nil {
-					return
-				}
-				errMsg := ""
-				if res.Err != nil {
-					errMsg = res.Err.Error()
-				}
-				statusText := "未知"
-				switch res.Outcome() {
-				case "unlocked":
-					statusText = "解锁"
-				case "observed":
-					statusText = "已获取"
-				case "restricted":
-					statusText = "锁定"
-				case "network_error":
-					statusText = "网络错误"
-				case "skipped":
-					statusText = "未检测"
-				}
-				line := debuglog.UnlockTraceLine{
-					Platform:     res.PlatformID,
-					Column:       res.ColumnName,
-					Status:       statusText,
-					Outcome:      res.Outcome(),
-					Reason:       res.Reason,
-					Evidence:     res.Evidence,
-					RegionSource: res.RegionSource,
-					Region:       res.Region,
-					PageRegion:   res.PageRegion,
-					Note:         res.Note,
-					Error:        errMsg,
-					ElapsedMs:    float64(elapsed.Microseconds()) / 1000,
-				}
-				traceMu.Lock()
-				replaced := false
-				for i := range tr.Unlock {
-					if tr.Unlock[i].Platform == res.PlatformID {
-						if !isWeakUnlockResult(res) || tr.Unlock[i].Outcome == "unknown" || tr.Unlock[i].Outcome == "network_error" || tr.Unlock[i].Outcome == "skipped" {
-							tr.Unlock[i] = line
-						}
-						replaced = true
-						break
+
+		// 阶段 3：流媒体与 AI 多平台并发解锁检测
+		platformIDs := ActivePlatformIDs(r.cfg)
+		if len(platformIDs) > 0 && (rep.Alive || !r.cfg.Latency.Enabled || !r.cfg.SpeedTest.SkipIfDead) {
+			unlockStart := time.Now()
+			unlockCtx, cancelUnlock := budget.context(ctx)
+			env := &unlock.SharedEnv{
+				BaseTransport:  pClient.Transport,
+				RootCtx:        unlockCtx,
+				LandingIP:      rep.LandingIP,
+				LandingCountry: country,
+				IPApiURL:       r.cfg.Unlock.IPApiURL,
+				IPHTTPSURL:     r.cfg.Unlock.IPHTTPSURL,
+			}
+			if tr != nil {
+				// 单 goroutine 写入，尚未进入并发 trace 回调
+				tr.LandingCountry = country
+			}
+			var traceMu sync.Mutex
+			rep.Unlocks = unlock.RunAllTraced(
+				unlockCtx,
+				env,
+				platformIDs,
+				r.cfg.Unlock.Concurrent,
+				r.cfg.Unlock.TimeoutSec,
+				r.cfg.Unlock.Retries,
+				func(res unlock.Result, elapsed time.Duration) {
+					if tr == nil {
+						return
 					}
-				}
-				if !replaced {
-					tr.Unlock = append(tr.Unlock, line)
-				}
-				traceMu.Unlock()
-			},
-		)
-		cancelUnlock()
-		budget.settle(time.Since(unlockStart))
-		addStage(tr, "阶段3 流媒体 / AI 解锁检测", unlockStart, true, fmt.Sprintf("%d 项检测完成", len(rep.Unlocks)))
-		if budget.exhausted() {
-			cutUnlockResults(rep.Unlocks)
+					errMsg := ""
+					if res.Err != nil {
+						errMsg = res.Err.Error()
+					}
+					statusText := "未知"
+					switch res.Outcome() {
+					case "unlocked":
+						statusText = "解锁"
+					case "observed":
+						statusText = "已获取"
+					case "restricted":
+						statusText = "锁定"
+					case "network_error":
+						statusText = "网络错误"
+					case "skipped":
+						statusText = "未检测"
+					}
+					line := debuglog.UnlockTraceLine{
+						Platform:     res.PlatformID,
+						Column:       res.ColumnName,
+						Status:       statusText,
+						Outcome:      res.Outcome(),
+						Reason:       res.Reason,
+						Evidence:     res.Evidence,
+						RegionSource: res.RegionSource,
+						Region:       res.Region,
+						PageRegion:   res.PageRegion,
+						Note:         res.Note,
+						Error:        errMsg,
+						ElapsedMs:    float64(elapsed.Microseconds()) / 1000,
+					}
+					traceMu.Lock()
+					replaced := false
+					for i := range tr.Unlock {
+						if tr.Unlock[i].Platform == res.PlatformID {
+							if !isWeakUnlockResult(res) || tr.Unlock[i].Outcome == "unknown" || tr.Unlock[i].Outcome == "network_error" || tr.Unlock[i].Outcome == "skipped" {
+								tr.Unlock[i] = line
+							}
+							replaced = true
+							break
+						}
+					}
+					if !replaced {
+						tr.Unlock = append(tr.Unlock, line)
+					}
+					traceMu.Unlock()
+				},
+			)
+			cancelUnlock()
+			budget.settle(time.Since(unlockStart))
+			addStage(tr, "阶段3 流媒体 / AI 解锁检测", unlockStart, true, fmt.Sprintf("%d 项检测完成", len(rep.Unlocks)))
+			if budget.exhausted() {
+				cutUnlockResults(rep.Unlocks)
+			}
+			if rep.Alive && budget.markTruncated(&rep, "解锁检测", tr, unlockStart) {
+				earlyExit = true
+				return
+			}
 		}
-		if rep.Alive && budget.markTruncated(&rep, "解锁检测", tr, unlockStart) {
-			return rep
-		}
+	}()
+	if earlyExit {
+		return rep
 	}
 
 	// 阶段 4：受控并发下载测速（独立信号量，避免大量节点同时抢占本地下行带宽导致测速失真）
@@ -938,10 +1019,37 @@ func msSince(started time.Time) float64 {
 	return math.Round(float64(time.Since(started).Microseconds())/100) / 10
 }
 
+// shouldSkipFallbackProbe 判断冷启动主探测失败后是否应跳过备用探测 URL。
+// 1) 代理认证失败：换任何目标 URL 都会失败；
+// 2) 预检已确认域名 DNS 无结果或全部采样 IP:port 均 TCP 不可达（仅非 UDP、且排除目标 HTTP 状态码响应）。
+func (r *Runner) shouldSkipFallbackProbe(proto, server, firstErr string) bool {
+	if firstErr == "认证失败（密码 / UUID 错误）" {
+		return true
+	}
+	if strings.HasPrefix(firstErr, "探测地址返回 HTTP ") {
+		return false
+	}
+	if preflight.IsUDPType(proto) {
+		return false
+	}
+	host := extractDomainHost(server)
+	if host == "" {
+		return false
+	}
+	return r.preflightHints.NoAnswer[host] || r.preflightHints.Unreachable[host]
+}
+
 // measureLatencySuite 执行首包冷启动探测 (TTFB) + PingCount 轮 Keep-Alive 延迟采样
 func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) {
+	httpCli, targetURL, ok := r.probeColdConnect(ctx, pClient, rep)
+	if !ok {
+		return
+	}
+	r.sampleKeepAliveRTT(ctx, httpCli, targetURL, rep)
+}
+
+func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) (*http.Client, string, bool) {
 	pingTimeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
-	totalCount := r.cfg.Latency.PingCount
 	httpCli := pClient.HTTPClient(pingTimeout, 3)
 
 	targetURL := r.cfg.Latency.ProbeURL
@@ -949,13 +1057,15 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 	cold := probeHTTPOnceTimed(ctx, httpCli, targetURL, pingTimeout, true)
 	ttfbMs, ok, firstErr := cold.Ms, cold.OK, cold.Err
 	if !ok {
-		// 代理认证失败时换备用探测 URL 同样会失败，直接跳过冗余请求。
-		if firstErr == "认证失败（密码 / UUID 错误）" {
+		if r.shouldSkipFallbackProbe(rep.Type, rep.Server, firstErr) {
 			rep.Alive = false
 			rep.ErrorMsg = firstErr
+			if rep.ErrorMsg == "" {
+				rep.ErrorMsg = "连接超时或握手不可达"
+			}
 			rep.FailureKind = "network"
 			rep.ColdTiming = cold.Timing
-			return
+			return nil, "", false
 		}
 		// 冷启动失败时，换用备用探测地址再确认 1 次（既排除单站点偶发阻断，又避免死节点重复空耗超时）
 		altURL := r.cfg.Latency.FallbackProbeURL
@@ -973,14 +1083,20 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 				rep.ErrorMsg = firstErr
 			}
 			rep.ColdTiming = cold.Timing
-			return
+			return nil, "", false
 		}
 	}
 
-	samples := make([]float64, 0, totalCount)
-
+	rep.Alive = true
 	rep.TTFBMs = math.Round(ttfbMs)
 	rep.ColdTiming = cold.Timing
+	return httpCli, targetURL, true
+}
+
+func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, targetURL string, rep *NodeReport) {
+	pingTimeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+	totalCount := r.cfg.Latency.PingCount
+	samples := make([]float64, 0, totalCount)
 
 	// 在已建立的 Keep-Alive 连接上执行 PingCount 轮 RTT 采样。
 	// 连续 3 轮全失败则提前跳出，避免死节点空耗超时。
@@ -1278,9 +1394,11 @@ func calcPercentile(sorted []float64, p float64) float64 {
 	return sorted[loIdx]*(1-weight) + sorted[hiIdx]*weight
 }
 
-// detectLandingGeo 多源探测节点落地出口 IP 与 ISO-2 地区码
+// detectLandingGeo 多源探测节点落地出口 IP 与 ISO-2 地区码（共享 10s 总预算，单源 4s 超时）
 func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Client) (ip, country string) {
-	cli := pClient.HTTPClient(8*time.Second, 3)
+	geoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cli := pClient.HTTPClient(4*time.Second, 3)
 	// IP 与地区必须来自同一个响应；部分结果只用于保留 IP，不拼接其他出口。
 	accept := func(candidateIP, candidateCountry string) bool {
 		candidateIP = strings.TrimSpace(candidateIP)
@@ -1298,7 +1416,10 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 		return false
 	}
 	for _, u := range []string{"https://cp.cloudflare.com/cdn-cgi/trace", "https://www.cloudflare.com/cdn-cgi/trace"} {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if geoCtx.Err() != nil {
+			return ip, country
+		}
+		req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, u, nil)
 		if err != nil {
 			continue
 		}
@@ -1325,7 +1446,10 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 			return ip, country
 		}
 	}
-	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.ip.sb/geoip", nil); err == nil {
+	if geoCtx.Err() != nil {
+		return ip, country
+	}
+	if req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, "https://api.ip.sb/geoip", nil); err == nil {
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 		if resp, err := cli.Do(req); err == nil {
 			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
@@ -1339,8 +1463,11 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 			}
 		}
 	}
+	if geoCtx.Err() != nil {
+		return ip, country
+	}
 	// HTTPS 备用源只用于获取同一响应中的 IP 和国家；不推断托管/代理属性。
-	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ipwho.is/", nil); err == nil {
+	if req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, "https://ipwho.is/", nil); err == nil {
 		if resp, err := cli.Do(req); err == nil {
 			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()

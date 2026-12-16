@@ -299,6 +299,7 @@ func main() {
 			DNSServers: cfg.Network.DNSServers,
 			EnableIPv6: cfg.Network.EnableIPv6,
 		})
+		runner.SetPreflightHints(pf.Hints())
 		if summary := pf.Summary(); summary != "" {
 			fmt.Printf("[预检] %s（用时 %.1fs）\n", summary, time.Since(pfStart).Seconds())
 		}

@@ -205,7 +205,7 @@ func DefaultConfig() *Config {
 		Unlock: UnlockConfig{
 			Enabled:            true,
 			EnableAllPlatforms: false,
-			Concurrent:         8,
+			Concurrent:         10,
 			TimeoutSec:         10,
 			Retries:            2,
 			Platforms: []string{
@@ -311,7 +311,7 @@ func (c *Config) Normalize() {
 		c.SpeedTest.Streams = 1
 	}
 	if c.Unlock.Concurrent <= 0 {
-		c.Unlock.Concurrent = 8
+		c.Unlock.Concurrent = 10
 	}
 	if c.Unlock.TimeoutSec <= 0 {
 		c.Unlock.TimeoutSec = 10

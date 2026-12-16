@@ -326,17 +326,18 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		if fetchCtx == nil {
 			fetchCtx = context.Background()
 		}
+		releaseFetchCtx := func() {}
 		if e.RootCtx != nil {
 			// 同时受单次尝试超时（ctx）与整轮取消（RootCtx）约束，不能用 RootCtx 覆盖单次超时。
 			c, cancel := context.WithCancel(fetchCtx)
 			stop := context.AfterFunc(e.RootCtx, cancel)
-			defer func() { stop(); cancel() }()
+			releaseFetchCtx = func() { stop(); cancel() }
 			fetchCtx = c
 		}
 
 		var prof *IPProfile
 		timedOut := false
-		cacheKey := e.LandingIP + "|" + e.LandingCountry
+		cacheKey := ipProfileCacheKey(e.LandingIP, e.LandingCountry)
 		if e.LandingIP != "" {
 			var entry *cachedIPProfile
 			loaded := false
@@ -417,8 +418,17 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		e.ipProfilePending = nil
 		close(pending)
 		e.ipProfileMu.Unlock()
+		releaseFetchCtx()
 		return prof
 	}
+}
+
+func ipProfileCacheKey(ip, country string) string {
+	normIP := whoisCacheKey(ip)
+	if normIP == "" {
+		normIP = strings.TrimSpace(ip)
+	}
+	return normIP + "|" + strings.ToUpper(strings.TrimSpace(country))
 }
 
 // acceptProfileSourceIP 拒绝缺少或不匹配目标的自查数据；不同协议族的出口不能混用。

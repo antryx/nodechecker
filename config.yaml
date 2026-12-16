@@ -146,7 +146,7 @@ unlock:
   # 设为 true 可一键开启全部媒体/AI 检测项；IP 情报项由 platforms 中的显式 ID 控制
   enable_all_platforms: false
   # 单个节点内部同时并发请求的平台数
-  concurrent: 8
+  concurrent: 10
   # 单平台请求超时时间（秒）
   timeout_sec: 10
   # 遇到瞬时网络超时/连接重置时的自动重试次数（明确锁区 HTTP 响应不会重复浪费请求）

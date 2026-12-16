@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/antryx/nodechecker/internal/config"
@@ -71,7 +72,13 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 		return fetchProvider(subURL, cfg)
 	}
 
-	// 1. 远程订阅链接（每条链接一个分组）
+	// 1. 远程订阅链接（有界并发拉取，按配置书写顺序写回分组与告警）
+	type subTask struct {
+		idx    int
+		url    string
+		rawURL string
+	}
+	var subTasks []subTask
 	for _, rawURL := range cfg.Subscriptions {
 		// Configured subscription URLs are complete values, not URLs extracted
 		// from prose. Trailing punctuation can be part of the path or token.
@@ -79,22 +86,43 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 		if u == "" {
 			continue
 		}
-		u = EnsureScheme(u)
-		g := SourceGroup{Kind: "subscription", Source: u}
-		if alias, ok := cfg.SourceNames[u]; ok {
-			g.Alias = alias
-		} else if alias, ok := cfg.SourceNames[rawURL]; ok {
-			g.Alias = alias
+		subTasks = append(subTasks, subTask{idx: len(subTasks), url: EnsureScheme(u), rawURL: rawURL})
+	}
+	if len(subTasks) > 0 {
+		subGroups := make([]SourceGroup, len(subTasks))
+		subWarns := make([]string, len(subTasks))
+		subSem := make(chan struct{}, min(4, len(subTasks)))
+		var subWG sync.WaitGroup
+		for _, task := range subTasks {
+			subWG.Add(1)
+			go func(t subTask) {
+				defer subWG.Done()
+				subSem <- struct{}{}
+				defer func() { <-subSem }()
+				g := SourceGroup{Kind: "subscription", Source: t.url}
+				if alias, ok := cfg.SourceNames[t.url]; ok {
+					g.Alias = alias
+				} else if alias, ok := cfg.SourceNames[t.rawURL]; ok {
+					g.Alias = alias
+				}
+				entries, err := loadFromRemoteURL(t.url, cfg, fetcher)
+				if err != nil {
+					g.Err = err.Error()
+					subWarns[t.idx] = fmt.Sprintf("订阅 [%s] 拉取/解析异常: %v", t.url, err)
+					subGroups[t.idx] = g
+					return
+				}
+				g.Entries = entries
+				subGroups[t.idx] = g
+			}(task)
 		}
-		entries, err := loadFromRemoteURL(u, cfg, fetcher)
-		if err != nil {
-			g.Err = err.Error()
-			warnings = append(warnings, fmt.Sprintf("订阅 [%s] 拉取/解析异常: %v", u, err))
-			groups = append(groups, g)
-			continue
+		subWG.Wait()
+		groups = append(groups, subGroups...)
+		for _, w := range subWarns {
+			if w != "" {
+				warnings = append(warnings, w)
+			}
 		}
-		g.Entries = entries
-		groups = append(groups, g)
 	}
 
 	// 2. 本地节点文件（每个文件一个分组）
@@ -195,6 +223,9 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		data, err := fetch(subURL, ua)
 		if err != nil {
 			lastErr = err
+			if isNonRetryableSubError(err) {
+				return nil, err
+			}
 			continue
 		}
 		tried++
@@ -236,6 +267,16 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		return nil, fmt.Errorf("%w（已用 %d 个 UA 尝试、共下载 %.1f MB 仍无法解析）", lastErr, tried, float64(totalBytes)/(1<<20))
 	}
 	return nil, fmt.Errorf("未从订阅中解析到任何节点")
+}
+
+// isNonRetryableSubError 识别换 UA 或追加 flag=meta 也不可能恢复的确定性错误（404 / 410 / 非法协议）。
+// 401/403/400/5xx/超时仍保留回退，兼容按 UA 放行的机场面板。
+func isNonRetryableSubError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return msg == "HTTP 状态码 404" || msg == "HTTP 状态码 410" || msg == "仅支持 HTTP(S) 订阅地址"
 }
 
 func appendFlagMetaURL(subURL string) (string, bool) {
@@ -520,20 +561,44 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 				entries = append(entries, parseClashProxySliceOrderPreserving(proxies, source)...)
 			}
 
-			// 3b. Clash proxy-providers 自动展开
+			// 3b. Clash proxy-providers 自动展开（有界并发拉取，按原始声明顺序拼接）
 			if expandProviders && fetcher != nil {
-				for _, provURL := range ExtractClashProviderURLs(val) {
-					provData, err := fetcher(provURL)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "[警告] provider %s 拉取失败: %s\n", redact.URL(provURL), redact.Text(err.Error()))
-						continue
+				provURLs := ExtractClashProviderURLs(val)
+				if len(provURLs) > 0 {
+					type provResult struct {
+						entries []NodeEntry
+						warn    string
 					}
-					subEntries, err := ParseContentOrderPreserving(provData, provURL, false, nil)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "[警告] provider %s 解析失败: %s\n", redact.URL(provURL), redact.Text(err.Error()))
-						continue
+					results := make([]provResult, len(provURLs))
+					sem := make(chan struct{}, min(4, len(provURLs)))
+					var wg sync.WaitGroup
+					for i, provURL := range provURLs {
+						wg.Add(1)
+						go func(idx int, u string) {
+							defer wg.Done()
+							sem <- struct{}{}
+							defer func() { <-sem }()
+							provData, err := fetcher(u)
+							if err != nil {
+								results[idx].warn = fmt.Sprintf("[警告] provider %s 拉取失败: %s\n", redact.URL(u), redact.Text(err.Error()))
+								return
+							}
+							subEntries, err := ParseContentOrderPreserving(provData, u, false, nil)
+							if err != nil {
+								results[idx].warn = fmt.Sprintf("[警告] provider %s 解析失败: %s\n", redact.URL(u), redact.Text(err.Error()))
+								return
+							}
+							results[idx].entries = subEntries
+						}(i, provURL)
 					}
-					entries = append(entries, subEntries...)
+					wg.Wait()
+					for _, res := range results {
+						if res.warn != "" {
+							fmt.Fprint(os.Stderr, res.warn)
+							continue
+						}
+						entries = append(entries, res.entries...)
+					}
 				}
 			}
 			if len(entries) > 0 {
