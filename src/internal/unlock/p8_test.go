@@ -117,4 +117,43 @@ func TestP8RiskEvidenceMissingFieldsStayDash(t *testing.T) {
 			t.Fatalf("expected 429 non-JSON response to trigger per-IP cooldown")
 		}
 	})
+
+	t.Run("infra_cdn_with_high_fraud_and_proxy_reports_infra_exempt", func(t *testing.T) {
+		p := &IPProfile{
+			IP: "104.28.0.2", ASN: 13335, ASOrg: "Cloudflare Inc",
+			HasIPPure: true, FraudScore: 89, HasIPAPI: true, HasIPAPIRisk: true, RawProxy: true,
+		}
+		EvaluateCleanIPModel(p)
+		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
+		if res.RawValue != "无" || res.Reason != "infra_exempt" ||
+			!strings.Contains(res.Evidence, "基础设施单列") ||
+			!strings.Contains(res.Evidence, "ippure(fraud=89)") ||
+			!strings.Contains(res.Evidence, "ip-api(proxy=true)") {
+			t.Fatalf("expected infra_exempt with risk details, got %+v", res)
+		}
+	})
+
+	t.Run("infra_cdn_without_numeric_risk_reports_infra_exempt", func(t *testing.T) {
+		p := &IPProfile{
+			IP: "104.28.0.3", ASN: 13335, ASOrg: "Cloudflare Inc",
+			HasIPPure: true, FraudScore: -1,
+		}
+		EvaluateCleanIPModel(p)
+		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
+		if res.RawValue != "无" || res.Reason != "infra_exempt" || !strings.Contains(res.Evidence, "infra(CDN)") {
+			t.Fatalf("expected infra_exempt for bare CDN, got %+v", res)
+		}
+	})
+
+	t.Run("infra_cdn_with_clean_risk_sources_stays_risk_clear", func(t *testing.T) {
+		p := &IPProfile{
+			IP: "104.28.0.4", ASN: 13335, ASOrg: "Cloudflare Inc",
+			HasIPPure: true, FraudScore: 0, HasIPAPI: true, HasIPAPIRisk: true, RawProxy: false,
+		}
+		EvaluateCleanIPModel(p)
+		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
+		if res.RawValue != "无" || res.Reason != "risk_clear" || !strings.Contains(res.Evidence, "风险源确认无命中") {
+			t.Fatalf("expected risk_clear for clean CDN, got %+v", res)
+		}
+	})
 }

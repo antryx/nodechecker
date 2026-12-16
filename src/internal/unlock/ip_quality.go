@@ -1440,6 +1440,11 @@ func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
 			// 不返回伪 DeadlineExceeded，避免 detectWithRetry 对已达上限的共享出口做无谓重试。
 			return Result{RawValue: "-", Reason: "risk_source_missing", Evidence: "无可用风险字段（ippure fraudScore / ip-api proxy 缺失）"}
 		}
+		isInfra := prof.Attribution == AttrCDN || prof.Attribution == AttrPublicDNS
+		hasNumericRisk := prof.FraudScore >= 0 || prof.HasIPAPIRisk
+		if isInfra && (prof.FraudScore >= 85 || prof.RawProxy || !hasNumericRisk) {
+			return Result{RawValue: "无", Reason: "infra_exempt", Evidence: "基础设施单列（未叠加代理/滥用标签）: " + ev}
+		}
 		return Result{RawValue: "无", Reason: "risk_clear", Evidence: "风险源确认无命中: " + ev}
 	}
 	if ev == "" {
