@@ -274,6 +274,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 			conv["transport"] = m["transport"]
 			if pr := strField(m, "port_range"); pr != "" {
 				conv["port-range"] = pr
+				delete(conv, "port") // Mihomo 规定 port 与 port-range 不可同时存在
 			}
 			if mp := strField(m, "multiplexing"); mp != "" {
 				conv["multiplexing"] = mp
@@ -322,6 +323,40 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 					}
 					if res, ok := peer["reserved"]; ok {
 						conv["reserved"] = res
+					}
+				}
+				if len(peers) > 1 {
+					var outPeers []any
+					for _, rawPeer := range peers {
+						pm, ok := rawPeer.(map[string]any)
+						if !ok {
+							continue
+						}
+						cp := map[string]any{}
+						if ep := strField(pm, "server", "address"); ep != "" {
+							cp["server"] = ep
+						}
+						if pp := ToIntPort(lo.CoalesceOrEmpty(pm["server_port"], pm["port"])); pp > 0 {
+							cp["port"] = pp
+						}
+						if pk := strField(pm, "public_key", "public-key"); pk != "" {
+							cp["public-key"] = pk
+						}
+						if psk := strField(pm, "pre_shared_key", "pre-shared-key"); psk != "" {
+							cp["pre-shared-key"] = psk
+						}
+						if aips, ok := pm["allowed_ips"]; ok {
+							cp["allowed-ips"] = aips
+						}
+						if res, ok := pm["reserved"]; ok {
+							cp["reserved"] = res
+						}
+						if len(cp) > 0 {
+							outPeers = append(outPeers, cp)
+						}
+					}
+					if len(outPeers) > 0 {
+						conv["peers"] = outPeers
 					}
 				}
 			}
@@ -649,6 +684,41 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 		}
 		if psk := strField(peer, "preSharedKey"); psk != "" {
 			node["pre-shared-key"] = psk
+		}
+		if len(peers) > 1 {
+			var outPeers []any
+			for _, rawPeer := range peers {
+				pm, ok := rawPeer.(map[string]any)
+				if !ok {
+					continue
+				}
+				ph, pp := SplitHostPortLoose(strField(pm, "endpoint"))
+				cp := map[string]any{}
+				if ph != "" {
+					cp["server"] = ph
+				}
+				if pi := ToIntPort(pp); pi > 0 {
+					cp["port"] = pi
+				}
+				if pk := strField(pm, "publicKey", "public-key"); pk != "" {
+					cp["public-key"] = pk
+				}
+				if psk := strField(pm, "preSharedKey", "pre-shared-key"); psk != "" {
+					cp["pre-shared-key"] = psk
+				}
+				if aips, ok := pm["allowedIPs"]; ok {
+					cp["allowed-ips"] = aips
+				}
+				if res, ok := pm["reserved"]; ok {
+					cp["reserved"] = res
+				}
+				if len(cp) > 0 {
+					outPeers = append(outPeers, cp)
+				}
+			}
+			if len(outPeers) > 0 {
+				node["peers"] = outPeers
+			}
 		}
 		if mtu := ToIntPort(settings["mtu"]); mtu > 0 {
 			node["mtu"] = mtu

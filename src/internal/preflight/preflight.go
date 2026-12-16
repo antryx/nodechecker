@@ -295,16 +295,18 @@ func serverHostPort(raw map[string]any) (host, port string, ok bool) {
 	if host == "" || strings.ContainsAny(host, "*+") {
 		return "", "", false
 	}
+	lowerHost := strings.ToLower(host)
+	if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") {
+		return "", "", false // 本机回环域名无需公网可达性预检
+	}
 	if _, err := netip.ParseAddr(host); err == nil || net.ParseIP(host) != nil {
 		return "", "", false // IP 直连，无需预检
 	}
-	if port == "" || port == "0" {
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
 		return "", "", false
 	}
-	if _, err := strconv.Atoi(port); err != nil {
-		return "", "", false
-	}
-	return host, port, true
+	return host, strconv.Itoa(p), true
 }
 
 // scalarString 把 YAML / JSON 解析出的标量统一成字符串。

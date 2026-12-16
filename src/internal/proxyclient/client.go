@@ -171,9 +171,10 @@ func (c *Client) dialContext(reqCtx context.Context, addr string) (net.Conn, err
 	return cc, nil
 }
 
-// HTTPClient 生成一个共享当前节点代理连接池的 *http.Client
+// HTTPClient 生成一个共享当前节点代理连接池的 *http.Client。
+// maxRedirects == 0 表示禁止跟随重定向；maxRedirects < 0 使用默认值 5。
 func (c *Client) HTTPClient(timeout time.Duration, maxRedirects int) *http.Client {
-	if maxRedirects <= 0 {
+	if maxRedirects < 0 {
 		maxRedirects = 5
 	}
 	return &http.Client{

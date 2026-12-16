@@ -110,7 +110,7 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		return s, nil
 	}
 
-	if err := os.MkdirAll(opts.Dir, 0o755); err != nil {
+	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建日志根目录失败: %w", err)
 	}
 	base := s.started.Format("20060102_150405")
@@ -124,7 +124,7 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 			name = fmt.Sprintf("%s_%d", base, n)
 		}
 		runDir = filepath.Join(opts.Dir, name)
-		err := os.Mkdir(runDir, 0o755)
+		err := os.Mkdir(runDir, 0o700)
 		if os.IsExist(err) {
 			continue
 		}
@@ -145,7 +145,7 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		"- 工作目录: [已隐藏]",
 		"- 命令行: [已隐藏]",
 	}
-	_ = os.WriteFile(filepath.Join(runDir, "env.txt"), []byte(strings.Join(envLines, "\n")+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(runDir, "env.txt"), []byte(strings.Join(envLines, "\n")+"\n"), 0o600)
 
 	if err := s.writeIssueTemplate(); err != nil {
 		return nil, err
@@ -198,7 +198,7 @@ func (s *Sink) WritePanic(recovered any) {
 	path := filepath.Join(s.runDir, "panic.txt")
 	s.once.Do(func() {
 		body := redact.Text(fmt.Sprintf("panic: %v\n\n%s\n", recovered, debug.Stack()))
-		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			fmt.Fprintf(os.Stderr, "[崩溃] 写入崩溃日志失败: %s\n", redact.Text(err.Error()))
 		} else {
 			fmt.Fprintf(os.Stderr, "[崩溃] 详细堆栈已写入: %s\n", path)
@@ -254,7 +254,7 @@ func (s *Sink) Close(summary Summary) error {
 		"",
 		"日志可能仍含节点、账号及本机路径信息，分享前请逐项检查并手动脱敏。",
 	)
-	if err := os.WriteFile(filepath.Join(s.runDir, "index.md"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.runDir, "index.md"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return err
 	}
 	_ = s.writeIssueTemplate()
@@ -278,7 +278,7 @@ func (s *Sink) writeIssueTemplate() error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
-	return os.WriteFile(path, []byte(issueTemplate), 0o644)
+	return os.WriteFile(path, []byte(issueTemplate), 0o600)
 }
 
 // NodeTrace 单个节点的完整执行链路记录
@@ -346,7 +346,7 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 		return child.WriteNodeTrace(tr)
 	}
 	dir := filepath.Join(s.runDir, "node-traces")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	name := fmt.Sprintf("%03d_%s", tr.Index, sanitizeTraceFileName(clipRunes(redact.Text(tr.Name), 40)))
@@ -378,7 +378,7 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600); err != nil {
 		return err
 	}
 	st := s.statsOrNew()
@@ -394,7 +394,7 @@ func (s *Sink) AppendFailed(lines []string) error {
 		return nil
 	}
 	path := filepath.Join(s.runDir, "failed-nodes.log")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}

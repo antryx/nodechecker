@@ -573,9 +573,12 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 				}
 			}
 
-			// 3f. 单条 Clash 节点 YAML/JSON 对象（含 type 与 server）
+			// 3f. 单条 Sing-Box / Clash 节点 YAML/JSON 对象（含 type 与 server）
 			if _, hasType := val["type"]; hasType {
 				if _, hasSrv := val["server"]; hasSrv {
+					if isSingBoxOutboundObj(val) {
+						return mapsToEntries(ConvertSingBoxOutbounds([]any{val}), source), nil
+					}
 					return parseClashProxySliceOrderPreserving([]any{val}, source), nil
 				}
 			}
@@ -886,10 +889,22 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 			return
 		}
 
-		// D. 单行 JSON / YAML Flow 对象（如 `{name: ..., type: vless, ...}` 或 Xray 单行 outbound JSON）
+		// D. 单行 JSON / YAML Flow 对象（如 `{name: ..., type: vless, ...}` 或 Sing-Box / Xray 单行 outbound JSON）
 		if trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
 			var obj map[string]any
 			if safeYAMLUnmarshal(trimmed, &obj) == nil && len(obj) > 0 {
+				if outbounds, ok := obj["outbounds"].([]any); ok {
+					if isXrayOutbounds(outbounds) {
+						entries = append(entries, mapsToEntries(ConvertXrayOutbounds(outbounds), source)...)
+					} else {
+						entries = append(entries, mapsToEntries(ConvertSingBoxOutbounds(outbounds), source)...)
+					}
+					return
+				}
+				if endpoints, ok := obj["endpoints"].([]any); ok {
+					entries = append(entries, mapsToEntries(ConvertSingBoxOutbounds(endpoints), source)...)
+					return
+				}
 				if _, hasProto := obj["protocol"]; hasProto {
 					if node := convertXrayOutbound(obj); node != nil {
 						entries = append(entries, mapToEntry(node, "", source))
@@ -897,6 +912,10 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 					}
 				}
 				if _, hasType := obj["type"]; hasType {
+					if isSingBoxOutboundObj(obj) {
+						entries = append(entries, mapsToEntries(ConvertSingBoxOutbounds([]any{obj}), source)...)
+						return
+					}
 					entries = append(entries, parseClashProxySliceOrderPreserving([]any{obj}, source)...)
 					return
 				}
@@ -904,7 +923,8 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		}
 
 		// E. Surfboard / Surge / Loon / Shadowrocket / Quantumult X 键值配置行
-		if strings.Contains(lineStr, "=") && !strings.Contains(lineStr, "://") {
+		// 仅检查 '=' 左侧是否含 "://"：ws-headers="Origin:https://example.com" 等值内 URL 必须照常解析。
+		if eqIdx := strings.IndexByte(lineStr, '='); eqIdx > 0 && !strings.Contains(lineStr[:eqIdx], "://") {
 			if kvNodes := ParseBracketKVProxies(trimmed); len(kvNodes) > 0 {
 				entries = append(entries, mapsToEntries(kvNodes, source)...)
 				return
@@ -926,6 +946,18 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		return nil, fmt.Errorf("未识别到有效行级节点")
 	}
 	return entries, nil
+}
+
+func isSingBoxOutboundObj(obj map[string]any) bool {
+	if _, hasSP := obj["server_port"]; hasSP {
+		return true
+	}
+	if _, hasTag := obj["tag"]; hasTag {
+		if _, hasName := obj["name"]; !hasName {
+			return true
+		}
+	}
+	return false
 }
 
 // brokenBracketProxyEntry 保留无效 Surge/QuanX 节点的行位，不保留凭据。
