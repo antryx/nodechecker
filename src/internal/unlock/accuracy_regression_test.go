@@ -253,7 +253,9 @@ func TestAccuracyClaudeOfficialRegionRedirect(t *testing.T) {
 					_, _ = io.WriteString(w, tc.loginBody)
 					return
 				}
-				fetchedTarget = true
+				if r.URL.Path != "/v1/models" && r.URL.Path != "/api/bootstrap" {
+					fetchedTarget = true
+				}
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer srv.Close()
@@ -359,8 +361,8 @@ func TestAccuracyClaudeAPIFallbackAndRegionProvenance(t *testing.T) {
 				tr.DialContext = redirectToLocalServer(srv)
 				defer tr.CloseIdleConnections()
 				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr})
-				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.FormatCell("√", "×") != tc.wantCell {
-					t.Fatalf("got %+v cell=%q; want status=%v reason=%q cell=%q", got, got.FormatCell("√", "×"), tc.wantStatus, tc.wantReason, tc.wantCell)
+				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.FormatCellWithRegion("√", "×", true) != tc.wantCell {
+					t.Fatalf("got %+v cell=%q; want status=%v reason=%q cell=%q", got, got.FormatCellWithRegion("√", "×", true), tc.wantStatus, tc.wantReason, tc.wantCell)
 				}
 			})
 		}
@@ -403,8 +405,8 @@ func TestAccuracyClaudeAPIFallbackAndRegionProvenance(t *testing.T) {
 				tr.DialContext = redirectToLocalServer(srv)
 				defer tr.CloseIdleConnections()
 				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "IT"})
-				if got.Status != StatusUnlocked || got.Region != tc.wantCC || got.RegionSource != tc.wantSrc || got.FormatCell("√", "×") != tc.cell {
-					t.Fatalf("got %+v cell=%q", got, got.FormatCell("√", "×"))
+				if got.Status != StatusUnlocked || got.Region != tc.wantCC || got.RegionSource != tc.wantSrc || got.FormatCellWithRegion("√", "×", true) != tc.cell {
+					t.Fatalf("got %+v cell=%q", got, got.FormatCellWithRegion("√", "×", true))
 				}
 			})
 		}
@@ -461,21 +463,24 @@ func TestUncertainCategoryNormalization(t *testing.T) {
 func TestClaudeRedirectPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		target string
-		allow  bool
+		want   error
 	}{
-		{"https://claude.ai/login", true},
-		{"https://claude.com/app-unavailable-in-region?locale=en", true},
-		{"https://claude.com/other", false},
-		{"https://claude.ai.evil.example/login", false},
-		{"http://claude.ai/login", false},
-		{"https://claude.ai:8443/login", false},
+		{"https://claude.ai/login", nil},
+		{"https://claude.com/app-unavailable-in-region?locale=en", errClaudeRegionRedirect},
+		{"https://claude.com/ja/app-unavailable-in-region", errClaudeRegionRedirect},
+		{"https://www.anthropic.com/app-unavailable-in-region", errClaudeRegionRedirect},
+		{"https://claude.com/other", http.ErrUseLastResponse},
+		{"https://claude.com.example/app-unavailable-in-region", http.ErrUseLastResponse},
+		{"https://claude.ai.evil.example/login", http.ErrUseLastResponse},
+		{"http://claude.ai/login", http.ErrUseLastResponse},
+		{"https://claude.ai:8443/login", http.ErrUseLastResponse},
 	} {
 		req, err := http.NewRequest(http.MethodGet, tc.target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := claudeRedirectPolicy(req, []*http.Request{{}}); (got == nil) != tc.allow {
-			t.Errorf("%s: %v", tc.target, got)
+		if got := claudeRedirectPolicy(req, []*http.Request{{}}); !errors.Is(got, tc.want) {
+			t.Errorf("%s: got %v want %v", tc.target, got, tc.want)
 		}
 	}
 }
