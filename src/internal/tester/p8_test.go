@@ -64,13 +64,13 @@ func TestP8SpeedSuccessMarksAliveWhenLatencyDisabledSkip(t *testing.T) {
 func TestP8MergeUnlockTraceLinesMatchesMergeUnlockResults(t *testing.T) {
 	dstRes := map[string]unlock.Result{
 		"netflix": {PlatformID: "netflix", Status: unlock.StatusUnlocked, Region: "US"},
-		"gemini":  {PlatformID: "gemini", Status: unlock.StatusUnknown, RawValue: "-"},
+		"gemini":  {PlatformID: "gemini", Status: unlock.StatusError, RawValue: "-"},
 		"disney":  {PlatformID: "disney", Status: unlock.StatusLocked},
 	}
 	srcRes := map[string]unlock.Result{
 		"netflix": {PlatformID: "netflix", Status: unlock.StatusLocked, Region: "JP"},
 		"gemini":  {PlatformID: "gemini", Status: unlock.StatusUnlocked, Region: "US"},
-		"disney":  {PlatformID: "disney", Status: unlock.StatusUnknown, RawValue: "-"},
+		"disney":  {PlatformID: "disney", Status: unlock.StatusError, RawValue: "-"},
 		"claude":  {PlatformID: "claude", Status: unlock.StatusUnlocked, Region: "US"},
 	}
 	dstLines := []debuglog.UnlockTraceLine{
