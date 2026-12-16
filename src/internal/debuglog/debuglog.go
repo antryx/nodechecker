@@ -37,6 +37,7 @@ type Options struct {
 	CaptureNodeError bool
 	MaxLogLines      int
 	Prefix           string // 已清理的来源名；空值保持时间戳命名
+	Version          string // 程序版本号（写入 env.txt 便于排查）
 }
 
 // Sink 崩溃日志写入器
@@ -139,12 +140,17 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		"# node-checker 运行环境",
 		"",
 		fmt.Sprintf("- 开始时间: %s", s.started.Format("2006-01-02 15:04:05 -07:00")),
+	}
+	if v := strings.TrimSpace(opts.Version); v != "" {
+		envLines = append(envLines, fmt.Sprintf("- 程序版本: %s", v))
+	}
+	envLines = append(envLines,
 		fmt.Sprintf("- 操作系统: %s / %s", runtime.GOOS, runtime.GOARCH),
 		fmt.Sprintf("- CPU 核心数: %d", runtime.NumCPU()),
 		fmt.Sprintf("- Go 运行时: %s", runtime.Version()),
-		"- 工作目录: [已隐藏]",
-		"- 命令行: [已隐藏]",
-	}
+		"- 工作目录: [已隐藏（保护隐私）]",
+		"- 命令行: [已隐藏（防泄露订阅与凭据）]",
+	)
 	_ = os.WriteFile(filepath.Join(runDir, "env.txt"), []byte(strings.Join(envLines, "\n")+"\n"), 0o600)
 
 	if err := s.writeIssueTemplate(); err != nil {
@@ -245,7 +251,7 @@ func (s *Sink) Close(summary Summary) error {
 	lines = append(lines,
 		"## 目录说明",
 		"",
-		"- `env.txt`：运行环境（系统、CPU、命令行）",
+		"- `env.txt`：运行环境（版本、系统、CPU、Go 运行时；工作目录与命令行默认隐藏以保护隐私）",
 		"- `failed-nodes.log`：失败节点明细（含逐阶段错误原因）",
 		"- `node-traces/`：每个节点的执行链路（启用诊断日志时生成）；其中 kernel_logs 是进程级日志，可能混入其他节点。",
 		"- `panic.txt`：仅在程序崩溃时生成",

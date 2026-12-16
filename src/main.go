@@ -183,6 +183,7 @@ func main() {
 		CaptureNodeError: cfg.Advanced.CrashLog.CaptureNodeError,
 		MaxLogLines:      cfg.Advanced.DebugLogMaxPerNode,
 		Prefix:           "运行",
+		Version:          AppVersion,
 	})
 	if sinkErr != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 崩溃日志初始化失败（不影响检测）: %v\n", sinkErr)
@@ -494,8 +495,11 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 	fmt.Printf("[日志] 本次运行日志已写入: %s\n", sink.RunDir())
 }
 
-// sourceLogName 不使用订阅路径、凭据或查询参数，也不把手动节点内容写进目录名。
+// sourceLogName 优先使用显式别名（经脱敏与文件名清理）；未设置别名时不使用订阅路径、凭据或查询参数，也不把手动节点内容写进目录名。
 func sourceLogName(g parser.SourceGroup) string {
+	if alias := strings.TrimSpace(g.Alias); alias != "" {
+		return exporter.SanitizeSourceName(redact.Text(alias))
+	}
 	label := "手动节点"
 	switch g.Kind {
 	case "subscription":

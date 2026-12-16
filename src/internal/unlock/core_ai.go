@@ -94,6 +94,8 @@ const (
 )
 
 // chatGPTRegionEvidence 单节点共享的 OpenAI 地区证据（合规接口 + Cloudflare 边缘交叉核验）。
+// api.openai.com/compliance/cookie_requirements 不保证返回 country；缺少 country 但存在
+// cookie_consent_required 时回退采用服务边缘国家码（chatgpt_trace）。
 // 仅静态名单中的 trace 国家码不构成明确限制；合规国家与边缘国家冲突时保持未知。
 type chatGPTRegionEvidence struct {
 	region       string
@@ -1243,7 +1245,7 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 		cross.cfCC == candCC ||
 		(cross.googleCC != "" && geminiBlockedAlpha2[cross.googleCC] && (src == "both" || (src == "main" && primary.pageKind == "shell")))
 	if corroboratedBlocked {
-		evidence := "Gemini 政策地区在受限名单且独立地区信号印证（中国大陆官方为 Workspace only）"
+		evidence := geminiBlockedEvidence("Gemini 政策地区在受限名单且独立地区信号印证", cand)
 		return finish(Result{Status: StatusLocked, Region: cand, PageRegion: cand, Reason: "policy_region_blocked", Evidence: evidence, RegionSource: "gemini_page"})
 	}
 	if src == "alt" || src == "alt_in_main_multi" {
@@ -1262,9 +1264,16 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 		Region:       cand,
 		PageRegion:   cand,
 		Reason:       "policy_region_blocked",
-		Evidence:     "Gemini 页面政策地区在受限名单且功能标记未显示开放（中国大陆官方为 Workspace only）",
+		Evidence:     geminiBlockedEvidence("Gemini 页面政策地区在受限名单且功能标记未显示开放", cand),
 		RegionSource: "gemini_page",
 	})
+}
+
+func geminiBlockedEvidence(base, cand string) string {
+	if cand == "CHN" {
+		return base + "（中国大陆官方为 Workspace only）"
+	}
+	return fmt.Sprintf("%s（地区 %s）", base, cand)
 }
 
 func geminiSrcRank(src string) int {

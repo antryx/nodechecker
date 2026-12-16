@@ -57,3 +57,22 @@ func TestProxyPasswordRegistered(t *testing.T) {
 		t.Fatalf("proxy password leaked: %s", got)
 	}
 }
+
+func TestDNSURLPreservedWhenBare(t *testing.T) {
+	for _, bare := range []string{"udp://223.5.5.5:53", "tcp://1.1.1.1:53", "tls://dns.example.com:853", "quic://dns.example.com:853"} {
+		if got := URL(bare); got != bare {
+			t.Errorf("URL(%q) = %q, want %q", bare, got, bare)
+		}
+	}
+	for _, sensitive := range []string{
+		"udp://user:pass@223.5.5.5:53",
+		"tcp://1.1.1.1:53/secret?token=abc",
+		"tls://dns.example.com:853#frag",
+		"vless://secret@example.com:443",
+	} {
+		got := URL(sensitive)
+		if !strings.Contains(got, "[链接已隐藏]") {
+			t.Errorf("URL(%q) = %q, expected redacted", sensitive, got)
+		}
+	}
+}

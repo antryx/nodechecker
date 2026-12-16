@@ -166,7 +166,7 @@ unlock:
     - "ip_badges"       # 风险标签：代理 / Tor / 托管 / 高危滥用等
 
     # --- AI 平台 ---
-    - "chatgpt_web"       # ChatGPT网页：合规+边缘地区一致且匿名会话通过为 √；网页被403/验证/限流为 -(风控)；会话探测未完成但基础访问可达仍为 √
+    - "chatgpt_web"       # ChatGPT网页：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；两源国家冲突为 -；网页被403/验证/限流为 -(风控)；会话探测未完成但基础访问可达仍为 √
     - "chatgpt_android"   # ChatGPT安卓：状态接口正常且地区有效为 √（可附地区码；不检查登录与设备完整性）；明确地区/IP限制为 ×
     - "chatgpt_ios"       # ChatGPT_iOS：同安卓，健康+有效地区为 √；状态不明/验证/地区缺失或冲突为 -
     - "gemini"            # Gemini
