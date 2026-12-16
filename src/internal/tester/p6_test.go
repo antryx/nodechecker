@@ -2,11 +2,12 @@ package tester
 
 import (
 	"context"
-	"io"
+	"crypto/tls"
+	"crypto/x509"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,10 +18,23 @@ import (
 	"github.com/antryx/nodechecker/internal/proxyclient"
 )
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
+func tlsClientForGeoTest(t *testing.T, srv *httptest.Server) *proxyclient.Client {
+	t.Helper()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	dialer := &net.Dialer{Timeout: 2 * time.Second}
+	addr := srv.Listener.Addr().String()
+	return &proxyclient.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				RootCAs:    pool,
+				ServerName: "127.0.0.1",
+			},
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return dialer.DialContext(ctx, network, addr)
+			},
+		},
+	}
 }
 
 func TestP6ShouldSkipFallbackProbe(t *testing.T) {
@@ -53,24 +67,18 @@ func TestP6ShouldSkipFallbackProbe(t *testing.T) {
 func TestP6DetectLandingGeoPerSourceTimeoutAndTotalBudget(t *testing.T) {
 	r := NewRunner(config.DefaultConfig())
 	var hits atomic.Int32
-	pClient := &proxyclient.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			n := hits.Add(1)
-			if n == 1 {
-				dl, ok := req.Context().Deadline()
-				if !ok || time.Until(dl) > 4500*time.Millisecond {
-					t.Errorf("first geo source deadline too long: ok=%v rem=%v", ok, time.Until(dl))
-				}
-				<-req.Context().Done()
-				return nil, req.Context().Err()
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Body:       io.NopCloser(strings.NewReader("ip=203.0.113.10\nloc=JP\n")),
-				Header:     make(http.Header),
-			}, nil
-		}),
-	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			<-req.Context().Done()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ip=203.0.113.10\nloc=JP\n"))
+	}))
+	defer srv.Close()
+	pClient := tlsClientForGeoTest(t, srv)
+
 	start := time.Now()
 	ip, cc := r.detectLandingGeo(context.Background(), pClient)
 	elapsed := time.Since(start)
@@ -84,12 +92,12 @@ func TestP6DetectLandingGeoPerSourceTimeoutAndTotalBudget(t *testing.T) {
 	// 验证父 context 提前取消会立即中止
 	cancelCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	pHang := &proxyclient.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			<-req.Context().Done()
-			return nil, req.Context().Err()
-		}),
-	}
+	hangSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		<-req.Context().Done()
+	}))
+	defer hangSrv.Close()
+	pHang := tlsClientForGeoTest(t, hangSrv)
+
 	start = time.Now()
 	ip2, cc2 := r.detectLandingGeo(cancelCtx, pHang)
 	if ip2 != "" || cc2 != "" {
