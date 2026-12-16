@@ -371,7 +371,7 @@ func cutUnlockResults(unlocks map[string]unlock.Result) {
 }
 
 // testSingleNodeAttempt 单次完整检测（一个节点一轮：延迟 → 落地识别 → 解锁 → 带宽），并把过程写入诊断链路
-func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt int, tr *debuglog.NodeTrace) (rep NodeReport) {
+func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt, maxAttempts int, tr *debuglog.NodeTrace) (rep NodeReport) {
 	defer func() {
 		if !rep.Alive && rep.ErrorMsg != "" && r.cfg != nil && !r.cfg.Output.IncludeServerColumn {
 			rep.ErrorMsg = sanitizeServerFromError(rep.ErrorMsg, rep.Server)
@@ -598,37 +598,81 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	}
 
 	// 阶段 4：受控并发下载测速（独立信号量，避免大量节点同时抢占本地下行带宽导致测速失真）
+	// 零带宽自动重测仅重跑阶段 4，复用已测得的延迟、落地与解锁结果，避免重复消耗 30 次 RTT 与全部解锁请求。
 	if r.cfg.SpeedTest.Enabled && (rep.Alive || !r.cfg.Latency.Enabled || !r.cfg.SpeedTest.SkipIfDead) {
-		speedStart := time.Now()
-		// 排队等测速并发位的时间不计入节点预算：那是别人占着带宽，不是这个节点慢。
-		// 排队期间只响应全局取消（ctx），不响应预算。
-		var queued time.Duration
-		var cancelledWhileQueued bool
-		select {
-		case r.speedSem <- struct{}{}:
-			func() {
-				defer func() { <-r.speedSem }()
-				queued = time.Since(speedStart)
-				speedCtx, cancelSpeed := budget.context(ctx)
-				defer cancelSpeed()
-				pClient.SetThrottle(true)
-				defer pClient.SetThrottle(false)
-				rep.BandwidthMBps = r.measureDownloadSpeed(speedCtx, pClient)
-			}()
-		case <-ctx.Done():
-			cancelledWhileQueued = true
-		}
-		if !cancelledWhileQueued {
-			budget.settle(time.Since(speedStart) - queued)
+		for {
+			queueStart := time.Now()
+			// 排队等测速并发位的时间不计入节点预算：那是别人占着带宽，不是这个节点慢。
+			// 排队期间只响应全局取消（ctx），不响应预算。
+			var queued time.Duration
+			var dlStart time.Time
+			var sr speedMeasureResult
+			var cancelledWhileQueued bool
+			select {
+			case r.speedSem <- struct{}{}:
+				func() {
+					defer func() { <-r.speedSem }()
+					queued = time.Since(queueStart)
+					dlStart = time.Now()
+					speedCtx, cancelSpeed := budget.context(ctx)
+					defer cancelSpeed()
+					pClient.SetThrottle(true)
+					defer pClient.SetThrottle(false)
+					sr = r.measureDownloadSpeedDetailed(speedCtx, pClient)
+				}()
+			case <-ctx.Done():
+				cancelledWhileQueued = true
+			}
+			if cancelledWhileQueued {
+				break
+			}
+			budget.settle(time.Since(dlStart))
+			rep.BandwidthMBps = sr.mbps
 			if !r.cfg.Latency.Enabled && rep.BandwidthMBps > 0 {
 				rep.Alive = true
 			}
-			addStage(tr, "阶段4 下载带宽测速", speedStart, rep.BandwidthMBps > 0, fmt.Sprintf("%.2f MB/s", rep.BandwidthMBps))
+			stageName := "阶段4 下载带宽测速"
+			if rep.Attempts > attempt {
+				stageName = fmt.Sprintf("阶段4 下载带宽测速（第 %d 次）", rep.Attempts)
+			}
+			addStage(tr, stageName, dlStart, rep.BandwidthMBps > 0, formatSpeedStageDetail(sr, queued))
 			// 已经算出带宽数值就不算截断（下载被预算掐断但已拿到足够字节，数值仍有效）
-			if rep.BandwidthMBps <= 0 {
-				if (!rep.Alive || !budget.markTruncated(&rep, "带宽测速", tr, speedStart)) && rep.Alive {
-					rep.SpeedFailed = true
-				}
+			if rep.BandwidthMBps > 0 {
+				rep.SpeedFailed = false
+				break
+			}
+			if rep.Alive && budget.markTruncated(&rep, "带宽测速", tr, dlStart) {
+				break
+			}
+			if !rep.Alive {
+				break
+			}
+			rep.SpeedFailed = true
+			if !r.cfg.Advanced.Retry.Enabled || !r.cfg.Advanced.Retry.RetryZeroSpeed || rep.Attempts >= maxAttempts || ctx.Err() != nil {
+				break
+			}
+			rep.Retried = true
+			rep.RetryReason = "带宽为 0"
+			if tr != nil {
+				tr.Stages = append(tr.Stages, debuglog.Stage{
+					Name:   fmt.Sprintf("第 %d 次尝试结论：带宽为 0 → 仅重测带宽", rep.Attempts),
+					OK:     false,
+					Detail: "复用已获得的延迟、落地与解锁结果",
+				})
+			}
+			// 释放测速并发位后再退避，避免睡眠期间占住 speedSem
+			cancelled := false
+			select {
+			case <-ctx.Done():
+				cancelled = true
+			case <-time.After(time.Duration(rep.Attempts) * 700 * time.Millisecond):
+			}
+			if cancelled || ctx.Err() != nil {
+				break
+			}
+			rep.Attempts++
+			if tr != nil {
+				tr.Attempts = rep.Attempts
 			}
 		}
 	}
@@ -697,8 +741,9 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 
 		cur := func() NodeReport {
 			defer stopKernel()
-			return r.testSingleNodeAttempt(ctx, entry, attempt, trace)
+			return r.testSingleNodeAttempt(ctx, entry, attempt, maxAttempts, trace)
 		}()
+		attemptsMade = max(attemptsMade, cur.Attempts)
 
 		if trace != nil && (len(kernelLines) > 0 || kernelStats.Filtered > 0) {
 			if kernelStats.Filtered > 0 {
@@ -714,25 +759,23 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		case !hasRep:
 			rep, hasRep = cur, true
 		case cur.Alive && !rep.Alive:
-			cur.Retried, cur.RetryReason = rep.Retried, rep.RetryReason
+			if !cur.Retried {
+				cur.Retried, cur.RetryReason = rep.Retried, rep.RetryReason
+			}
 			rep = cur
 		case cur.Alive && rep.Alive:
 			mergeLiveRetry(&rep, cur)
 		}
 
-		if attempt >= maxAttempts {
+		if cur.Alive || attemptsMade >= maxAttempts {
 			break
 		}
 
-		// 判断是否需要重测
-		// 预算截断（FailureKind=budget / Truncated）不重测：再来一轮同样要吃满预算，只会更慢；
-		// 这类节点的「带宽 0」是没测完，不是节点的问题。
+		// 判断是否需要整节点重测（零带宽已在阶段 4 内部就地重测，不重跑延迟/落地/解锁）
+		// 预算截断（FailureKind=budget / Truncated）不重测：再来一轮同样要吃满预算，只会更慢。
 		reason := ""
-		switch {
-		case !cur.Alive && cur.FailureKind != "parse" && cur.FailureKind != "budget" && r.cfg.Advanced.Retry.RetryDead:
+		if !cur.Alive && cur.FailureKind != "parse" && cur.FailureKind != "budget" && r.cfg.Advanced.Retry.RetryDead {
 			reason = "不可达"
-		case cur.Alive && !cur.Truncated && cur.BandwidthMBps <= 0 && r.cfg.SpeedTest.Enabled && r.cfg.Advanced.Retry.RetryZeroSpeed:
-			reason = "带宽为 0"
 		}
 		if reason == "" {
 			break
@@ -906,6 +949,14 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 	cold := probeHTTPOnceTimed(ctx, httpCli, targetURL, pingTimeout, true)
 	ttfbMs, ok, firstErr := cold.Ms, cold.OK, cold.Err
 	if !ok {
+		// 代理认证失败时换备用探测 URL 同样会失败，直接跳过冗余请求。
+		if firstErr == "认证失败（密码 / UUID 错误）" {
+			rep.Alive = false
+			rep.ErrorMsg = firstErr
+			rep.FailureKind = "network"
+			rep.ColdTiming = cold.Timing
+			return
+		}
 		// 冷启动失败时，换用备用探测地址再确认 1 次（既排除单站点偶发阻断，又避免死节点重复空耗超时）
 		altURL := r.cfg.Latency.FallbackProbeURL
 		if altURL == "" {
@@ -1306,14 +1357,73 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 	return ip, country
 }
 
+type speedMeasureResult struct {
+	mbps       float64
+	ok         bool
+	connectMs  float64
+	transferMs float64
+	steady     bool
+}
+
+const (
+	speedWarmupMinTime  = 500 * time.Millisecond
+	speedWarmupMinBytes = 128 * 1024
+	speedSteadyMinTime  = 500 * time.Millisecond
+	speedSteadyMinBytes = 256 * 1024
+)
+
+func speedHeaderTimeout(timeout time.Duration) time.Duration {
+	if timeout <= 0 {
+		return 0
+	}
+	if timeout >= 6*time.Second {
+		return 4 * time.Second
+	}
+	return timeout
+}
+
+func formatSpeedStageDetail(sr speedMeasureResult, queued time.Duration) string {
+	detail := fmt.Sprintf("%.2f MB/s", sr.mbps)
+	var meta []string
+	if queued >= 100*time.Millisecond {
+		meta = append(meta, fmt.Sprintf("排队 %.1fs", queued.Seconds()))
+	}
+	if sr.ok {
+		if sr.connectMs > 0 {
+			meta = append(meta, fmt.Sprintf("建连 %.0fms", sr.connectMs))
+		}
+		if sr.steady {
+			meta = append(meta, fmt.Sprintf("稳态 %.2fs", sr.transferMs/1000))
+		} else if sr.transferMs > 0 {
+			meta = append(meta, fmt.Sprintf("传输 %.2fs", sr.transferMs/1000))
+		}
+	}
+	if len(meta) > 0 {
+		detail += " (" + strings.Join(meta, ", ") + ")"
+	}
+	return detail
+}
+
 // measureDownloadSpeed 下载定量数据流并按底层网卡实际字节读取速率计算 MB/s（支持单流/多流及备用 CDN 自动回退）
 func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.Client) float64 {
+	return r.measureDownloadSpeedDetailed(ctx, pClient).mbps
+}
+
+func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *proxyclient.Client) speedMeasureResult {
 	maxBytes := int64(r.cfg.SpeedTest.DownloadMB) * 1024 * 1024
 	if maxBytes <= 0 {
 		maxBytes = 20 * 1024 * 1024
 	}
 	timeout := time.Duration(r.cfg.SpeedTest.TimeoutSec) * time.Second
 	streams := max(r.cfg.SpeedTest.Streams, 1)
+
+	speedCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		speedCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	headerTimeout := speedHeaderTimeout(timeout)
 
 	urls := speedTestURLOrder(r.cfg.SpeedTest, func(n int, swap func(i, j int)) {
 		// Fisher–Yates；math/rand/v2 没有 Shuffle，用 IntN 实现
@@ -1325,16 +1435,17 @@ func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.
 
 	streams, perStreamBytes := downloadStreamBudget(maxBytes, streams)
 	for _, dlURL := range urls {
-		if ctx.Err() != nil {
-			return 0
+		if speedCtx.Err() != nil {
+			return speedMeasureResult{}
 		}
 		adjusted := adjustCloudflareBytesParam(dlURL, perStreamBytes)
-		mbps, ok := r.tryDownloadStreams(ctx, pClient, adjusted, perStreamBytes, streams, timeout)
-		if ok {
-			return math.Round(mbps*100) / 100
+		res := r.tryDownloadStreamsDetailed(speedCtx, pClient, adjusted, perStreamBytes, streams, timeout, headerTimeout)
+		if res.ok {
+			res.mbps = math.Round(res.mbps*100) / 100
+			return res
 		}
 	}
-	return 0
+	return speedMeasureResult{}
 }
 
 // speedTestURLOrder 构造测速源尝试顺序：默认 [主测速源] + fallback_urls（去重）。
@@ -1395,22 +1506,64 @@ func (r *Runner) tryDownloadStreams(
 	streams int,
 	timeout time.Duration,
 ) (float64, bool) {
-	dlCtx, cancel := context.WithTimeout(parentCtx, timeout)
-	defer cancel()
+	res := r.tryDownloadStreamsDetailed(parentCtx, pClient, dlURL, perStreamBytes, streams, timeout, 0)
+	return res.mbps, res.ok
+}
 
-	beforeBytes := pClient.BytesRead.Load()
+func (r *Runner) tryDownloadStreamsDetailed(
+	parentCtx context.Context,
+	pClient *proxyclient.Client,
+	dlURL string,
+	perStreamBytes int64,
+	streams int,
+	timeout time.Duration,
+	headerTimeout time.Duration,
+) speedMeasureResult {
+	dlCtx := parentCtx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		dlCtx, cancel = context.WithTimeout(parentCtx, timeout)
+		defer cancel()
+	}
+
 	start := time.Now()
 
-	var copiedTotal atomic.Int64
-	var okCount atomic.Int32
-	var wg sync.WaitGroup
+	var (
+		copiedTotal atomic.Int64
+		okCount     atomic.Int32
+		wg          sync.WaitGroup
+
+		timingMu        sync.Mutex
+		bodyStarted     bool
+		bodyStart       time.Time
+		wireAtBodyStart uint64
+		warmDone        atomic.Bool
+		warmStart       time.Time
+		wireAtWarm      uint64
+		copiedAtWarm    int64
+		lastAcceptedEnd time.Time
+	)
 
 	for range streams {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			reqCtx, cancelReq := context.WithCancel(dlCtx)
+			defer cancelReq()
+
+			var gotBody atomic.Bool
+			var headerTimer *time.Timer
+			if headerTimeout > 0 {
+				headerTimer = time.AfterFunc(headerTimeout, func() {
+					if !gotBody.Load() {
+						cancelReq()
+					}
+				})
+				defer headerTimer.Stop()
+			}
+
 			cli := &http.Client{Transport: pClient.Transport}
-			req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, dlURL, nil)
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, dlURL, nil)
 			if err != nil {
 				return
 			}
@@ -1422,7 +1575,7 @@ func (r *Runner) tryDownloadStreams(
 				return
 			}
 			defer resp.Body.Close()
-			if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 				return
 			}
 			reader := bufio.NewReader(resp.Body)
@@ -1430,36 +1583,107 @@ func (r *Runner) tryDownloadStreams(
 			if looksLikeHTMLResponse(prefix) {
 				return
 			}
-			okCount.Add(1)
-			buf := make([]byte, 64*1024)
-			n, _ := io.CopyBuffer(io.Discard, io.LimitReader(reader, perStreamBytes), buf)
-			if n > 0 {
-				copiedTotal.Add(n)
+
+			gotBody.Store(true)
+			if headerTimer != nil {
+				headerTimer.Stop()
 			}
+
+			// 排除 TCP/代理/TLS 握手、HTTP 响应头与 HTML 嗅探耗时，从首个有效正文块开始计时。
+			timingMu.Lock()
+			if !bodyStarted {
+				bodyStarted = true
+				bodyStart = time.Now()
+				wireAtBodyStart = pClient.BytesRead.Load()
+			}
+			timingMu.Unlock()
+			okCount.Add(1)
+
+			limited := io.LimitReader(reader, perStreamBytes)
+			buf := make([]byte, 64*1024)
+			emptyReads := 0
+			for {
+				nr, readErr := limited.Read(buf)
+				if nr > 0 {
+					emptyReads = 0
+					curCopied := copiedTotal.Add(int64(nr))
+					if !warmDone.Load() && curCopied >= speedWarmupMinBytes {
+						timingMu.Lock()
+						if !warmDone.Load() && bodyStarted && time.Since(bodyStart) >= speedWarmupMinTime {
+							warmStart = time.Now()
+							wireAtWarm = pClient.BytesRead.Load()
+							copiedAtWarm = curCopied
+							warmDone.Store(true)
+						}
+						timingMu.Unlock()
+					}
+				} else if readErr == nil {
+					emptyReads++
+					if emptyReads >= 100 {
+						break
+					}
+				}
+				if readErr != nil {
+					break
+				}
+			}
+
+			finishedAt := time.Now()
+			timingMu.Lock()
+			if finishedAt.After(lastAcceptedEnd) {
+				lastAcceptedEnd = finishedAt
+			}
+			timingMu.Unlock()
 		}()
 	}
 
 	wg.Wait()
-	elapsed := time.Since(start)
 	afterBytes := pClient.BytesRead.Load()
 
-	if okCount.Load() == 0 || elapsed <= 0 {
-		return 0, false
+	// 以实际响应体字节判断有效下载，不能让 TLS / HTTP 头部构成假成功。
+	const minUsefulBytes = 32 * 1024
+	totalCopied := copiedTotal.Load()
+	if okCount.Load() == 0 || !bodyStarted || totalCopied < minUsefulBytes {
+		return speedMeasureResult{}
 	}
 
-	var totalBytes uint64
-	if afterBytes > beforeBytes {
-		totalBytes = afterBytes - beforeBytes
-	} else if copiedTotal.Load() > 0 {
-		totalBytes = uint64(copiedTotal.Load())
+	end := lastAcceptedEnd
+	if end.IsZero() {
+		end = time.Now()
 	}
-	// 以实际响应体字节判断有效下载，不能让 TLS / HTTP 头部构成假成功。
-	// 速度数值仍保留原有底层字节口径，以免改变既有结果含义。
-	const minUsefulBytes = 32 * 1024
-	if copiedTotal.Load() < minUsefulBytes {
-		return 0, false
+
+	var (
+		elapsed    time.Duration
+		totalBytes uint64
+		steady     bool
+	)
+	if warmDone.Load() && end.Sub(warmStart) >= speedSteadyMinTime && (totalCopied-copiedAtWarm) >= speedSteadyMinBytes {
+		elapsed = end.Sub(warmStart)
+		steady = true
+		if afterBytes > wireAtWarm {
+			totalBytes = afterBytes - wireAtWarm
+		} else {
+			totalBytes = uint64(totalCopied - copiedAtWarm)
+		}
+	} else {
+		elapsed = end.Sub(bodyStart)
+		if afterBytes > wireAtBodyStart {
+			totalBytes = afterBytes - wireAtBodyStart
+		} else {
+			totalBytes = uint64(totalCopied)
+		}
+	}
+
+	if elapsed <= 0 || totalBytes == 0 {
+		return speedMeasureResult{}
 	}
 
 	mbPerSec := float64(totalBytes) / elapsed.Seconds() / (1024.0 * 1024.0)
-	return mbPerSec, true
+	return speedMeasureResult{
+		mbps:       mbPerSec,
+		ok:         true,
+		connectMs:  roundMs(bodyStart.Sub(start)),
+		transferMs: roundMs(elapsed),
+		steady:     steady,
+	}
 }
