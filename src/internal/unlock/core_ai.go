@@ -1292,30 +1292,133 @@ func geminiFlagStateAny(arrayRe, jsonRe *regexp.Regexp, body []byte) string {
 	return "missing"
 }
 
-// Claude API 地区探针（不经过 claude.ai 的 Cloudflare 人机验证）
+// Claude API 地区探针与 bootstrap 地区核验
 //
-// 背景：claude.ai/login 对数据中心出口经常返回 CF 验证页（just a moment / cf_chl），
-// 原始 HTML 里没有任何地区证据，只能记「未知」。而 api.anthropic.com 走同一份
-// Anthropic 支持地区名单（Claude.ai / Claude Code / API 共用），且该端点不做人机
-// 验证：无凭据请求在支持地区返回 401 authentication_error，在不支持地区返回
-// 403（not available in your region）。因此用无凭据 API 请求即可独立判定地区。
+// 背景：claude.ai/login 对数据中心出口经常返回 Cloudflare 验证页（cf-mitigated: challenge /
+// just a moment / cf_chl）。实测显示：
+//   - GET api.anthropic.com/v1/models 不经过人机验证且无请求体，支持地区返 401 authentication_error，
+//     受限地区/受限网络返 403 {"error":{"type":"forbidden","message":"Request not allowed"}}；
+//   - GET claude.ai/api/bootstrap（Android 客户端请求头）可直接返回 Anthropic 后端认定的
+//     statsig.user.country，比外部 GeoIP 库和边缘 trace 更权威。
 const (
-	claudeAPIURL = "https://api.anthropic.com/v1/messages"
-	// claudeAPIProbeBody 故意留空 messages：无凭据时先经过边缘地区校验（403）再到鉴权拦截（401），
-	// 不触达模型校验或消耗模型调用。
-	claudeAPIProbeBody = `{"model":"claude-haiku-4-5","max_tokens":1,"messages":[]}`
+	claudeModelsURL     = "https://api.anthropic.com/v1/models"
+	claudeBootstrapURL  = "https://claude.ai/api/bootstrap"
+	claudeCodeUserAgent = "claude-cli/2.0.0 (external, cli)"
+	claudeAndroidUA     = "Claude com.anthropic.claude/1.261023.20 (Android 30) Claude/1.261023.20"
 )
 
-// probeClaudeAPIRegion 用无凭据 API 请求判定 Claude 支持地区。
-// 返回值：StatusUnlocked（支持地区）/ StatusLocked（不支持地区）/ StatusError（证据不足）。
+var (
+	reClaudeLocalePrefix    = regexp.MustCompile(`^[a-z]{2}(?:-[a-z]{2,4})?$`)
+	errClaudeRegionRedirect = errors.New("claude redirected to official region-unavailable page")
+)
+
+func isCFChallengeResponse(hdr http.Header, lowerBody string) bool {
+	if strings.EqualFold(strings.TrimSpace(hdr.Get("cf-mitigated")), "challenge") {
+		return true
+	}
+	return strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl")
+}
+
+func isClaudeAPIForbiddenBlock(hdr http.Header, body []byte) bool {
+	if strings.EqualFold(strings.TrimSpace(hdr.Get("cf-mitigated")), "challenge") {
+		return false
+	}
+	var parsed struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(parsed.Error.Type), "forbidden") &&
+		strings.EqualFold(strings.TrimSpace(parsed.Error.Message), "Request not allowed")
+}
+
+func isOfficialClaudeRegionBlockURL(u *url.URL) bool {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "claude.ai", "claude.com", "anthropic.com", "www.anthropic.com":
+	default:
+		return false
+	}
+	p := strings.TrimSuffix(strings.ToLower(u.Path), "/")
+	if p == "/app-unavailable-in-region" {
+		return true
+	}
+	// 兼容多语言路径变体，如 /ja/app-unavailable-in-region、/zh-cn/app-unavailable-in-region。
+	if strings.HasSuffix(p, "/app-unavailable-in-region") {
+		prefix := strings.TrimPrefix(strings.TrimSuffix(p, "/app-unavailable-in-region"), "/")
+		return reClaudeLocalePrefix.MatchString(prefix)
+	}
+	return false
+}
+
+func applyClaudeRegion(r *Result, bootstrapCC, traceLoc string) {
+	switch {
+	case validISOAlpha2(bootstrapCC):
+		r.Region = strings.ToUpper(strings.TrimSpace(bootstrapCC))
+		r.RegionSource = "claude_bootstrap"
+	case validISOAlpha2(traceLoc):
+		r.Region = strings.ToUpper(strings.TrimSpace(traceLoc))
+		r.RegionSource = "claude_trace"
+	default:
+		r.Region = ""
+		r.RegionSource = ""
+	}
+}
+
+// probeClaudeBootstrapCountry 读取 Anthropic 后端 /api/bootstrap 的 statsig.user.country。
+// 仅作地区来源增强，失败或缺少有效 ISO-2 时返回空串，不影响主判定。
+func probeClaudeBootstrapCountry(ctx context.Context, env *SharedEnv) string {
+	cli := env.NewClient(0)
+	headers := map[string]string{
+		"User-Agent":                claudeAndroidUA,
+		"Anthropic-Client-Platform": "android",
+		"Accept":                    "application/json",
+	}
+	code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, claudeBootstrapURL, headers, nil, 128*1024)
+	if err != nil || code != http.StatusOK {
+		return ""
+	}
+	if u, parseErr := url.Parse(finalURL); parseErr != nil || !strings.EqualFold(u.Hostname(), "claude.ai") {
+		return ""
+	}
+	if isCFChallengeResponse(hdr, "") {
+		return ""
+	}
+	var parsed struct {
+		Statsig struct {
+			User struct {
+				Country string `json:"country"`
+			} `json:"user"`
+		} `json:"statsig"`
+	}
+	if json.Unmarshal(body, &parsed) != nil {
+		return ""
+	}
+	cc := strings.ToUpper(strings.TrimSpace(parsed.Statsig.User.Country))
+	if !validISOAlpha2(cc) {
+		return ""
+	}
+	return cc
+}
+
+// probeClaudeAPIRegion 用无凭据 GET /v1/models 判定 Claude 支持地区 / 网络封锁。
+// 返回值：StatusUnlocked（支持地区）/ StatusLocked（不支持地区或受限网络）/ StatusError（证据不足）。
 func probeClaudeAPIRegion(ctx context.Context, env *SharedEnv) Result {
 	cli := env.NewClient(3)
 	headers := map[string]string{
-		"Content-Type":      "application/json",
 		"anthropic-version": "2023-06-01",
 		"User-Agent":        claudeCodeUserAgent,
 	}
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodPost, claudeAPIURL, headers, strings.NewReader(claudeAPIProbeBody), 64*1024)
+	code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, claudeModelsURL, headers, nil, 64*1024)
 	if err != nil {
 		return Result{Status: StatusError, Reason: "request_error", Err: err}
 	}
@@ -1323,24 +1426,28 @@ func probeClaudeAPIRegion(ctx context.Context, env *SharedEnv) Result {
 		return Result{Status: StatusError, Reason: "foreign_redirect", Err: fmt.Errorf("Claude API 重定向到其他站点，无法确认可用性")}
 	}
 	lower := strings.ToLower(string(body))
-	landing := strings.ToUpper(strings.TrimSpace(env.LandingCountry))
+	if isCFChallengeResponse(hdr, lower) {
+		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude API 返回验证页，无法确认地区")}
+	}
 
-	// 不支持地区：Anthropic 边缘直接返 403，正文含地区字样。
-	if code == http.StatusForbidden &&
-		(strings.Contains(lower, "not available in your region") ||
+	// 不支持地区或受限网络：Anthropic 边缘返 403 {"error":{"type":"forbidden","message":"Request not allowed"}}。
+	if code == http.StatusForbidden {
+		if isClaudeAPIForbiddenBlock(hdr, body) {
+			return Result{Status: StatusLocked, Evidence: "Claude API 边缘返回 Request not allowed（不支持地区或受限网络）", Reason: "api_region_or_ip_blocked"}
+		}
+		if strings.Contains(lower, "not available in your region") ||
 			strings.Contains(lower, "unsupported_country_region_territory") ||
 			strings.Contains(lower, "unsupported region") ||
-			strings.Contains(lower, "not supported in your")) {
-		return Result{Status: StatusLocked, Region: landing, Evidence: "Claude API 边缘返回地区不支持", Reason: "api_region_blocked", RegionSource: "anthropic_api"}
+			strings.Contains(lower, "not supported in your") {
+			return Result{Status: StatusLocked, Evidence: "Claude API 边缘返回地区不支持", Reason: "api_region_blocked"}
+		}
+		// 403 但不是已知边缘拒绝结构：可能是 WAF/风控，不能当地区结论。
+		return Result{Status: StatusError, Reason: "api_forbidden_ambiguous", Err: fmt.Errorf("Claude API 返回 403 但无明确拒绝证据")}
 	}
-	// 支持地区：鉴权在地区校验之后，因此无凭据也是 401（或带 authentication_error 的 400）。
+	// 支持地区：鉴权在地区校验之后，无凭据稳定返回 401。
 	if code == http.StatusUnauthorized ||
 		(code == http.StatusBadRequest && strings.Contains(lower, "authentication_error")) {
-		return Result{Status: StatusUnlocked, Region: landing, Evidence: "Claude API 允许该出口，返回鉴权错误而非地区限制", Reason: "api_region_allowed", RegionSource: "anthropic_api"}
-	}
-	// 403 但不是地区文案：可能是 WAF/风控，不能当地区结论。
-	if code == http.StatusForbidden {
-		return Result{Status: StatusError, Reason: "api_forbidden_ambiguous", Err: fmt.Errorf("Claude API 返回 403 但无地区证据")}
+		return Result{Status: StatusUnlocked, Evidence: "Claude API 允许该出口，返回鉴权错误而非地区限制", Reason: "api_region_allowed"}
 	}
 	if code == http.StatusTooManyRequests {
 		return Result{Status: StatusError, Reason: "rate_limited", Err: fmt.Errorf("Claude API 返回 429，无法确认地区")}
@@ -1348,27 +1455,58 @@ func probeClaudeAPIRegion(ctx context.Context, env *SharedEnv) Result {
 	return Result{Status: StatusError, Reason: "api_unexpected", Err: fmt.Errorf("Claude API HTTP %d，无法确认地区", code)}
 }
 
-// claudeCodeUserAgent 模拟 Claude Code 客户端；部分边缘策略对浏览器 UA 反而更严。
-const claudeCodeUserAgent = "claude-cli/2.0.0 (external, cli)"
-
-// detectClaude 检测 Anthropic Claude 区域解锁情况
+// detectClaude 检测 Anthropic Claude 区域解锁情况。
+// 仅在软风控（challenge）与静态受限地区交叉验证（static_region_inconclusive）时调用 API 与 bootstrap，
+// 避免网页端硬封锁（web_hard_blocked）、外跳或错误响应被 API 洗白为 √。
 func detectClaude(ctx context.Context, env *SharedEnv) Result {
-	res := detectClaudeWeb(ctx, env)
+	res, traceLoc := detectClaudeWebWithTrace(ctx, env)
 	if res.Status != StatusError {
+		applyClaudeRegion(&res, "", traceLoc)
 		return res
 	}
-	// 只有「拿不到页面证据」的情况才换 API 端点复核；网络错误等仍按原样返回。
-	switch res.Reason {
-	case "challenge", "http_error", "invalid_response":
-	default:
+	if res.Reason != "challenge" && res.Reason != "static_region_inconclusive" {
 		return res
 	}
-	// api.anthropic.com 与 Claude.ai 共用同一份支持地区名单，且不做人机验证。
+
+	bootCh := make(chan string, 1)
+	goSafeSend(bootCh, "", func() string { return probeClaudeBootstrapCountry(ctx, env) })
 	api := probeClaudeAPIRegion(ctx, env)
+	bootstrapCC := <-bootCh
+
+	if res.Reason == "static_region_inconclusive" {
+		switch api.Status {
+		case StatusLocked:
+			applyClaudeRegion(&api, bootstrapCC, traceLoc)
+			return api
+		case StatusUnlocked:
+			// 仅当 Anthropic 后端自身确认国家不在受限名单时，才覆盖陈旧 trace 放行。
+			if bootstrapCC != "" && !claudeBlockedCountries[bootstrapCC] {
+				return Result{
+					Status:       StatusUnlocked,
+					Region:       bootstrapCC,
+					RegionSource: "claude_bootstrap",
+					Reason:       "bootstrap_region_allowed",
+					Evidence:     "Claude 登录页可达且 API 放行；backend statsig 地区确认支持（覆盖陈旧 trace）",
+				}
+			}
+			conflict := Result{
+				Status: StatusError,
+				Reason: "region_conflict",
+				Err:    fmt.Errorf("Claude 边缘地区 %s 在受限名单，但 API 返回 401 且后端地区未确认支持", traceLoc),
+			}
+			applyClaudeRegion(&conflict, bootstrapCC, traceLoc)
+			return conflict
+		default:
+			applyClaudeRegion(&res, bootstrapCC, traceLoc)
+			return res
+		}
+	}
+
+	// challenge 分支：API 无结论时保留网页侧原始 challenge 原因。
 	if api.Status == StatusError {
-		// API 也无结论时保留网页侧的原始原因，避免丢失诊断信息。
 		return res
 	}
+	applyClaudeRegion(&api, bootstrapCC, traceLoc)
 	if api.Status == StatusUnlocked {
 		api.Evidence = "Claude API 允许该出口（返回鉴权错误而非地区限制）；网页端被风控拦截未验证"
 		api.Note = "风控未验证"
@@ -1376,23 +1514,29 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	return api
 }
 
-// Never send Claude browser headers to an untrusted redirect destination.
+// Never send Claude browser headers to an untrusted redirect destination;
+// short-circuit official app-unavailable-in-region redirects immediately.
 func claudeRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if isOfficialClaudeRegionBlockURL(req.URL) {
+		return errClaudeRegionRedirect
+	}
 	if len(via) >= 5 || !strings.EqualFold(req.URL.Scheme, "https") || (req.URL.Port() != "" && req.URL.Port() != "443") {
 		return http.ErrUseLastResponse
 	}
-	host := req.URL.Hostname()
-	if strings.EqualFold(host, "claude.ai") || (strings.EqualFold(host, "claude.com") && strings.EqualFold(strings.TrimSuffix(req.URL.Path, "/"), "/app-unavailable-in-region")) {
+	if strings.EqualFold(req.URL.Hostname(), "claude.ai") {
 		return nil
 	}
 	return http.ErrUseLastResponse
 }
 
-// detectClaudeWeb 走 claude.ai 网页登录页判定（会受人机验证影响）。
-func detectClaudeWeb(ctx context.Context, env *SharedEnv) Result {
+// detectClaudeWebWithTrace 走 claude.ai 网页登录页判定，同时带回合法的 Cloudflare trace 国家码。
+func detectClaudeWebWithTrace(ctx context.Context, env *SharedEnv) (Result, string) {
 	cli := env.NewBrowserClient(5)
 	cli.CheckRedirect = claudeRedirectPolicy
-	loc := fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")
+	traceLoc := strings.ToUpper(strings.TrimSpace(fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")))
+	if !validISOAlpha2(traceLoc) {
+		traceLoc = ""
+	}
 	headers := map[string]string{
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
 		"Sec-Ch-Ua":                 `"Chromium";v="131", "Not_A Brand";v="24"`,
@@ -1404,39 +1548,42 @@ func detectClaudeWeb(ctx context.Context, env *SharedEnv) Result {
 		"Sec-Fetch-User":            "?1",
 		"Upgrade-Insecure-Requests": "1",
 	}
-	code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://claude.ai/login", headers, nil, 2*1024*1024)
+	code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, "https://claude.ai/login", headers, nil, 2*1024*1024)
 	if err != nil {
-		return fmtErr(err)
+		if errors.Is(err, errClaudeRegionRedirect) {
+			return Result{Status: StatusLocked, Reason: "web_region_blocked", Evidence: "Claude 登录页重定向至官方地区不可用页面"}, traceLoc
+		}
+		return fmtErr(err), traceLoc
 	}
 	lowerBody := strings.ToLower(string(body))
-	// 挑战和通用错误页不因出现地区字样就当成明确限制。
-	if strings.Contains(lowerBody, "just a moment") || strings.Contains(lowerBody, "cf_chl") {
-		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}
+	// 优先识别 cf-mitigated: challenge 响应头，避免“挑战页含地区字样”误判为锁区。
+	if isCFChallengeResponse(hdr, lowerBody) {
+		return Result{Status: StatusError, Reason: "challenge", Err: fmt.Errorf("Claude 返回验证页，无法确认网页可用性")}, traceLoc
+	}
+	if code == http.StatusTooManyRequests {
+		return Result{Status: StatusError, Reason: "rate_limited", Err: fmt.Errorf("Claude 登录页 HTTP 429，无法确认可用性")}, traceLoc
 	}
 
 	u, parseErr := url.Parse(finalURL)
 	trustedHost := parseErr == nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "claude.ai")
-	// claude.ai 的官方地区提示可能重定向到 claude.com 的专用页面。
-	// 仅信任精确 HTTPS 主机和路径；其他 claude.com 页面不是登录成功证据。
-	officialRegionPage := parseErr == nil && strings.EqualFold(u.Scheme, "https") &&
-		strings.EqualFold(u.Hostname(), "claude.com") && strings.EqualFold(strings.TrimSuffix(u.Path, "/"), "/app-unavailable-in-region")
+	officialRegionPage := parseErr == nil && isOfficialClaudeRegionBlockURL(u)
 	if (code == http.StatusOK || code == http.StatusForbidden) && (officialRegionPage || (trustedHost &&
 		(strings.Contains(strings.ToLower(u.Path), "unavailable") || strings.Contains(lowerBody, "app-unavailable-in-region") || strings.Contains(lowerBody, "unavailable in your region")))) {
-		return fmtLocked()
+		return Result{Status: StatusLocked, Reason: "web_region_blocked", Evidence: "Claude 登录页返回明确地区不可用提示"}, traceLoc
+	}
+	if code == http.StatusForbidden {
+		return Result{Status: StatusError, Reason: "web_hard_blocked", Err: fmt.Errorf("Claude 登录页返回 403（非验证页），可能被硬封锁或拒绝访问")}, traceLoc
 	}
 	if code != http.StatusOK || !trustedHost {
-		return Result{Status: StatusError, Reason: "http_error", Err: fmt.Errorf("Claude 登录页 HTTP %d 或目标不明，无法确认网页可用性", code)}
+		return Result{Status: StatusError, Reason: "http_error", Err: fmt.Errorf("Claude 登录页 HTTP %d 或目标不明，无法确认网页可用性", code)}, traceLoc
 	}
-	if loc == "" {
-		loc = env.LandingCountry
-	}
-	if claudeBlockedCountries[loc] {
-		return Result{Status: StatusError, Reason: "static_region_inconclusive", Err: fmt.Errorf("Claude 地区 %s 需进一步确认，静态名单不构成限制证据", loc)}
+	if traceLoc != "" && claudeBlockedCountries[traceLoc] {
+		return Result{Status: StatusError, Reason: "static_region_inconclusive", Err: fmt.Errorf("Claude 边缘地区 %s 需进一步交叉核验", traceLoc)}, traceLoc
 	}
 	// HTTP 200、通用错误页或单独的“login”均不足以证明是 Claude 登录页。
 	if !strings.Contains(lowerBody, "claude") ||
 		!(strings.Contains(lowerBody, "sign in") || strings.Contains(lowerBody, "log in") || strings.Contains(lowerBody, "login") || strings.Contains(lowerBody, "__next_data__")) {
-		return Result{Status: StatusError, Reason: "invalid_response", Err: fmt.Errorf("Claude 登录页缺少可验证的页面标记")}
+		return Result{Status: StatusError, Reason: "invalid_response", Err: fmt.Errorf("Claude 登录页缺少可验证的页面标记")}, traceLoc
 	}
-	return Result{Status: StatusUnlocked, Region: loc, Evidence: "Claude 登录页含页面标记，未验证登录和对话"}
+	return Result{Status: StatusUnlocked, Evidence: "Claude 登录页含页面标记，未验证登录和对话"}, traceLoc
 }

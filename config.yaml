@@ -241,6 +241,6 @@ output:
   unlocked_symbol: "√"
   locked_symbol: "×"
   # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"）。
-  # 仅展示 ChatGPT 网页 / Gemini / Netflix / Disney+ 等平台自身响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
+  # 仅展示 ChatGPT 网页 / Claude（bootstrap statsig 或 trace） / Gemini / Netflix / Disney+ 等响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
   # 设为 false 可恢复只输出 √ / √(备注) / × / -。
   show_unlock_region: true
