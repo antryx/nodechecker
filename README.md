@@ -64,7 +64,9 @@ inputs:
 - `-f` 和 `-u` 会在配置文件已有来源后追加；`output.split_subdir` 仅支持 `csv_file` 所在目录下的相对子目录名，禁止 `..`、绝对路径、盘符、Windows 保留名（如 `CON`/`NUL`/`COM1`）及非法字符，且目录与日志权限收紧为仅当前用户可读写（`0700`/`0600`）
 - `-debug` 生成的 `env.txt` 会记录程序版本与运行环境，但默认隐藏工作目录与命令行以防泄露本机路径、订阅链接与凭据
 - `-o` 覆盖 CSV 路径，正数 `-n` 覆盖节点并发
-- `-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能
+- `-no-speed`、`-no-unlock`、`-no-retry`、`-no-preflight` 只负责关闭对应功能（`retry_dead` 会跳过解析失败、预算耗尽及明确的代理认证失败；启用预检时，会对每个域名按 TCP 建连 RTT 升序钉住可达 IP，并在 DNS 首个有效响应后再等待短暂汇合窗口；预检提示「DNS 无结果 / 全部不可达」仅用于在非 UDP 节点主探测失败且未返回目标 HTTP 状态码时跳过冗余备用探测，绝不仅凭预检直接判死；冷探活阶段最多并发 `min(concurrent*3, 36)` 以快速排空不可达节点，后续采样/落地/解锁仍受 `network.concurrent` 限制）
+- 默认 `unlock.concurrent` 为 `8`（与 `-validate` 建议的 `4~8` 一致）；远程订阅与 `proxy-providers` 展开支持最多 4 路有界并发拉取，且严格保持原有顺序，遇到确定性 HTTP 404/410 或非法地址协议时不再轮询 UA 或追加 `flag=meta`
+- 检测结束后会打印一行 `[汇总]`（总行数、存活/带宽>0/零带宽/不可达/重测及总用时）和 `[失败分布]` 简表，无需开启 `-debug` 即可了解整体情况
 - `-node-timeout 120` 覆盖单节点整轮检测的总预算（秒，`0` 表示不限制，默认取 `network.node_timeout_sec`）
 - `-debug` 逐节点记录完整执行链路到 `crash-logs/`
 - `-crash-log` 强制开启崩溃与运行日志

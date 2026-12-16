@@ -853,9 +853,9 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		}
 
 		// 判断是否需要整节点重测（零带宽已在阶段 4 内部就地重测，不重跑延迟/落地/解锁）
-		// 预算截断（FailureKind=budget / Truncated）不重测：再来一轮同样要吃满预算，只会更慢。
+		// 预算截断（FailureKind=budget / Truncated）以及确定性解析/认证失败不重测。
 		reason := ""
-		if !cur.Alive && cur.FailureKind != "parse" && cur.FailureKind != "budget" && r.cfg.Advanced.Retry.RetryDead {
+		if !cur.Alive && !isNonRetryableDeadError(cur) && r.cfg.Advanced.Retry.RetryDead {
 			reason = "不可达"
 		}
 		if reason == "" {
@@ -882,6 +882,13 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 
 	rep.Attempts = max(attemptsMade, 1)
 	return rep
+}
+
+func isNonRetryableDeadError(cur NodeReport) bool {
+	if cur.FailureKind == "parse" || cur.FailureKind == "budget" {
+		return true
+	}
+	return cur.ErrorMsg == "认证失败（密码 / UUID 错误）"
 }
 
 func extractDomainHost(server string) string {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -293,6 +294,7 @@ func main() {
 
 	// 服务器域名可达性预检：在 Mihomo 全局解析器就绪之后、任何节点拨号之前，
 	// 把各域名解析出的可达 IP 钉进全局 hosts，避免随机解析到被封锁的 IP 而误判节点不可用。
+	runStart := time.Now()
 	if cfg.Network.Preflight {
 		pfStart := time.Now()
 		pf := preflight.Run(ctx, entries, preflight.Options{
@@ -361,6 +363,7 @@ func main() {
 		}
 	})
 	bar.Finish()
+	printRunSummary(reports, time.Since(runStart))
 
 	// 大量失败节点时集中落盘一份明细，方便反馈与自查
 	if sink.Enabled() && cfg.Advanced.CrashLog.CaptureNodeError {
@@ -494,6 +497,92 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 		sink.OpenRunDir()
 	}
 	fmt.Printf("[日志] 本次运行日志已写入: %s\n", sink.RunDir())
+}
+
+func deadReasonBucket(r tester.NodeReport) string {
+	if r.FailureKind == "parse" {
+		return "解析失败"
+	}
+	if r.FailureKind == "budget" {
+		return "预算耗尽"
+	}
+	if r.FailureKind == "cancelled" {
+		return "已取消"
+	}
+	msg := r.ErrorMsg
+	switch {
+	case strings.Contains(msg, "认证失败"):
+		return "认证失败"
+	case strings.Contains(msg, "超时"):
+		return "超时"
+	case strings.Contains(msg, "DNS") || strings.Contains(msg, "域名解析"):
+		return "DNS无结果"
+	case strings.Contains(msg, "TLS") || strings.Contains(msg, "握手"):
+		return "握手/TLS"
+	case strings.Contains(msg, "被拒绝"):
+		return "连接拒绝"
+	case strings.Contains(msg, "重置"):
+		return "连接重置"
+	case strings.Contains(msg, "提前关闭"):
+		return "提前关闭"
+	case strings.Contains(msg, "QUIC"):
+		return "QUIC失败"
+	default:
+		return "其他"
+	}
+}
+
+func printRunSummary(reports []tester.NodeReport, elapsed time.Duration) {
+	if len(reports) == 0 {
+		return
+	}
+	alive, bwPos, zeroAlive, retried, truncated := 0, 0, 0, 0, 0
+	deadBuckets := make(map[string]int)
+	for _, r := range reports {
+		if r.Retried {
+			retried++
+		}
+		if r.Truncated {
+			truncated++
+		}
+		if r.Alive {
+			alive++
+			if r.BandwidthMBps > 0 {
+				bwPos++
+			} else {
+				zeroAlive++
+			}
+			continue
+		}
+		deadBuckets[deadReasonBucket(r)]++
+	}
+	dead := len(reports) - alive
+	fmt.Printf("[汇总] 共 %d 行：存活 %d（带宽>0 %d，零带宽 %d）、不可达 %d、重测 %d", len(reports), alive, bwPos, zeroAlive, dead, retried)
+	if truncated > 0 {
+		fmt.Printf("、预算截断 %d", truncated)
+	}
+	fmt.Printf("（含预检总用时 %.1fs）\n", elapsed.Seconds())
+	if dead > 0 {
+		type kv struct {
+			k string
+			v int
+		}
+		items := make([]kv, 0, len(deadBuckets))
+		for k, v := range deadBuckets {
+			items = append(items, kv{k: k, v: v})
+		}
+		slices.SortFunc(items, func(a, b kv) int {
+			if a.v != b.v {
+				return b.v - a.v
+			}
+			return strings.Compare(a.k, b.k)
+		})
+		parts := make([]string, 0, min(4, len(items)))
+		for i := 0; i < len(items) && i < 4; i++ {
+			parts = append(parts, fmt.Sprintf("%s %d", items[i].k, items[i].v))
+		}
+		fmt.Printf("[失败分布] %s\n", strings.Join(parts, " / "))
+	}
 }
 
 // sourceLogName 优先使用显式别名（经脱敏与文件名清理）；未设置别名时不使用订阅路径、凭据或查询参数，也不把手动节点内容写进目录名。
