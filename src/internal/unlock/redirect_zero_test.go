@@ -19,7 +19,7 @@ func TestSharedEnvClientsRespectZeroMaxRedirects(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	env := &SharedEnv{BaseTransport: srv.Client().Transport}
+	env := &SharedEnv{BaseTransport: srv.Client().Transport.(*http.Transport)}
 
 	for _, tc := range []struct {
 		name   string
