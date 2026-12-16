@@ -61,7 +61,7 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 	want := map[string]bool{
 		"ip_native": true, "ip_usage": true, "ip_badges": true,
 		"chatgpt_web": true,
-		"gemini": true, "claude": true,
+		"gemini":      true, "claude": true,
 		"netflix": true, "disney": true,
 	}
 	ids := AllPlatformIDs()
