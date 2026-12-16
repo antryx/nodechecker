@@ -111,8 +111,13 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		return s, nil
 	}
 
+	_, rootStatErr := os.Stat(opts.Dir)
+	rootExisted := rootStatErr == nil
 	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建日志根目录失败: %w", err)
+	}
+	if !rootExisted {
+		warnIfACLError(opts.Dir, restrictDirACL(opts.Dir))
 	}
 	base := s.started.Format("20060102_150405")
 	if opts.Prefix != "" {
@@ -134,6 +139,7 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		}
 		break
 	}
+	warnIfACLError(runDir, restrictDirACL(runDir))
 	s.runDir = runDir
 
 	envLines := []string{
@@ -228,6 +234,10 @@ func (s *Sink) Close(summary Summary) error {
 	if !s.Enabled() {
 		return nil
 	}
+	csvLabel := "CSV 目录"
+	if strings.EqualFold(filepath.Ext(strings.TrimSpace(summary.CSVPath)), ".csv") {
+		csvLabel = "CSV 文件"
+	}
 	lines := []string{
 		"# node-checker 运行日志",
 		"",
@@ -238,7 +248,7 @@ func (s *Sink) Close(summary Summary) error {
 		fmt.Sprintf("- 可用节点: %d", summary.Alive),
 		fmt.Sprintf("- 失败节点: %d", summary.Dead),
 		fmt.Sprintf("- 自动重测节点: %d", summary.Retried),
-		fmt.Sprintf("- CSV 目录: %s", summary.CSVPath),
+		fmt.Sprintf("- %s: %s", csvLabel, summary.CSVPath),
 		"",
 	}
 	if len(summary.CSVFiles) > 0 {
