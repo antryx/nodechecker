@@ -77,7 +77,7 @@ func TestP8AllInvalidRowsRetryFallbackAndFailProbe(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := hits.Add(1)
 		if n == 1 {
-			_, _ = w.Write([]byte("not-a-valid-node-line\n"))
+			_, _ = w.Write([]byte("vmess://THIS_IS_BROKEN_1#b1\n"))
 			return
 		}
 		_, _ = w.Write([]byte("ss://YWVzLTEyOC1nY206cGFzcw@1.2.3.4:8388#good\n"))
@@ -92,13 +92,16 @@ func TestP8AllInvalidRowsRetryFallbackAndFailProbe(t *testing.T) {
 	}
 
 	srvBad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("broken-line-1\nbroken-line-2\n"))
+		_, _ = w.Write([]byte("vmess://THIS_IS_BROKEN_1#b1\nvmess://THIS_IS_BROKEN_2#b2\n"))
 	}))
 	defer srvBad.Close()
 
 	badRes := ProbeSubscription(srvBad.URL+"/sub", cfg)
 	if badRes.Err == nil || badRes.ValidNodes != 0 || badRes.InvalidNodes != 2 {
 		t.Fatalf("expected ProbeSubscription to fail when all rows invalid, got %+v", badRes)
+	}
+	if !strings.Contains(badRes.Err.Error(), "无效占位行") {
+		t.Fatalf("expected placeholder-row failure message, got %v", badRes.Err)
 	}
 }
 
@@ -140,7 +143,7 @@ func TestP8ProviderBudgetCapsRequestsAndBytes(t *testing.T) {
 	var calls atomic.Int32
 	_, _ = ParseContentOrderPreserving([]byte(b.String()), "sub", true, func(u string) ([]byte, error) {
 		calls.Add(1)
-		return []byte("proxies: []\n"), nil
+		return []byte("proxies:\n  - name: ok\n    type: ss\n    server: 1.2.3.4\n    port: 8388\n    cipher: aes-128-gcm\n    password: p\n"), nil
 	})
 	if int(calls.Load()) != maxProviderRequests {
 		t.Fatalf("expected provider fanout capped at %d, got %d", maxProviderRequests, calls.Load())

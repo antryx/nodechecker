@@ -526,6 +526,8 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		}
 		if country != "" || (!r.cfg.Latency.Enabled && ip != "") {
 			rep.Alive = true
+			rep.ErrorMsg = ""
+			rep.FailureKind = ""
 		}
 		budget.settle(time.Since(geoStart))
 		addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
@@ -711,11 +713,9 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			budget.settle(time.Since(dlStart))
 			rep.BandwidthMBps = sr.mbps
 			if rep.BandwidthMBps > 0 {
-				if !rep.Alive {
-					rep.Alive = true
-					rep.ErrorMsg = ""
-					rep.FailureKind = ""
-				}
+				rep.Alive = true
+				rep.ErrorMsg = ""
+				rep.FailureKind = ""
 			}
 			stageName := "阶段4 下载带宽测速"
 			if rep.Attempts > attempt {
