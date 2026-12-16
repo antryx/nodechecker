@@ -1,0 +1,82 @@
+﻿节点,协议,入口地址,带宽(MB/s),TTFB(ms),P95(ms),地区,落地IP,核心归属,接入用途,IP标签,ChatGPT网页,ChatGPT安卓,ChatGPT_iOS,Gemini,Claude,Netflix,Disney+
+剩余流量：472.86 GB,hysteria2,mg00.xueshanlink.ca:20601,10.08,1153,458,🇺🇸 US,38.92.27.171,原生 IP,企业 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,√ US
+距离下次重置剩余：27 天,hysteria2,mg00.xueshanlink.ca:20601,10.08,1153,458,🇺🇸 US,38.92.27.171,原生 IP,企业 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,√ US
+套餐到期：2027-01-11,hysteria2,mg00.xueshanlink.ca:20601,10.08,1153,458,🇺🇸 US,38.92.27.171,原生 IP,企业 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,√ US
+🔄建议每日更新订阅,hysteria2,mg00.xueshanlink.ca:20601,10.08,1153,458,🇺🇸 US,38.92.27.171,原生 IP,企业 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,√ US
+🛠️有超时请重启网络,vless,mg00.xueshanlink.ca:443,7.05,1180,367,🇺🇸 US,38.92.27.171,原生 IP,企业 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,√ US
+🇺🇸美·洛杉矶|专线-DS1,hysteria2,mg00.xueshanlink.ca:20601,10.08,1153,458,🇺🇸 US,38.92.27.171,原生 IP,企业 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,√ US
+🇺🇸美·洛杉矶|专线-DS2,vless,mg00.xueshanlink.ca:443,7.05,1180,367,🇺🇸 US,38.92.27.171,原生 IP,企业 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,√ US
+🇺🇸美·盐湖城|专线-DS1,hysteria2,mg01.xueshanlink.ca:20601,0.00,0,-,-,-,-,-,-,-,-,-,-,-,-,-
+🇺🇸美·盐湖城|专线-DS2,vless,mg01.xueshanlink.ca:443,0.22,2199,990,🇺🇸 US,38.246.112.210,原生 IP,未知,无,√ US,√ US,√ US,-,√,√ US,√ US
+🇺🇸美·凤凰城|专线-BP1,hysteria2,mg02.xueshanlink.ca:20601,10.52,1279,498,🇺🇸 US,162.251.162.205,原生 IP,企业 IP,代理,√ US,√ US,√ US,-,√,√ US,×
+🇺🇸美·凤凰城|专线-BP2,vless,mg02.xueshanlink.ca:443,3.12,2254,555,🇺🇸 US,162.251.162.205,原生 IP,企业 IP,代理,√ US,√ US,√ US,-,√,√ US,×
+🇺🇸美·凤凰城|专线-BP3,hysteria2,mg03.xueshanlink.ca:20601,17.53,1066,213,🇺🇸 US,162.251.162.119,原生 IP,未知,无,√ US,√ US,√ US,-,√,√ US,×
+🇺🇸美·凤凰城|专线-BP4,vless,mg03.xueshanlink.ca:443,4.38,842,203,🇺🇸 US,162.251.162.119,原生 IP,未知,无,√ US,√ US,√ US,-,√,√ US,×
+🇺🇸美·凤凰城|专线-BP5,hysteria2,mg04.xueshanlink.ca:20601,14.13,1085,408,🇺🇸 US,142.202.241.90,原生 IP,未知,高危滥用,√ US,√ US,√ US,-,√,√ US,×
+🇺🇸美·凤凰城|专线-BP6,vless,mg04.xueshanlink.ca:443,10.40,914,229,🇺🇸 US,142.202.241.90,原生 IP,未知,高危滥用,√ US,√ US,√ US,-,√,√ US,×
+🇰🇷韩SK·家宽|2倍率-5,vless,hg3.xueshanlink.ca:443,3.76,4780,311,🇰🇷 KR,211.210.155.128,原生 IP,住宅 IP,无,√ KR,√ KR,√ KR,√ KR,√,√ KR,√ KR
+🇰🇷韩SK·家宽|2倍率-6,vless,hg3.xueshanlink.ca:443,3.76,4780,311,🇰🇷 KR,211.210.155.128,原生 IP,住宅 IP,无,√ KR,√ KR,√ KR,√ KR,√,√ KR,√ KR
+🇰🇷韩SK·家宽|2倍率-3,vless,hg2.xueshanlink.ca:443,21.02,337,93,🇰🇷 KR,211.210.155.90,原生 IP,住宅 IP,无,√ KR,√ KR,√ KR,-,√,√ KR,√ KR
+🇰🇷韩SK·家宽|2倍率-4,vless,hg2.xueshanlink.ca:443,21.02,337,93,🇰🇷 KR,211.210.155.90,原生 IP,住宅 IP,无,√ KR,√ KR,√ KR,-,√,√ KR,√ KR
+🇯🇵日本·三网|SAK-1,hysteria2,rb.xueshanlink.ca:20601,8.94,1008,372,🇯🇵 JP,87.83.102.202,原生 IP,企业 IP,无,√ JP,√ JP,√ JP,-,√,√ JP,√ JP
+🇯🇵日本·三网|SAK-2,vless,rb.xueshanlink.ca:443,2.07,2012,523,🇯🇵 JP,87.83.102.202,原生 IP,企业 IP,无,√ JP,√ JP,√ JP,-,√,√ JP,√ JP
+🇯🇵日本·三网|SAK-3,hysteria2,rb2.xueshanlink.ca:20601,11.53,967,164,🇯🇵 JP,206.251.52.211,广播 IP,企业 IP,代理,√ JP,√ JP,√ JP,√ JP,√,√ US,√ US
+🇯🇵日本·三网|SAK-4,vless,rb2.xueshanlink.ca:443,0.89,681,369,🇯🇵 JP,206.251.52.211,广播 IP,企业 IP,代理,√ JP,√ JP,√ JP,√ JP,√,√ US,√ US
+🇯🇵日本·三网|SAK-5,hysteria2,rb3.xueshanlink.ca:20601,7.03,706,288,🇯🇵 JP,152.175.44.27,原生 IP,企业 IP,代理/高危滥用,√ JP,√ JP,√ JP,-,√,√ JP,√ JP
+🇯🇵日本·三网|SAK-6,vless,rb3.xueshanlink.ca:443,0.64,1531,770,🇯🇵 JP,152.175.44.27,原生 IP,企业 IP,代理/高危滥用,√ JP,√ JP,√ JP,-,√,√ JP,√ JP
+🇯🇵日本·三网|SAK-7,hysteria2,rb4.xueshanlink.ca:20601,6.41,1045,353,🇯🇵 JP,206.251.53.69,广播 IP,未知,无,√ JP,√ JP,√ JP,-,√,√ US,√ US
+🇯🇵日本·三网|SAK-8,vless,rb4.xueshanlink.ca:443,0.74,827,537,🇯🇵 JP,206.251.53.69,广播 IP,未知,无,√ JP,√ JP,√ JP,-,√,√ US,√ US
+🇭🇰香港HKT|专线住宅1,vless,xg188.xueshanlink.ca:443,9.37,1193,314,🇭🇰 HK,112.120.123.175,原生 IP,住宅 IP,无,×,×,×,-,×,√ HK,√ HK
+🇭🇰香港HKT|专线住宅2,hysteria2,xg188.xueshanlink.ca:20601,6.95,635,205,🇭🇰 HK,112.120.123.175,原生 IP,住宅 IP,无,×,×,×,-,×,√ HK,√ HK
+🇭🇰香港HKT|动态家宽1,vless,xg2.xueshanlink.ca:443,6.00,4363,417,🇭🇰 HK,209.9.202.192,原生 IP,住宅 IP,住宅代理,×,×,×,×,×,√ HK,√ HK
+🇭🇰香港HKT|动态家宽2,vless,xg2.xueshanlink.ca:443,6.00,4363,417,🇭🇰 HK,209.9.202.192,原生 IP,住宅 IP,住宅代理,×,×,×,×,×,√ HK,√ HK
+🇭🇰香港HKT|动态家宽3,hysteria2,xg1.xueshanlink.ca:20601,2.22,4784,900,🇭🇰 HK,209.9.202.132,原生 IP,住宅 IP,代理商网段/住宅代理,×,×,×,-,×,-,√ HK
+🇭🇰香港HKT|动态家宽4,hysteria2,xg1.xueshanlink.ca:20601,2.22,4784,900,🇭🇰 HK,209.9.202.132,原生 IP,住宅 IP,代理商网段/住宅代理,×,×,×,-,×,-,√ HK
+🇭🇰香港HKT动态|家宽5,vless,xg00.xueshanlink.ca:443,10.83,767,293,🇭🇰 HK,209.9.202.111,原生 IP,住宅 IP,无,×,×,×,-,×,√ HK,√ HK
+🇭🇰香港HKT动态|家宽6,vless,xg00.xueshanlink.ca:443,10.83,767,293,🇭🇰 HK,209.9.202.111,原生 IP,住宅 IP,无,×,×,×,-,×,√ HK,√ HK
+🇭🇰香港HKT三网|商宽1,hysteria2,xg01.xueshanlink.ca:20601,9.03,760,188,🇭🇰 HK,175.29.23.140,原生 IP,住宅 IP,代理商网段/住宅代理,×,×,×,×,×,√ HK,√ HK
+🇭🇰香港HKT三网|商宽2,vless,xg01.xueshanlink.ca:443,0.98,1391,788,🇭🇰 HK,175.29.23.140,原生 IP,住宅 IP,代理商网段/住宅代理,×,×,×,×,×,√ HK,√ HK
+🇭🇰香港HKT三网|商宽3,hysteria2,xg02.xueshanlink.ca:20601,8.82,1444,276,🇭🇰 HK,175.29.23.115,原生 IP,住宅 IP,住宅代理/高危滥用,×,×,×,×,×,√ HK,√ HK
+🇭🇰香港HKT三网|商宽4,vless,xg02.xueshanlink.ca:443,0.84,1348,779,🇭🇰 HK,175.29.23.115,原生 IP,住宅 IP,住宅代理/高危滥用,×,×,×,×,×,√ HK,√ HK
+🇭🇰香港HKT三网|商宽5,hysteria2,xg03.xueshanlink.ca:20601,8.96,1047,366,🇭🇰 HK,175.29.23.114,原生 IP,住宅 IP,代理商网段/住宅代理/高危滥用,×,×,×,-,×,√ HK,√ HK
+🇭🇰香港HKT三网|商宽6,vless,xg03.xueshanlink.ca:443,0.96,1548,672,🇭🇰 HK,175.29.23.114,原生 IP,住宅 IP,代理商网段/住宅代理/高危滥用,×,×,×,-,×,√ HK,√ HK
+🇹🇼台湾静态三网|家宽1,hysteria2,tw1.xueshanlink.ca:20601,2.78,3821,544,🇹🇼 TW,211.20.18.215,原生 IP,住宅 IP,无,√ TW,√ TW,√ TW,×,√,√ TW,√ TW
+🇹🇼台湾静态三网|家宽2,vless,tw1.xueshanlink.ca:443,2.62,1336,439,🇹🇼 TW,211.20.18.215,原生 IP,住宅 IP,无,√ TW,√ TW,√ TW,×,√,√ TW,√ TW
+🇹🇼台湾静态三网|家宽3,vless,tw.xueshanlink.ca:443,0.95,238,54,🇹🇼 TW,125.227.22.94,原生 IP,住宅 IP,无,√ TW,√ TW,√ TW,-,√,√ TW,√ TW
+🇹🇼台湾静态三网|家宽4,vless,tw.xueshanlink.ca:443,0.95,238,54,🇹🇼 TW,125.227.22.94,原生 IP,住宅 IP,无,√ TW,√ TW,√ TW,-,√,√ TW,√ TW
+🇹🇼台湾动态三网|家宽1,hysteria2,twx.xueshanlink.ca:20601,0.83,417,199,🇹🇼 TW,114.37.208.28,原生 IP,住宅 IP,无,√ TW,√ TW,√ TW,√ TW,√,√ TW,√ TW
+🇹🇼台湾动态三网|家宽2,vless,twx.xueshanlink.ca:443,26.82,636,86,🇹🇼 TW,114.37.208.28,原生 IP,住宅 IP,无,√ TW,√ TW,√ TW,√ TW,√,√ TW,√ TW
+🇹🇼台湾动态三网|家宽3,vless,x-tw01.xueshan168.cc:20600,22.69,1205,276,🇹🇼 TW,114.37.200.190,原生 IP,住宅 IP,无,√ TW,√ TW,√ TW,√ TW,√,√ TW,√ TW
+🇹🇼台湾动态三网|家宽4,vless,x-tw01.xueshan168.cc:20600,22.69,1205,276,🇹🇼 TW,114.37.200.190,原生 IP,住宅 IP,无,√ TW,√ TW,√ TW,√ TW,√,√ TW,√ TW
+🇸🇬 新加坡 | GCP-1,hysteria2,xjp.xueshanlink.ca:20601,1.86,2894,2038,🇸🇬 SG,34.87.147.33,广播 IP,机房 IP,无,√ SG,√ SG,√ SG,√ SG,√,√ SG,×
+🇸🇬 新加坡 | GCP-2,vless,xjp.xueshanlink.ca:443,6.69,3948,320,🇸🇬 SG,34.87.147.33,广播 IP,机房 IP,无,√ SG,√ SG,√ SG,√ SG,√,√ SG,×
+🇸🇬 新加坡 | GCP-3,hysteria2,xjp0.xueshanlink.ca:20601,2.27,3415,1344,🇸🇬 SG,34.143.194.89,广播 IP,机房 IP,无,√ SG,√ SG,√ SG,√ SG,√,√ SG,×
+🇸🇬 新加坡 | GCP-4,vless,xjp0.xueshanlink.ca:443,0.00,3732,3394,🇸🇬 SG,34.143.194.89,广播 IP,机房 IP,无,√ SG,√ SG,√ SG,√ SG,√,√ SG,×
+🇯🇵樱花✿·三网|双栈1,hysteria2,rbyh1.xueshanlink.ca:20601,1.36,575,1123,🇯🇵 JP,153.121.71.19,原生 IP,机房 IP,无,√ JP,√ JP,√ JP,√ JP,√,√ JP,√ JP
+🇯🇵樱花✿·三网|双栈2,hysteria2,rbyh2.xueshanlink.ca:20601,0.62,2579,672,🇯🇵 JP,2001:e42:102:1501:160:16:51:99,未知,未知,无,√ JP,√ JP,√ JP,×,√,√ JP,√ JP
+🇯🇵日本·京都|双栈原生,hysteria2,rbjd.xueshanlink.ca:20601,30.88,452,137,🇯🇵 JP,133.18.154.124,原生 IP,企业 IP,无,√ JP,√ JP,√ JP,-,√,√ JP,√ JP
+🇯🇵日本·大阪|双栈原生,hysteria2,rbdb.xueshanlink.ca:20601,11.73,1331,264,🇯🇵 JP,2406:8c00:0:3480:133:18:154:120,原生 IP,未知,无,√ JP,√ JP,√ JP,×,√,√ JP,√ JP
+🇯🇵日本·双栈|软银1,hysteria2,rb01.xueshanlink.ca:20601,1.02,2448,383,🇯🇵 JP,2602:f3f2:c3:6983:15b9:f4ed:ad40:cd30,未知,未知,无,√ JP,√ JP,√ JP,√ JP,√,√ JP,×
+🇯🇵日本·双栈|软银2,vless,rb01.xueshanlink.ca:443,0.00,3739,733,🇯🇵 JP,45.192.201.216,原生 IP,未知,无,√ JP,√ JP,√ JP,√ JP,√,√ JP,×
+🇯🇵日本·双栈|软银3,hysteria2,rb02.xueshanlink.ca:20601,0.40,1017,362,🇯🇵 JP,2602:f3f2:c5:1cec:da8c:f077:1f3c:322a,未知,未知,无,√ JP,√ JP,√ JP,-,√,√ JP,√ JP
+🇯🇵日本·双栈|软银4,vless,rb02.xueshanlink.ca:443,0.54,4454,785,🇯🇵 JP,45.192.201.121,广播 IP,未知,无,√ JP,√ JP,√ JP,-,√,√ JP,√ JP
+🇺🇸美·洛杉矶0.1倍率|-1,hysteria2,mg0.xueshanlink.ca:20601,5.60,1711,1002,🇺🇸 US,108.181.9.131,广播 IP,机房 IP,无,√ US,√ US,√ US,√ US,√,√ US,×
+🇺🇸美·洛杉矶0.1倍率|-2,vless,mg0.xueshanlink.ca:443,0.25,2988,949,🇺🇸 US,108.181.9.131,广播 IP,机房 IP,无,√ US,√ US,√ US,√ US,√,√ US,×
+🇺🇸美国·洛杉矶|DC2-1,hysteria2,mgdc2.xueshanlink.ca:20601,8.38,787,197,🇺🇸 US,192.129.217.112,原生 IP,机房 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,×
+🇺🇸美国·洛杉矶|DC2-2,vless,mgdc2.xueshanlink.ca:443,10.71,905,204,🇺🇸 US,192.129.217.112,原生 IP,机房 IP,代理/高危滥用,√ US,√ US,√ US,-,√,√ US,×
+🇺🇸美国·洛杉矶|原生-1,vless,mg3.xueshanlink.ca:20600,10.34,730,417,🇺🇸 US,107.172.252.247,原生 IP,未知,无,√ US,√ US,√ US,-,√,√ US,×
+🇺🇸美国·洛杉矶|原生-2,vless,mg3.xueshanlink.ca:20600,10.34,730,417,🇺🇸 US,107.172.252.247,原生 IP,未知,无,√ US,√ US,√ US,-,√,√ US,×
+🇲🇴澳门|特别行政区1,hysteria2,am.xueshanlink.ca:20601,11.27,1387,272,🇲🇴 MO,45.202.246.30,原生 IP,机房 IP,无,√ TW,√ TW,√ TW,√ MO,√,√ HK,√ HK
+🇲🇴澳门|特别行政区2,vless,am.xueshanlink.ca:443,3.08,1016,305,🇲🇴 MO,45.202.246.30,原生 IP,机房 IP,无,√ TW,√ TW,√ TW,√ MO,√,√ HK,√ HK
+🇹🇭泰国·曼谷|原生-1,hysteria2,tg.xueshanlink.ca:20601,7.49,1606,381,🇹🇭 TH,103.40.119.221,原生 IP,企业 IP,无,√ TH,√ TH,√ TH,-,√,√ TH,×
+🇹🇭泰国·曼谷|原生-2,vless,tg.xueshanlink.ca:443,2.94,1531,384,🇹🇭 TH,103.40.119.221,原生 IP,企业 IP,无,√ TH,√ TH,√ TH,-,√,√ TH,×
+🇬🇧英国·商宽|原生-1,hysteria2,yg.xueshanlink.ca:20601,3.07,1591,949,🇬🇧 GB,82.153.216.22,原生 IP,住宅 IP,无,√ GB,√ GB,√ GB,-,√,√ GB,×
+🇬🇧英国·商宽|原生-2,vless,yg.xueshanlink.ca:443,0.00,0,-,-,-,-,-,-,-,-,-,-,-,-,-
+🇻🇳越南·双栈|原生-1,vless,yn.xueshanlink.ca:443,3.31,1396,301,🇻🇳 VN,163.61.74.156,原生 IP,住宅 IP,无,√ VN,√ VN,√ VN,×,√,√ VN,×
+🇻🇳越南·双栈|原生-2,vless,yn.xueshanlink.ca:443,3.31,1396,301,🇻🇳 VN,163.61.74.156,原生 IP,住宅 IP,无,√ VN,√ VN,√ VN,×,√,√ VN,×
+🇩🇪德国|法兰克福-1,vless,dg.xueshanlink.ca:443,3.66,766,550,🇩🇪 DE,213.226.68.41,原生 IP,机房 IP,无,√ DE,√ DE,√ DE,√ DE,√,√ DE,×
+🇩🇪德国|法兰克福-2,vless,dg.xueshanlink.ca:443,3.66,766,550,🇩🇪 DE,213.226.68.41,原生 IP,机房 IP,无,√ DE,√ DE,√ DE,√ DE,√,√ DE,×
+🇫🇷法国|巴黎世家-1,vless,fg.xueshanlink.ca:443,4.39,925,252,🇫🇷 FR,103.82.101.241,原生 IP,未知,无,√ FR,√ FR,√ FR,×,√,√ FR,×
+🇫🇷法国|巴黎世家-2,vless,fg.xueshanlink.ca:443,4.39,925,252,🇫🇷 FR,103.82.101.241,原生 IP,未知,无,√ FR,√ FR,√ FR,×,√,√ FR,×
+🇳🇱荷兰|阿姆斯特丹1,vless,hl.xueshanlink.ca:443,10.26,723,196,🇳🇱 NL,185.246.152.142,原生 IP,未知,无,√ NL,√ NL,√ NL,-,√,√ NL,×
+🇳🇱荷兰|阿姆斯特丹2,vless,hl.xueshanlink.ca:443,10.26,723,196,🇳🇱 NL,185.246.152.142,原生 IP,未知,无,√ NL,√ NL,√ NL,-,√,√ NL,×
