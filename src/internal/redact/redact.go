@@ -92,8 +92,24 @@ func URL(raw string) string {
 	}
 }
 
+func trimTrailingUnmatchedBrackets(raw string) (string, string) {
+	openCount := strings.Count(raw, "[")
+	closeCount := strings.Count(raw, "]")
+	end := len(raw)
+	for end > 0 && raw[end-1] == ']' && closeCount > openCount {
+		end--
+		closeCount--
+	}
+	return raw[:end], raw[end:]
+}
+
+func replaceURLMatch(match string) string {
+	trimmed, suffix := trimTrailingUnmatchedBrackets(match)
+	return URL(trimmed) + suffix
+}
+
 func Text(s string) string {
-	s = urls.ReplaceAllStringFunc(s, URL)
+	s = urls.ReplaceAllStringFunc(s, replaceURLMatch)
 	s = headerSecrets.ReplaceAllString(s, "$1: [已隐藏]")
 	s = secrets.ReplaceAllString(s, "$1=[已隐藏]")
 	s = structuredSecrets.ReplaceAllString(s, "${1}[已隐藏]")

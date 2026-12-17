@@ -47,12 +47,17 @@ func CaptureFiltered(out *[]string, maxLines int, keep func(string) bool, stats 
 		defer close(done)
 		for ev := range sub {
 			localStats.Total++
-			line := truncLine(ev.Payload)
-			if keep != nil && !keep(line) {
+			payload := truncLine(ev.Payload)
+			if isNoisyDebugPayload(ev.LogLevel, payload) {
 				localStats.Filtered++
 				continue
 			}
-			buf.add(line)
+			// 先将原始 payload 交给 filter（兼容 [DNS] 等前缀匹配），落盘时再补级别前缀。
+			if keep != nil && !keep(payload) {
+				localStats.Filtered++
+				continue
+			}
+			buf.add("[" + formatLevel(ev.LogLevel) + "] " + payload)
 		}
 	}()
 	return func() {
@@ -152,4 +157,45 @@ func truncLine(s string) string {
 		return s
 	}
 	return string(r[:maxLineLen]) + "…"
+}
+
+func formatLevel(lvl log.LogLevel) string {
+	switch lvl {
+	case log.ERROR:
+		return "ERROR"
+	case log.WARNING:
+		return "WARN"
+	case log.INFO:
+		return "INFO"
+	case log.DEBUG:
+		return "DEBUG"
+	default:
+		return strings.ToUpper(lvl.String())
+	}
+}
+
+// isNoisyDebugPayload 过滤高并发下淹没缓冲的常规 DEBUG 握手过程噪声（REALITY / uTLS / XTLS 等）。
+// 仅在 DEBUG 级别生效，且包含异常、认证、限流或 DNS 关键词时一律保留。
+func isNoisyDebugPayload(lvl log.LogLevel, payload string) bool {
+	if lvl != log.DEBUG {
+		return false
+	}
+	low := strings.ToLower(payload)
+	for _, keep := range []string{
+		"fail", "err", "timeout", "deadline", "refused", "reset", "eof",
+		"407", "429", "auth", "invalid", "mismatch", "reject", "denied",
+		"closed", "fatal", "panic", "[dns]", "dns ",
+	} {
+		if strings.Contains(low, keep) {
+			return false
+		}
+	}
+	for _, noise := range []string{
+		"reality ", "utls", "xtls ", "tls'", "tls handshake", "fingerprint",
+	} {
+		if strings.Contains(low, noise) {
+			return true
+		}
+	}
+	return false
 }

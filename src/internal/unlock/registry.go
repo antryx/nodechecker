@@ -220,7 +220,9 @@ type PlatformDef struct {
 	// Category 为 -list-platforms 的「所属分类」：行为分类用常量 CategoryAI / CategoryRisk
 	//（Risk 决定是否计入「全部媒体/AI 检测项」及默认列），其余为纯展示用的地区分组标签。
 	Category string
-	Detect   func(ctx context.Context, env *SharedEnv) Result
+	// OptionalBlank 表示节点不可达或缺失结果时 CSV 导出留空而非填 "-"（如可选纯数字/元数据审计列）。
+	OptionalBlank bool
+	Detect        func(ctx context.Context, env *SharedEnv) Result
 }
 
 const (
@@ -572,6 +574,18 @@ func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
 // TraceFunc 解锁检测逐项结果回调（用于崩溃日志 / 深度诊断记录每个平台的耗时与错误）
 type TraceFunc func(result Result, elapsed time.Duration)
 
+// builtinIPProfilePlatformIDs 返回共用单次 getOrFetchIPProfile 的内置 IP 情报列。
+// RunAllTraced 将它们合并到同一个信号量槽位中，避免 6~9 个列同时占用 unlock.concurrent 阻塞媒体/AI 探测。
+func isBuiltinIPProfilePlatform(id string) bool {
+	switch id {
+	case "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
+		"ip_pure_score", "ip_scam_score", "ip_asn":
+		return true
+	default:
+		return false
+	}
+}
+
 // RunAllTraced 与 RunAll 相同，但每完成一个平台即回调一次 trace，便于落盘诊断
 func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, concurrent, timeoutSec, retries int, trace TraceFunc) map[string]Result {
 	results := make(map[string]Result, len(platformIDs))
@@ -589,6 +603,10 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	seenRun := make(map[string]struct{}, len(platformIDs))
+	var (
+		mediaDefs []PlatformDef
+		riskDefs  []PlatformDef
+	)
 
 	for _, rawID := range platformIDs {
 		def, ok := GetPlatform(rawID)
@@ -599,35 +617,98 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			continue
 		}
 		seenRun[def.ID] = struct{}{}
+		if isBuiltinIPProfilePlatform(def.ID) {
+			riskDefs = append(riskDefs, def)
+		} else {
+			mediaDefs = append(mediaDefs, def)
+		}
+	}
+
+	record := func(def PlatformDef, res Result, elapsed time.Duration) {
+		res.PlatformID = def.ID
+		res.ColumnName = def.ColumnName
+		mu.Lock()
+		results[def.ID] = res
+		mu.Unlock()
+		if trace != nil {
+			trace(res, elapsed)
+		}
+	}
+
+	timeout := time.Duration(timeoutSec) * time.Second
+	for _, def := range mediaDefs {
+		def := def
 		wg.Add(1)
-		goSafe(func() { // 捕获 def（不是循环变量 d），每个平台各自独立
+		goSafe(func() {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				res := Result{PlatformID: def.ID, ColumnName: def.ColumnName, Status: StatusSkipped, Err: ctx.Err()}
-				mu.Lock()
-				results[def.ID] = res
-				mu.Unlock()
-				if trace != nil {
-					trace(res, 0)
+				record(def, Result{Status: StatusSkipped, Err: ctx.Err()}, 0)
+				return
+			}
+			defer func() { <-sem }()
+
+			started := time.Now()
+			res := detectSafely(ctx, def, env, timeout, retries)
+			record(def, res, time.Since(started))
+		})
+	}
+
+	if len(riskDefs) > 0 {
+		wg.Add(1)
+		goSafe(func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				for _, def := range riskDefs {
+					record(def, Result{Status: StatusSkipped, Err: ctx.Err()}, 0)
 				}
 				return
 			}
 			defer func() { <-sem }()
 
 			started := time.Now()
-			res := detectSafely(ctx, def, env, time.Duration(timeoutSec)*time.Second, retries)
-			elapsed := time.Since(started)
-			res.PlatformID = def.ID
-			res.ColumnName = def.ColumnName
+			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+			prof := func() (p *IPProfile) {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						reportSubtaskPanic(recovered)
+						p = nil
+					}
+				}()
+				return env.getOrFetchIPProfile(attemptCtx)
+			}()
+			attemptExpired := attemptCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+			fetchElapsed := time.Since(started)
+			cancel()
 
-			mu.Lock()
-			results[def.ID] = res
-			mu.Unlock()
-
-			if trace != nil {
-				trace(res, elapsed)
+			snapEnv := &SharedEnv{ipProfileData: prof}
+			for _, def := range riskDefs {
+				res := func() (out Result) {
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							out = fmtErr(fmt.Errorf("解锁检测内部异常: %v", recovered))
+						}
+					}()
+					if ctx.Err() != nil {
+						return Result{Status: StatusSkipped, Err: ctx.Err()}
+					}
+					if prof == nil {
+						return Result{RawValue: "-", Err: errIPIntelUnavailable}
+					}
+					return def.Detect(ctx, snapEnv)
+				}()
+				if res.Status != StatusUnlocked && res.Status != StatusLocked && res.Status != StatusSkipped &&
+					(res.RawValue == "" || res.RawValue == "-" || res.RawValue == "未知") {
+					if attemptExpired && (res.Reason == "" || res.Reason == "request_error" || res.Reason == "http_error") {
+						res.Reason = "timeout"
+					} else if res.Reason == "" {
+						res.Reason = normalizeUncertainReason(res)
+					}
+				}
+				record(def, res, fetchElapsed)
 			}
 		})
 	}
@@ -646,9 +727,14 @@ func detectSafely(ctx context.Context, def PlatformDef, env *SharedEnv, timeout 
 	return detectWithRetry(ctx, def, env, timeout, retries)
 }
 
+// maxTimeoutRetries 限制整轮单平台超时后的重试次数：单次耗尽完整 timeout（默认 10s）后再连续重试 2 次会拖出 31s 长尾，
+// 对快失败（ECONNRESET/EOF）仍保留完整 retries 预算。
+const maxTimeoutRetries = 1
+
 func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) Result {
 	var last Result
 	attempts := max(retries+1, 1)
+	timeoutRetries := 0
 
 	for i := range attempts {
 		if err := parentCtx.Err(); err != nil {
@@ -681,6 +767,12 @@ func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv,
 		last = res
 		if res.Err == nil || !isTransientNetError(res.Err) {
 			return res
+		}
+		if attemptExpired || errors.Is(res.Err, context.DeadlineExceeded) {
+			timeoutRetries++
+			if timeoutRetries > maxTimeoutRetries {
+				return res
+			}
 		}
 	}
 	return last
@@ -736,12 +828,24 @@ func doRequestReadHeaders(
 	reqBody io.Reader,
 	maxBytes int64,
 ) (statusCode int, respHeader http.Header, body []byte, finalURL string, err error) {
+	statusCode, respHeader, body, finalURL, _, err = doRequestReadHeadersTruncated(ctx, client, method, targetURL, headers, reqBody, maxBytes)
+	return statusCode, respHeader, body, finalURL, err
+}
+
+func doRequestReadHeadersTruncated(
+	ctx context.Context,
+	client *http.Client,
+	method, targetURL string,
+	headers map[string]string,
+	reqBody io.Reader,
+	maxBytes int64,
+) (statusCode int, respHeader http.Header, body []byte, finalURL string, truncated bool, err error) {
 	if maxBytes <= 0 {
 		maxBytes = 256 * 1024
 	}
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, reqBody)
 	if err != nil {
-		return 0, nil, nil, "", err
+		return 0, nil, nil, "", false, err
 	}
 	req.Header.Set("User-Agent", defaultDesktopUA)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8")
@@ -753,7 +857,7 @@ func doRequestReadHeaders(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, nil, "", err
+		return 0, nil, nil, "", false, err
 	}
 	defer resp.Body.Close()
 
@@ -767,7 +871,7 @@ func doRequestReadHeaders(
 	case "gzip":
 		gz, gzErr := gzip.NewReader(resp.Body)
 		if gzErr != nil {
-			return resp.StatusCode, respHeader, nil, finalURL, fmt.Errorf("gzip 解压失败: %w", gzErr)
+			return resp.StatusCode, respHeader, nil, finalURL, false, fmt.Errorf("gzip 解压失败: %w", gzErr)
 		}
 		defer gz.Close()
 		reader = gz
@@ -775,11 +879,16 @@ func doRequestReadHeaders(
 		reader = brotli.NewReader(resp.Body)
 	}
 
-	data, readErr := io.ReadAll(io.LimitReader(reader, maxBytes))
-	if readErr != nil && !errors.Is(readErr, io.EOF) {
-		return resp.StatusCode, respHeader, data, finalURL, readErr
+	// 多读 1 字节以准确区分“恰巧等于上限”与“响应被截断”。
+	data, readErr := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	if int64(len(data)) > maxBytes {
+		truncated = true
+		data = data[:maxBytes]
 	}
-	return resp.StatusCode, respHeader, data, finalURL, nil
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return resp.StatusCode, respHeader, data, finalURL, truncated, readErr
+	}
+	return resp.StatusCode, respHeader, data, finalURL, truncated, nil
 }
 
 func fetchCFTraceLoc(ctx context.Context, client *http.Client, traceURL string) string {

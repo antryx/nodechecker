@@ -89,7 +89,17 @@ def ensure_branch_exists(branch):
     )
 
 
-def dispatch(command, artifact, timeout_min, branch, dispatch_id):
+def _positive_int(raw):
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("必须是正整数（分钟）") from exc
+    if value <= 0:
+        raise argparse.ArgumentTypeError("必须大于 0（分钟）")
+    return value
+
+
+def dispatch(command, artifact, branch, dispatch_id):
     args = [
         "workflow", "run", WORKFLOW, "--ref", branch,
         "-f", f"extra_command={command}",
@@ -122,7 +132,7 @@ def latest_run_id(branch, dispatch_id):
     sys.exit("找不到带唯一标识的 run（确认 workflow 支持 dispatch_id）")
 
 
-def wait_run(run_id, quiet=False):
+def wait_run(run_id, quiet=False, timeout_sec=3600):
     started = time.time()
     last = None
     while True:
@@ -135,8 +145,8 @@ def wait_run(run_id, quiet=False):
                 last = st
             if st == "completed":
                 return d.get("conclusion")
-        if time.time() - started > 3600:
-            sys.exit("run 超时（>1h）")
+        if time.time() - started > timeout_sec:
+            sys.exit(f"run 超时（>{timeout_sec // 60}m）")
         time.sleep(5)
 
 
@@ -231,7 +241,7 @@ def main():
         epilog="注意：命令本身要放在 -- 之后，否则会被当成 remote.py 的参数。",
     )
     ap.add_argument("--artifact", action="append", default=[])
-    ap.add_argument("--timeout-min", default="20")
+    ap.add_argument("--timeout-min", type=_positive_int, default=20, help="等待 run 完成的超时时间（分钟，必须 > 0）")
     ap.add_argument("--keep-issue", action="store_true", help="保留结果 issue 便于排查")
     ap.add_argument("--branch", default="", help="派发到哪个分支（默认取当前 git 分支，可用 NC_BRANCH 覆盖）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要执行的派发命令，不真的触发")
@@ -261,10 +271,10 @@ def main():
     ensure_branch_exists(branch)
     print(f"→ 派发：{inner}", file=sys.stderr)
     dispatch_id = uuid.uuid4().hex
-    dispatch(inner, ns.artifact, ns.timeout_min, branch, dispatch_id)
+    dispatch(inner, ns.artifact, branch, dispatch_id)
     run_id = latest_run_id(branch, dispatch_id)
     print(f"→ run {run_id}", file=sys.stderr)
-    conclusion = wait_run(run_id)
+    conclusion = wait_run(run_id, timeout_sec=ns.timeout_min * 60)
     print(f"→ 结论：{conclusion}", file=sys.stderr)
 
     number = find_result_issue(run_id)

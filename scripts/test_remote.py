@@ -139,5 +139,41 @@ class RemoteIdentityTest(unittest.TestCase):
         self.assertFalse(remote._is_matching_result_issue({**good, "title": "REMOTE_EXEC_RESULT 99999"}, pat))
 
 
+class RemoteTimeoutTest(unittest.TestCase):
+    def test_timeout_min_validation(self):
+        for bad in ("0", "-5", "abc"):
+            with self.subTest(raw=bad), self.assertRaises(Exception):
+                remote._positive_int(bad)
+        self.assertEqual(remote._positive_int("15"), 15)
+
+    def test_wait_run_enforces_custom_timeout(self):
+        resp = mock.Mock(returncode=0, stdout=json.dumps({"status": "in_progress", "conclusion": ""}))
+        with mock.patch.object(remote, "gh", return_value=resp), \
+             mock.patch.object(remote.time, "time", side_effect=[0, 1, 121]), \
+             mock.patch.object(remote.time, "sleep"), \
+             contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exc:
+                remote.wait_run(99, timeout_sec=120)
+        self.assertIn(">2m", str(exc.exception))
+
+    def test_main_passes_timeout_min_to_wait_run(self):
+        response = mock.Mock(returncode=0, stdout="[]", stderr="")
+        body = "exit_code: `0`\n```console\nok\n```\n"
+        with mock.patch.object(sys, "argv", ["remote.py", "--keep-issue", "--timeout-min", "7", "sh", "true"]), \
+             mock.patch.object(remote, "gh", return_value=response), \
+             mock.patch.object(remote, "resolve_branch", return_value=("test", "test")), \
+             mock.patch.object(remote, "ensure_branch_exists"), \
+             mock.patch.object(remote, "dispatch"), \
+             mock.patch.object(remote, "latest_run_id", return_value=42), \
+             mock.patch.object(remote, "wait_run", return_value="success") as wait_mock, \
+             mock.patch.object(remote, "find_result_issue", return_value=1), \
+             mock.patch.object(remote, "read_issue", return_value=body), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as result:
+                remote.main()
+        self.assertEqual(result.exception.code, 0)
+        wait_mock.assert_called_once_with(42, timeout_sec=420)
+
+
 if __name__ == "__main__":
     unittest.main()
