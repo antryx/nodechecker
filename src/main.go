@@ -31,20 +31,20 @@ import (
 const AppVersion = "v1.19.0 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
-	files        []string
-	subs         []string
-	output       string
-	concurrent   int
-	nodeTimeout  int // 单节点总预算秒数；-1 表示未在命令行指定
-	noSpeed      bool
-	noUnlock     bool
-	noRetry      bool
-	crashLog     bool
-	debug        bool
-	noProgress   bool
-	noColor      bool
-	noPreflight  bool
-	platforms    string
+	files       []string
+	subs        []string
+	output      string
+	concurrent  int
+	nodeTimeout int // 单节点总预算秒数；-1 表示未在命令行指定
+	noSpeed     bool
+	noUnlock    bool
+	noRetry     bool
+	crashLog    bool
+	debug       bool
+	noProgress  bool
+	noColor     bool
+	noPreflight bool
+	platforms   string
 }
 
 // nodeBudgetText 把 network.node_timeout_sec 渲染为启动参数行里的可读文本
