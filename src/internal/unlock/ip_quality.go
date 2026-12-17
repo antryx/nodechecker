@@ -69,26 +69,27 @@ type IPProfile struct {
 	ReverseDNS     string
 
 	// 原始探测源成功标记与信号
-	HasIPPure        bool
-	HasIPAPI         bool
-	HasIPAPIRisk     bool // ip-api 显式返回了 proxy 字段（未缺失）
-	HasIPInfo        bool // ipinfo.io（免费 HTTPS 伴生源）
-	HasWHOIS         bool
-	HasScamalytics   bool // scamalytics.com 显式返回了 0~100 欺诈分（独立于 FraudScore）
-	HasStopForumSpam bool // api.stopforumspam.org 显式返回了 appears/frequency
-	HasTorList       bool // check.torproject.org/torbulkexitlist 成功加载且目标为 IPv4
-	RawRes           bool // ippure isResidential
-	RawMobile        bool // ip-api mobile
-	RawHosting       bool // ip-api hosting
-	RawProxy         bool // ip-api proxy
-	RawBroadcast     bool // ippure isBroadcast
-	HasRawBcast      bool
-	FraudScore       int  // 仅来自 ippure 的 fraudScore（0~100，-1 表示未获取到）
-	ScamalyticsScore int  // 仅来自 scamalytics 的 fraud score（0~100，配合 HasScamalytics 使用）
-	SFSAppears       bool // StopForumSpam appears == 1
-	SFSFrequency     int  // StopForumSpam frequency
-	SFSTorExit       bool // StopForumSpam torexit == 1
-	InTorList        bool // 目标 IPv4 命中 Tor Project 官方 bulk exit list
+	HasIPPure         bool
+	HasIPAPI          bool
+	HasIPAPIRisk      bool // ip-api 显式返回了 proxy 字段（未缺失）
+	HasIPInfo         bool // ipinfo.io（免费 HTTPS 伴生源）
+	HasWHOIS          bool
+	HasPrefixOverview bool // RIPEstat prefix-overview 兜底拿到 ASN/holder（仅在 ASN==0 时触发）
+	HasScamalytics    bool // scamalytics.com 显式返回了 0~100 欺诈分（独立于 FraudScore）
+	HasStopForumSpam  bool // api.stopforumspam.org 显式返回了 appears/frequency
+	HasTorList        bool // check.torproject.org/torbulkexitlist 成功加载且目标为 IPv4
+	RawRes            bool // ippure isResidential
+	RawMobile         bool // ip-api mobile
+	RawHosting        bool // ip-api hosting
+	RawProxy          bool // ip-api proxy
+	RawBroadcast      bool // ippure isBroadcast
+	HasRawBcast       bool
+	FraudScore        int  // 仅来自 ippure 的 fraudScore（0~100，-1 表示未获取到）
+	ScamalyticsScore  int  // 仅来自 scamalytics 的 fraud score（0~100，配合 HasScamalytics 使用）
+	SFSAppears        bool // StopForumSpam appears == 1
+	SFSFrequency      int  // StopForumSpam frequency
+	SFSTorExit        bool // StopForumSpam torexit == 1
+	InTorList         bool // 目标 IPv4 命中 Tor Project 官方 bulk exit list
 
 	// 正交拆分输出字段（Excel 单列单义，零 "/" 拼接）
 	Attribution   string   // 原生 | 广播 | 不适用 | Bogon | 未知
@@ -125,9 +126,18 @@ type cachedWHOIS struct {
 }
 
 var (
-	ripeWHOISCache      sync.Map // key: "202.50.253.41" -> *cachedWHOIS
-	ripeWHOISCacheCount atomic.Int64
+	ripeWHOISCache       sync.Map // key: "202.50.253.41" -> *cachedWHOIS
+	ripeWHOISCacheCount  atomic.Int64
+	ripePrefixCache      sync.Map // key: "202.50.253.41" -> *cachedRIPEPrefix
+	ripePrefixCacheCount atomic.Int64
 )
+
+type cachedRIPEPrefix struct {
+	done   chan struct{}
+	asn    int
+	holder string
+	ok     bool
+}
 
 // ipapiCooldowns 记录「单个出口 IP」在 ip-api 上的限流冷却截止时间。
 // 所有情报请求都经被测节点代理发出，45 次/分钟免费额度按出口 IP 计（免费共享节点常被其他用户打满），
@@ -468,7 +478,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 							deleteProfile()
 						} else {
 							p := entry.profile
-							hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.FraudScore >= 0
+							hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.HasPrefixOverview || p.FraudScore >= 0
 							// 必须有真实的归属判定依据（登记国 / 广播标记 / CDN / 公共 DNS）才长期留存。
 							// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
 							hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
@@ -620,9 +630,13 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 
 	// 数据源 2：ip-api.com（含 reverse 反向域名 PTR、isp、org、mobile、proxy、hosting）
 	// 端点可通过 UnlockConfig.IPApiURL 覆盖（如付费 Pro HTTPS 端点），默认免费明文 HTTP。
+	// 已知 initialIP 时对默认 ip-api.com / 显式 {ip} 模板直接带目标 IP 查询，避免多 IP SNAT 出口池或双栈漂移导致整条响应被丢弃。
 	apiURL := strings.TrimSpace(e.IPApiURL)
 	if apiURL == "" {
 		apiURL = config.DefaultIPAPIURL
+	}
+	if !strings.EqualFold(apiURL, "off") {
+		apiURL = resolveIPAPIURL(apiURL, initialIP)
 	}
 	wg.Add(1)
 	goSafe(func() {
@@ -726,13 +740,12 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		if ipInfoURL == "" || strings.EqualFold(ipInfoURL, "off") {
 			ipInfoURL = "https://ipinfo.io/json"
 		}
-		if initialIP != "" {
-			// 支持在端点模板中显式带 {ip} 占位符（如自定义镜像 https://example.com/api/{ip}）
-			ipInfoURL = strings.ReplaceAll(ipInfoURL, "{ip}", initialIP)
-		}
-		if strings.Contains(ipInfoURL, "{ip}") {
-			// 模板要求已知落地 IP，但本次检测尚未拿到 → 跳过本源（不阻断 ip-api/WHOIS）
-			enabled = false
+		if enabled {
+			ipInfoURL = resolveIPInfoURL(ipInfoURL, initialIP)
+			if ipInfoURL == "" {
+				// 模板要求已知落地 IP，但本次检测尚未拿到 → 跳过本源（不阻断 ip-api/WHOIS）
+				enabled = false
+			}
 		}
 		if enabled {
 			wg.Add(1)
@@ -934,9 +947,34 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			mu.Unlock()
 		})
 	}
+	// 当并发源均未给出 ASN（如双源短暂 429/网络波动或仅拿到纯分数）时，
+	// 才条件性调用 RIPEstat prefix-overview 兜底补全 ASN 与 holder，正常节点零额外请求。
+	if p.IP != "" && p.ASN == 0 {
+		targetIP := p.IP
+		wg2.Add(1)
+		goSafe(func() {
+			defer wg2.Done()
+			asn, holder := cachedQueryRIPEStatPrefixOverview(ctx, e.RootCtx, cli, targetIP)
+			if asn <= 0 && holder == "" {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			p.HasPrefixOverview = true
+			if p.ASN == 0 && asn > 0 {
+				p.ASN = asn
+			}
+			if p.ASOrg == "" && holder != "" {
+				p.ASOrg = holder
+			}
+			if p.OrgName == "" && holder != "" {
+				p.OrgName = holder
+			}
+		})
+	}
 	wg2.Wait()
 
-	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && p.FraudScore < 0 && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !publicDNSIPs[p.IP] {
+	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && !p.HasPrefixOverview && p.FraudScore < 0 && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !publicDNSIPs[p.IP] {
 		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
 		p.Attribution = "-"
 		p.PrimaryType = "-"
@@ -1096,6 +1134,159 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 		return entry.country, entry.netname, entry.descr
 	case <-waitCtx.Done():
 		return "", "", ""
+	}
+}
+
+func normalizeTargetIP(ip string) string {
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return ""
+	}
+	return addr.Unmap().String()
+}
+
+// resolveIPAPIURL 在已知合法目标 IP 时把默认 ip-api.com 端点或显式 {ip} 模板改写为按目标 IP 查询，
+// 防止多 IP SNAT 出口池或双栈节点因自查出口漂移而整条丢弃响应；自定义域名保持原样。
+func resolveIPAPIURL(rawURL, initialIP string) string {
+	normIP := normalizeTargetIP(initialIP)
+	if strings.Contains(rawURL, "{ip}") {
+		if normIP == "" {
+			return rawURL
+		}
+		return strings.ReplaceAll(rawURL, "{ip}", normIP)
+	}
+	if normIP == "" {
+		return rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	host := strings.ToLower(u.Hostname())
+	if (host == "ip-api.com" || host == "pro.ip-api.com") && (u.Path == "/json" || u.Path == "/json/") {
+		u.Path = "/json/" + normIP
+		return u.String()
+	}
+	return rawURL
+}
+
+// resolveIPInfoURL 在已知合法目标 IP 时把默认 ipinfo.io/json 或显式 {ip} 模板改写为按目标 IP 查询；
+// 模板带 {ip} 但缺少合法目标 IP 时返回空串以跳过本源；自定义域名保持原样。
+func resolveIPInfoURL(rawURL, initialIP string) string {
+	normIP := normalizeTargetIP(initialIP)
+	if strings.Contains(rawURL, "{ip}") {
+		if normIP == "" {
+			return ""
+		}
+		return strings.ReplaceAll(rawURL, "{ip}", normIP)
+	}
+	if normIP == "" {
+		return rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "ipinfo.io" && u.Path == "/json" {
+		u.Path = "/" + normIP + "/json"
+		return u.String()
+	}
+	return rawURL
+}
+
+func queryRIPEStatPrefixOverview(ctx context.Context, cli *http.Client, ip string) (asn int, holder string) {
+	code, body, _, err := doRequestRead(
+		ctx,
+		cli,
+		http.MethodGet,
+		"https://stat.ripe.net/data/prefix-overview/data.json?resource="+url.QueryEscape(ip),
+		map[string]string{"Accept": "application/json"},
+		nil,
+		32*1024,
+	)
+	if err != nil || code != http.StatusOK {
+		return 0, ""
+	}
+	var res struct {
+		Data struct {
+			ASNs []struct {
+				ASN    int    `json:"asn"`
+				Holder string `json:"holder"`
+			} `json:"asns"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &res) != nil || len(res.Data.ASNs) == 0 {
+		return 0, ""
+	}
+	for _, a := range res.Data.ASNs {
+		h := strings.TrimSpace(a.Holder)
+		if a.ASN > 0 || h != "" {
+			return a.ASN, h
+		}
+	}
+	return 0, ""
+}
+
+func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *http.Client, ip string) (asn int, holder string) {
+	if waitCtx == nil {
+		waitCtx = context.Background()
+	}
+	key := whoisCacheKey(ip)
+	if key == "" {
+		return queryRIPEStatPrefixOverview(waitCtx, cli, ip)
+	}
+	var entry *cachedRIPEPrefix
+	loaded := false
+	if existing, ok := ripePrefixCache.Load(key); ok {
+		entry, loaded = existing.(*cachedRIPEPrefix), true
+	} else if ripePrefixCacheCount.Load() < maxIPCacheEntries {
+		cand := &cachedRIPEPrefix{done: make(chan struct{})}
+		actual, wasLoaded := ripePrefixCache.LoadOrStore(key, cand)
+		entry, loaded = actual.(*cachedRIPEPrefix), wasLoaded
+		if !wasLoaded {
+			ripePrefixCacheCount.Add(1)
+		}
+	}
+	if entry == nil {
+		qctx, cancel := context.WithTimeout(waitCtx, 5*time.Second)
+		defer cancel()
+		return queryRIPEStatPrefixOverview(qctx, cli, ip)
+	}
+	if !loaded {
+		if sharedCtx == nil {
+			sharedCtx = context.Background()
+		}
+		goSafe(func() {
+			defer func() {
+				if !entry.ok && ripePrefixCache.CompareAndDelete(key, entry) {
+					ripePrefixCacheCount.Add(-1)
+				}
+				close(entry.done)
+			}()
+			qctx, cancel := context.WithTimeout(sharedCtx, 5*time.Second)
+			defer cancel()
+			if isProdProxyClient(cli) {
+				pctx, pcancel := context.WithTimeout(qctx, 2500*time.Millisecond)
+				entry.asn, entry.holder = queryRIPEStatPrefixOverview(pctx, cli, ip)
+				pcancel()
+				if entry.asn <= 0 && entry.holder == "" && qctx.Err() == nil {
+					entry.asn, entry.holder = queryRIPEStatPrefixOverview(qctx, directWHOISClient, ip)
+				}
+			} else {
+				entry.asn, entry.holder = queryRIPEStatPrefixOverview(qctx, cli, ip)
+			}
+			entry.ok = entry.asn > 0 || entry.holder != ""
+		})
+	}
+	select {
+	case <-entry.done:
+		if waitCtx.Err() != nil {
+			return 0, ""
+		}
+		return entry.asn, entry.holder
+	case <-waitCtx.Done():
+		return 0, ""
 	}
 }
 

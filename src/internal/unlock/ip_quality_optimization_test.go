@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/antryx/nodechecker/internal/config"
 )
 
 func TestScamalyticsSeparatedFromIPPure(t *testing.T) {
@@ -533,4 +535,115 @@ func TestOrthogonalIPColumnsAndAuditOutputs(t *testing.T) {
 			check("ASN/机构", detectIPASN, tc.wantASN)
 		})
 	}
+}
+
+func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
+	t.Run("resolve_ipapi_and_ipinfo_urls", func(t *testing.T) {
+		apiDefault := "http://ip-api.com/json/?fields=status,countryCode,as,query"
+		if got := resolveIPAPIURL(apiDefault, "107.149.35.142"); got != "http://ip-api.com/json/107.149.35.142?fields=status,countryCode,as,query" {
+			t.Fatalf("unexpected ip-api v4 rewrite: %q", got)
+		}
+		if got := resolveIPAPIURL(apiDefault, "::ffff:198.1.233.186"); got != "http://ip-api.com/json/198.1.233.186?fields=status,countryCode,as,query" {
+			t.Fatalf("unexpected ip-api mapped v4 rewrite: %q", got)
+		}
+		if got := resolveIPAPIURL("https://example.com/json/?fields=query", "1.2.3.4"); got != "https://example.com/json/?fields=query" {
+			t.Fatalf("custom host must not be rewritten: %q", got)
+		}
+		if got := resolveIPAPIURL("https://example.com/api/{ip}", "2606:4700:7::"); got != "https://example.com/api/2606:4700:7::" {
+			t.Fatalf("placeholder rewrite failed: %q", got)
+		}
+		if got := resolveIPInfoURL("https://ipinfo.io/json", "107.149.35.142"); got != "https://ipinfo.io/107.149.35.142/json" {
+			t.Fatalf("unexpected ipinfo v4 rewrite: %q", got)
+		}
+		if got := resolveIPInfoURL("https://ipinfo.io/json", "2606:4700:7::"); got != "https://ipinfo.io/2606:4700:7::/json" {
+			t.Fatalf("unexpected ipinfo v6 rewrite: %q", got)
+		}
+		if got := resolveIPInfoURL("https://ipinfo.io/json", ""); got != "https://ipinfo.io/json" {
+			t.Fatalf("empty ip must preserve default self-check url: %q", got)
+		}
+		if got := resolveIPInfoURL("https://example.com/{ip}/json", ""); got != "" {
+			t.Fatalf("template missing ip must skip: %q", got)
+		}
+		if got := resolveIPInfoURL("https://ipinfo.test/json", "1.2.3.4"); got != "https://ipinfo.test/json" {
+			t.Fatalf("custom ipinfo host must not be rewritten: %q", got)
+		}
+	})
+
+	t.Run("prefix_overview_only_called_when_asn_missing", func(t *testing.T) {
+		const targetMissing = "198.51.100.210"
+		const targetPresent = "198.51.100.211"
+		ripePrefixCache.Delete(targetMissing)
+		ripePrefixCache.Delete(targetPresent)
+		t.Cleanup(func() {
+			ripePrefixCache.Delete(targetMissing)
+			ripePrefixCache.Delete(targetPresent)
+		})
+		var poHits atomic.Int32
+		tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Host == "stat.ripe.net" && strings.Contains(r.URL.Path, "prefix-overview"):
+				poHits.Add(1)
+				_, _ = io.WriteString(w, `{"data":{"asns":[{"asn":212238,"holder":"CDNEXT Datacamp Limited"}]}}`)
+			case r.Host == "stat.ripe.net" && strings.Contains(r.URL.Path, "whois"):
+				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"country","value":"DE"}]]}}`)
+			case r.Host == "ipapi.test" && strings.Contains(r.URL.RawQuery, "present"):
+				_, _ = io.WriteString(w, `{"status":"success","query":"`+targetPresent+`","countryCode":"DE","as":"AS24940 Hetzner Online GmbH","hosting":true}`)
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}))
+
+		// When ASN is already populated, prefix-overview must not fire.
+		envOK := &SharedEnv{BaseTransport: tr, LandingIP: targetPresent, LandingCountry: "DE", IPApiURL: "https://ipapi.test/json?case=present", IPHTTPSURL: "off"}
+		pOK := envOK.buildIPProfile(context.Background())
+		if pOK.ASN != 24940 || pOK.HasPrefixOverview || poHits.Load() != 0 {
+			t.Fatalf("expected prefix-overview skipped when ASN present, got p=%+v hits=%d", pOK, poHits.Load())
+		}
+
+		// When ASN is missing, prefix-overview fills ASN/holder and enables hosting classification without faking business.
+		envMiss := &SharedEnv{BaseTransport: tr, LandingIP: targetMissing, LandingCountry: "DE", IPApiURL: "off", IPHTTPSURL: "off"}
+		pMiss := envMiss.buildIPProfile(context.Background())
+		if !pMiss.HasPrefixOverview || pMiss.ASN != 212238 || pMiss.PrimaryType != TypeHosting || poHits.Load() != 1 {
+			t.Fatalf("expected prefix-overview fallback to populate AS212238 机房, got p=%+v hits=%d", pMiss, poHits.Load())
+		}
+		if got := detectIPASN(context.Background(), &SharedEnv{ipProfileData: pMiss}).RawValue; got != "AS212238 CDNEXT Datacamp Limited" {
+			t.Fatalf("ASN/机构 = %q, want AS212238 CDNEXT Datacamp Limited", got)
+		}
+	})
+
+	t.Run("parameterized_ipapi_and_ipinfo_survive_ippure_pool_mismatch", func(t *testing.T) {
+		const target = "203.0.113.142"
+		const poolPeer = "203.0.113.139"
+		var sawAPIPath, sawInfoPath string
+		tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.Host {
+			case "my.ippure.com":
+				// Self-check exits from SNAT pool peer — must still be rejected cleanly (strict match preserved).
+				_, _ = io.WriteString(w, `{"ip":"`+poolPeer+`","countryCode":"FI","fraudScore":90,"isResidential":false}`)
+			case "ip-api.com":
+				sawAPIPath = r.URL.Path
+				_, _ = io.WriteString(w, `{"status":"success","query":"`+target+`","countryCode":"FI","as":"AS212238 Datacamp Limited","proxy":true,"hosting":false}`)
+			case "ipinfo.io":
+				sawInfoPath = r.URL.Path
+				_, _ = io.WriteString(w, `{"ip":"`+target+`","country":"FI","org":"AS212238 Datacamp Limited"}`)
+			case "stat.ripe.net":
+				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"country","value":"FI"}]]}}`)
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}))
+		env := &SharedEnv{BaseTransport: tr, LandingIP: target, LandingCountry: "FI", IPApiURL: config.DefaultIPAPIURL, IPHTTPSURL: config.DefaultIPHTTPSURL}
+		p := env.buildIPProfile(context.Background())
+		if sawAPIPath != "/json/"+target || sawInfoPath != "/"+target+"/json" {
+			t.Fatalf("expected parameterized paths, got api=%q info=%q", sawAPIPath, sawInfoPath)
+		}
+		if p.HasIPPure || !p.HasIPAPI || !p.HasIPInfo {
+			t.Fatalf("expected strict ippure rejection with exact ip-api & ipinfo accepted, got %+v", p)
+		}
+		if p.ASN != 212238 || p.PrimaryType != TypeHosting || p.Attribution != AttrNative {
+			t.Fatalf("expected 原生/机房/AS212238, got %+v", p)
+		}
+	})
 }
