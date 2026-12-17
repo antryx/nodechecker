@@ -37,7 +37,6 @@ func skipIfDeadConfig(skipIfDead bool) *config.Config {
 	cfg.SpeedTest.SkipIfDead = skipIfDead
 	cfg.Unlock.Enabled = true
 	cfg.Unlock.Platforms = []string{"netflix"}
-	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.TimeoutSec = 2
 	cfg.Unlock.Retries = 0
 	cfg.Advanced.Retry.Enabled = false

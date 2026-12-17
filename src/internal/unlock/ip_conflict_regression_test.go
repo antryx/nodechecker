@@ -43,7 +43,10 @@ func TestUnknownLandingIPWithConflictingSources(t *testing.T) {
 			}{
 				{"核心归属", detectIPNative, "未知"},
 				{"接入用途", detectIPUsage, "未知"},
-				{"IP标签", detectIPBadges, "-"},
+				{"网段特征", detectIPSubnet, "未知"},
+				{"匿名属性", detectIPAnon, "-"},
+				{"滥用信号", detectIPAbuse, "-"},
+				{"核验覆盖", detectIPCoverage, "-"},
 			} {
 				got := tc.get(ctx, env)
 				if got.RawValue != tc.want || got.Reason != "ip_source_conflict" {

@@ -18,7 +18,6 @@ func TestAuditUnknownRegionAndP95Export(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.UTF8BOM = false
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.Platforms = []string{"netflix"}
 	p := filepath.Join(t.TempDir(), "x.csv")
 	reports := []tester.NodeReport{{Index: 1, Name: "unknown", Alive: true, Region: "-", P95Ms: 14, P95Samples: 1, Unlocks: map[string]unlock.Result{"netflix": {Status: unlock.StatusUnlocked}}}, {Index: 2, Name: "known", Alive: true, Region: "US", P95Ms: 40, P95Samples: 20, Unlocks: map[string]unlock.Result{"netflix": {Status: unlock.StatusUnlocked}}}}

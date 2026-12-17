@@ -287,33 +287,12 @@ func MediaPlatformIDs() []string {
 
 // ActivePlatformIDs 返回实际生效的平台 ID 列表，是 -validate 摘要、启动参数行与 CSV 列的统一口径：
 //   - enabled 为 false 时没有任何检测项；
-//   - 未全开时原样返回用户列表（未知/重复项由 -validate 提示、运行时跳过）；
-//   - 全开（enable_all_platforms / -all-platforms）只包含「媒体/AI」项，Risk 类（IP 归属）必须显式列出；
-//     显式列出的项按原顺序追加在全开项之后，已在全开项中的不重复。
-func ActivePlatformIDs(enabled, enableAll bool, platforms []string) []string {
+//   - enabled 为 true 时原样返回用户列表（未知/重复项由 -validate 提示、运行时跳过）。
+func ActivePlatformIDs(enabled bool, platforms []string) []string {
 	if !enabled {
 		return nil
 	}
-	if !enableAll {
-		return platforms
-	}
-	ids := MediaPlatformIDs()
-	seen := make(map[string]struct{}, len(ids)+len(platforms))
-	for _, id := range ids {
-		seen[id] = struct{}{}
-	}
-	for _, id := range platforms {
-		key := id
-		if def, ok := GetPlatform(id); ok {
-			key = def.ID
-		}
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		ids = append(ids, id)
-	}
-	return ids
+	return platforms
 }
 
 // AllPlatformDefs 返回所有内置平台详情（用于 -list-platforms 展示）
@@ -340,8 +319,6 @@ func normalizePlatformAlias(id string) string {
 		return "ip_native"
 	case "usage":
 		return "ip_usage"
-	case "badge", "badges", "ip_badge":
-		return "ip_badges"
 	case "subnet", "ip_subnet_feature":
 		return "ip_subnet"
 	case "anon", "anonymity":

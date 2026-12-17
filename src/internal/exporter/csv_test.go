@@ -132,8 +132,7 @@ func TestFormatRegion(t *testing.T) {
 func TestRiskColumnsFollowRegion(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.EnableAllPlatforms = true
-	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"}
+	cfg.Unlock.Platforms = []string{"chatgpt_web", "gemini", "claude", "netflix", "disney", "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"}
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "all.csv")
 
 	written, err := WriteCSVToPath(cfg, []tester.NodeReport{{Index: 1, Name: "n1", Type: "vless", Alive: true, Region: "JP"}}, cfg.Output.CSVFile)
@@ -227,7 +226,7 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 		"节点": true, "协议": true, "入口地址": true, "带宽(MB/s)": true,
 		"TTFB(ms)": true, "P95(ms)": true, "地区": true, "落地IP": true,
 		"核心归属": true, "接入用途": true, "网段特征": true, "匿名属性": true,
-		"滥用信号": true, "核验覆盖": true, "IP标签": true,
+		"滥用信号": true, "核验覆盖": true,
 		"IPPure分": true, "Scam分": true, "ASN/机构": true,
 	}
 	checked := 0
@@ -248,7 +247,6 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 func TestCSVAuditScoreColumnsAllowEmpty(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.Platforms = []string{"ip_native", "ip_pure_score", "ip_scam_score", "ip_asn"}
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "audit.csv")
 
@@ -302,7 +300,6 @@ func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "out.csv")
 	cfg.Output.IncludeIPColumn = true
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.Platforms = []string{"chatgpt_web", "ip_native"}
 	reports := []tester.NodeReport{{Name: "n", Type: "ss", Alive: true, Region: "=REGION", LandingIP: "=IP", Unlocks: map[string]unlock.Result{"ip_native": {RawValue: "=FORMULA"}}}}
 	p, e := WriteCSVToPath(cfg, reports, cfg.Output.CSVFile)
@@ -335,7 +332,6 @@ func TestWriteCSVDeduplicatesPlatformAliases(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "alias.csv")
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.Platforms = []string{"chatgpt", "chatgpt_web", "Netflix", "netflix"}
 
 	p, err := WriteCSVToPath(cfg, []tester.NodeReport{{Name: "n", Type: "ss", Alive: true, Region: "US"}}, cfg.Output.CSVFile)

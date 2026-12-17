@@ -115,7 +115,7 @@ func TestShowUnlockRegionDefaultAndConfigValues(t *testing.T) {
 		content string
 		want    bool
 	}{
-		{"no key keeps default", "output:\n  unlocked_symbol: '√'\n", true},
+		{"no key keeps default", "output:\n  utf8_bom: true\n", true},
 		{"explicit true", "output:\n  show_unlock_region: true\n", true},
 		{"explicit false restores symbol only", "output:\n  show_unlock_region: false\n", false},
 	} {
