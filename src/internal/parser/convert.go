@@ -2,6 +2,7 @@ package parser
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"net/url"
 	"slices"
@@ -9,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/goccy/go-json"
-	"github.com/samber/lo"
 )
 
 // ParseSingBoxWithMetadata 解析带注释元数据的 Sing-Box / Xray 配置文件
@@ -107,7 +107,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 		conv := map[string]any{
 			"server": strField(m, "server", "server_address"),
 			"port":   ToIntPort(m["server_port"]),
-			"name":   lo.CoalesceOrEmpty(strField(m, "tag"), typ),
+			"name":   cmp.Or(strField(m, "tag"), typ),
 		}
 
 		switch typ {
@@ -150,7 +150,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 			conv["type"] = "vmess"
 			conv["uuid"] = m["uuid"]
 			conv["alterId"] = ToIntPort(m["alter_id"])
-			conv["cipher"] = lo.CoalesceOrEmpty(strField(m, "security"), "auto")
+			conv["cipher"] = cmp.Or(strField(m, "security"), "auto")
 			if pe := strField(m, "packet_encoding"); pe != "" {
 				conv["packet-encoding"] = pe
 			}
@@ -244,7 +244,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 
 		case "ssh":
 			conv["type"] = "ssh"
-			conv["username"] = lo.CoalesceOrEmpty(strField(m, "user"), "root")
+			conv["username"] = cmp.Or(strField(m, "user"), "root")
 			conv["password"] = m["password"]
 			if pk := strField(m, "private_key"); pk != "" {
 				conv["private-key"] = pk
@@ -288,7 +288,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 		case "sudoku":
 			conv["type"] = "sudoku"
 			conv["password"] = m["password"]
-			conv["key"] = lo.CoalesceOrEmpty(strField(m, "key"), strField(m, "password"))
+			conv["key"] = cmp.Or(strField(m, "key"), strField(m, "password"))
 
 		case "masque":
 			conv["type"] = "masque"
@@ -318,7 +318,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 					if ep := strField(peer, "server", "address"); ep != "" {
 						conv["server"] = ep
 					}
-					if pp := ToIntPort(lo.CoalesceOrEmpty(peer["server_port"], peer["port"])); pp > 0 {
+					if pp := cmp.Or(ToIntPort(peer["server_port"]), ToIntPort(peer["port"])); pp > 0 {
 						conv["port"] = pp
 					}
 					if res, ok := peer["reserved"]; ok {
@@ -336,7 +336,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 						if ep := strField(pm, "server", "address"); ep != "" {
 							cp["server"] = ep
 						}
-						if pp := ToIntPort(lo.CoalesceOrEmpty(pm["server_port"], pm["port"])); pp > 0 {
+						if pp := cmp.Or(ToIntPort(pm["server_port"]), ToIntPort(pm["port"])); pp > 0 {
 							cp["port"] = pp
 						}
 						if pk := strField(pm, "public_key", "public-key"); pk != "" {
@@ -588,7 +588,7 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 		return nil
 	}
 
-	name := lo.CoalesceOrEmpty(strField(out, "tag", "ps"), "xray-"+protocol)
+	name := cmp.Or(strField(out, "tag", "ps"), "xray-"+protocol)
 	var node map[string]any
 
 	switch protocol {
@@ -618,7 +618,7 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 		}
 		if protocol == "vmess" {
 			node["alterId"] = ToIntPort(userConf["alterId"])
-			node["cipher"] = lo.CoalesceOrEmpty(strField(userConf, "security"), "auto")
+			node["cipher"] = cmp.Or(strField(userConf, "security"), "auto")
 		} else if flow := strField(userConf, "flow"); flow != "" {
 			node["flow"] = flow
 		}
@@ -1050,28 +1050,28 @@ func ParseWireGuardURI(link string) map[string]any {
 		privKey = u.User.Username()
 	}
 	if privKey == "" {
-		privKey = lo.CoalesceOrEmpty(q.Get("privatekey"), q.Get("private_key"), q.Get("secretkey"))
+		privKey = cmp.Or(q.Get("privatekey"), q.Get("private_key"), q.Get("secretkey"))
 	}
 
 	node := map[string]any{
 		"type":        "wireguard",
-		"name":        lo.CoalesceOrEmpty(strings.TrimPrefix(u.Fragment, "#"), "wg-"+u.Hostname()),
+		"name":        cmp.Or(strings.TrimPrefix(u.Fragment, "#"), "wg-"+u.Hostname()),
 		"server":      u.Hostname(),
 		"port":        ToIntPort(u.Port()),
 		"private-key": privKey,
 		"udp":         true,
 	}
 
-	if pub := lo.CoalesceOrEmpty(q.Get("publickey"), q.Get("public_key"), q.Get("pub")); pub != "" {
+	if pub := cmp.Or(q.Get("publickey"), q.Get("public_key"), q.Get("pub")); pub != "" {
 		node["public-key"] = pub
 	}
-	if psk := lo.CoalesceOrEmpty(q.Get("presharedkey"), q.Get("pre_shared_key"), q.Get("psk")); psk != "" {
+	if psk := cmp.Or(q.Get("presharedkey"), q.Get("pre_shared_key"), q.Get("psk")); psk != "" {
 		node["pre-shared-key"] = psk
 	}
 	if mtu := q.Get("mtu"); mtu != "" {
 		node["mtu"] = ToIntPort(mtu)
 	}
-	if addr := lo.CoalesceOrEmpty(q.Get("address"), q.Get("local_address")); addr != "" {
+	if addr := cmp.Or(q.Get("address"), q.Get("local_address")); addr != "" {
 		for part := range strings.SplitSeq(addr, ",") {
 			part = strings.TrimSpace(part)
 			if part == "" {

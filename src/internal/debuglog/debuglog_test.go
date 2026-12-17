@@ -41,10 +41,8 @@ func TestEnabledWritesArtifacts(t *testing.T) {
 		t.Fatal("sink should be enabled")
 	}
 	runDir := s.RunDir()
-	for _, f := range []string{"env.txt", "ISSUE_TEMPLATE.md"} {
-		if _, statErr := os.Stat(filepath.Join(runDir, f)); statErr != nil {
-			t.Errorf("缺少文件 %s: %v", f, statErr)
-		}
+	if _, statErr := os.Stat(filepath.Join(runDir, "env.txt")); statErr != nil {
+		t.Errorf("缺少文件 env.txt: %v", statErr)
 	}
 
 	// 节点链路（含内核日志裁剪）

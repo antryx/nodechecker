@@ -551,11 +551,10 @@ func checkCloudflareEnv(res *Result) {
 // suggestPlatform 为拼错的平台 ID 给出最接近的正确 ID
 func suggestPlatform(input string) string {
 	lower := strings.ToLower(strings.TrimSpace(input))
-	// 常见别名纠正
+	// 常见简称纠正（其余别名已由 unlock.GetPlatform 规范化识别）
 	aliases := map[string]string{
-		"chatgpt": "chatgpt_web", "gpt": "chatgpt_web", "openai": "chatgpt_web",
-		"disneyplus": "disney", "disney+": "disney",
-		"ip": "ip_usage", "ip_type": "ip_usage", "ipcategory": "ip_usage",
+		"gpt": "chatgpt_web",
+		"ip":  "ip_usage", "ipcategory": "ip_usage",
 	}
 	if v, ok := aliases[lower]; ok {
 		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看全部 ID 与列名）", v)
@@ -582,7 +581,7 @@ func quotedIndexField(prefix string, i int) string {
 	return fmt.Sprintf("%s[%q]", prefix, strconv.Itoa(i))
 }
 
-// activePlatformCount 与运行时（tester.ActivePlatformIDs / 启动参数行 / CSV 列）使用同一口径，
+// activePlatformCount 与运行时（unlock.ActivePlatformIDs / 启动参数行 / CSV 列）使用同一口径，
 // 并只统计能解析到内置检测器的 ID，避免拼错的 ID 计入「实际生效」。
 func activePlatformCount(cfg *config.Config) int {
 	seen := make(map[string]struct{})

@@ -473,7 +473,8 @@ func TestSpeedRequiresResponseBody(t *testing.T) {
 				return &countConn{Conn: conn, n: &pc.BytesRead}, nil
 			}}
 			defer pc.Transport.CloseIdleConnections()
-			got, ok := (&Runner{}).tryDownloadStreams(context.Background(), pc, srv.URL, 1024*1024, 1, 5*time.Second)
+			res := (&Runner{}).tryDownloadStreamsDetailed(context.Background(), pc, srv.URL, 1024*1024, 1, 5*time.Second, 0)
+			got, ok := res.mbps, res.ok
 			if ok != tc.want || (got > 0) != tc.want {
 				t.Fatalf("speed=%v ok=%v want=%v raw=%d", got, ok, tc.want, pc.BytesRead.Load())
 			}

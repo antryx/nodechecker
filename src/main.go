@@ -240,7 +240,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	activePlatforms := tester.ActivePlatformIDs(cfg)
+	activePlatforms := unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.Platforms)
 	fmt.Printf("[就绪] 共载入 %d 个节点（严格 1:1 模式：不去重、不丢弃，原样输出 %d 行）\n", len(entries), len(entries))
 	if len(groups) > 1 {
 		for i, g := range groups {

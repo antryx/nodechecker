@@ -209,12 +209,12 @@ func TestP5SpeedRejects3xxAndFollowsValidRedirect(t *testing.T) {
 	r := &Runner{}
 
 	for _, p := range []string{"/300", "/302-no-loc", "/304"} {
-		if speed, ok := r.tryDownloadStreams(context.Background(), pc, srv.URL+p, 1024*1024, 1, 3*time.Second); ok || speed != 0 {
-			t.Fatalf("path %s should be rejected, got speed=%v ok=%v", p, speed, ok)
+		if res := r.tryDownloadStreamsDetailed(context.Background(), pc, srv.URL+p, 1024*1024, 1, 3*time.Second, 0); res.ok || res.mbps != 0 {
+			t.Fatalf("path %s should be rejected, got speed=%v ok=%v", p, res.mbps, res.ok)
 		}
 	}
-	if speed, ok := r.tryDownloadStreams(context.Background(), pc, srv.URL+"/302-ok", 1024*1024, 1, 3*time.Second); !ok || speed <= 0 {
-		t.Fatalf("valid 302 redirect should succeed, got speed=%v ok=%v", speed, ok)
+	if res := r.tryDownloadStreamsDetailed(context.Background(), pc, srv.URL+"/302-ok", 1024*1024, 1, 3*time.Second, 0); !res.ok || res.mbps <= 0 {
+		t.Fatalf("valid 302 redirect should succeed, got speed=%v ok=%v", res.mbps, res.ok)
 	}
 }
 

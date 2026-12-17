@@ -868,16 +868,8 @@ func sizeBucket(n int) string {
 	}
 }
 
-func fmtLocked() Result {
-	return Result{Status: StatusLocked}
-}
-
 func fmtErr(err error) Result {
 	return Result{Status: StatusError, Err: err}
-}
-
-func fmtErrReason(reason string, err error) Result {
-	return Result{Status: StatusError, Reason: reason, Err: err}
 }
 
 // goSafe 启动一个带 recover 的子 goroutine。

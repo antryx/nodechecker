@@ -1761,14 +1761,10 @@ func detectThirdPartySubnetOrg(p *IPProfile) string {
 			return ""
 		}
 	}
-	if isNonProfitOrPublicOrg(org) || isGovRDNS(p.ReverseDNS) || isEduRDNS(p.ReverseDNS) {
+	if reGermanEV.MatchString(org) || containsAnyWordToken(org, nonProfitOrPublicKeywords) || isGovRDNS(p.ReverseDNS) || isEduRDNS(p.ReverseDNS) {
 		return "非ISP子段"
 	}
 	return "代理商网段"
-}
-
-func isNonProfitOrPublicOrg(org string) bool {
-	return reGermanEV.MatchString(org) || containsAnyWordToken(org, nonProfitOrPublicKeywords)
 }
 
 var ignoredCorpWords = map[string]bool{
@@ -2195,10 +2191,4 @@ func riskEvidence(p *IPProfile) (bool, string) {
 		return false, summary
 	}
 	return true, summary
-}
-
-// hasRiskEvidence 是否至少有一个携带通用风险字段的来源成功返回（或命中 Tor 官方表，或已确证为 CDN / 公共 DNS 基础设施）。
-func hasRiskEvidence(p *IPProfile) bool {
-	ok, _ := riskEvidence(p)
-	return ok
 }

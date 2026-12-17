@@ -159,12 +159,8 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 			if g.Err != "" {
 				f.Skipped = "解析失败: " + g.Err
 			}
-			// 新文件名默认自带时间戳；仍需检查「无时间戳的同名旧 CSV」，避免用户误拿旧文件当本次结果。
-			legacy := filepath.Join(filepath.Dir(f.Path), name+ext)
 			if _, err := os.Stat(f.Path); err == nil {
 				f.Skipped += "；同名旧 CSV 未更新，请勿当作本次结果"
-			} else if _, lerr := os.Stat(legacy); lerr == nil {
-				f.Skipped += "；同名旧 CSV（无时间戳）未更新，请勿当作本次结果"
 			}
 			res.Files = append(res.Files, f)
 			continue

@@ -116,11 +116,6 @@ func NewRunner(cfg *config.Config) *Runner {
 	}
 }
 
-// ActivePlatformIDs 返回当前配置实际启用的平台 ID 列表（口径统一由 unlock.ActivePlatformIDs 定义）。
-func ActivePlatformIDs(cfg *config.Config) []string {
-	return unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.Platforms)
-}
-
 // RunAll 并发测试全部节点，返回与 entries 等长且顺序严格一致的结果切片（绝不丢弃任何节点）
 func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgress ProgressFunc) []NodeReport {
 	total := len(entries)
@@ -587,7 +582,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		}
 
 		// 阶段 3：流媒体与 AI 多平台并发解锁检测
-		platformIDs := ActivePlatformIDs(r.cfg)
+		platformIDs := unlock.ActivePlatformIDs(r.cfg.Unlock.Enabled, r.cfg.Unlock.Platforms)
 		if len(platformIDs) > 0 && (rep.Alive || !r.cfg.Latency.Enabled || !r.cfg.SpeedTest.SkipIfDead) {
 			unlockStart := time.Now()
 			unlockCtx, cancelUnlock := budget.context(ctx)
@@ -1708,18 +1703,6 @@ func adjustCloudflareBytesParam(rawURL string, maxBytes int64) string {
 	query.Set("bytes", fmt.Sprint(maxBytes))
 	u.RawQuery = query.Encode()
 	return u.String()
-}
-
-func (r *Runner) tryDownloadStreams(
-	parentCtx context.Context,
-	pClient *proxyclient.Client,
-	dlURL string,
-	perStreamBytes int64,
-	streams int,
-	timeout time.Duration,
-) (float64, bool) {
-	res := r.tryDownloadStreamsDetailed(parentCtx, pClient, dlURL, perStreamBytes, streams, timeout, 0)
-	return res.mbps, res.ok
 }
 
 func (r *Runner) tryDownloadStreamsDetailed(

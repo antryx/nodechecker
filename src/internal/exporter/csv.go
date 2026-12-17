@@ -83,7 +83,7 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	// 其余媒体解锁列保持配置顺序（Go 的 init 按文件名执行，注册顺序不等于用户意图顺序）
 	var riskPlatforms, mediaPlatforms []unlock.PlatformDef
 	seenPID := make(map[string]struct{}, len(cfg.Unlock.Platforms))
-	for _, pid := range tester.ActivePlatformIDs(cfg) {
+	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.Platforms) {
 		def, ok := unlock.GetPlatform(pid)
 		if !ok {
 			continue

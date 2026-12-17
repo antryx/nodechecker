@@ -1,5 +1,4 @@
-// Package debuglog 提供 -debug 诊断日志：panic 崩溃日志、异常节点的完整请求链路明细、
-// 失败节点汇总以及随日志一同落盘的问题反馈模板（ISSUE_TEMPLATE.md）。
+// Package debuglog 提供 -debug 诊断日志：panic 崩溃日志、异常节点的完整请求链路明细与失败节点汇总。
 //
 // 设计要点：
 //   - panic 会先落盘再继续抛出（不吞掉、不改变程序原有行为）；
@@ -11,7 +10,6 @@
 package debuglog
 
 import (
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -25,9 +23,6 @@ import (
 
 	"github.com/antryx/nodechecker/internal/redact"
 )
-
-//go:embed ISSUE_TEMPLATE.md
-var issueTemplate string
 
 // Options 崩溃日志配置
 type Options struct {
@@ -159,9 +154,6 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 	)
 	_ = os.WriteFile(filepath.Join(runDir, "env.txt"), []byte(strings.Join(envLines, "\n")+"\n"), 0o600)
 
-	if err := s.writeIssueTemplate(); err != nil {
-		return nil, err
-	}
 	return s, nil
 }
 
@@ -273,7 +265,6 @@ func (s *Sink) Close(summary Summary) error {
 	if err := os.WriteFile(filepath.Join(s.runDir, "index.md"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return err
 	}
-	_ = s.writeIssueTemplate()
 	return nil
 }
 
@@ -287,14 +278,6 @@ type Summary struct {
 	// CSVFiles 本次实际写出的每一份 CSV（根日志用它替代「只给一个目录」，
 	// 避免 debug 自动打开目录时用户点错文件）。
 	CSVFiles []string
-}
-
-func (s *Sink) writeIssueTemplate() error {
-	path := filepath.Join(s.runDir, "ISSUE_TEMPLATE.md")
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	}
-	return os.WriteFile(path, []byte(issueTemplate), 0o600)
 }
 
 // NodeTrace 单个节点的完整执行链路记录
