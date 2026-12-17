@@ -30,7 +30,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				ReverseDNS: "114-32-10-20.dynamic-ip.hinet.net",
 				HasIPPure:  true, HasIPAPI: true, HasWHOIS: true, RawRes: true, FraudScore: 0,
 			},
-			wantCard: "原生 IP · 住宅 IP",
+			wantCard: "原生 · 住宅",
 		},
 		{
 			name: "CleanIP 194.26.202.249 Exact Case (Cox ISP ASN + Third-party Chiron Reseller Subnet)",
@@ -39,7 +39,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				ASN: 22773, ASOrg: "Cox Communications Inc.", ISPName: "Cox Communications Inc.", OrgName: "Chiron Software LLC",
 				HasIPPure: true, HasIPAPI: true, HasWHOIS: true, RawRes: true, FraudScore: 8,
 			},
-			wantCard: "原生 IP · 住宅 IP [代理商网段]",
+			wantCard: "原生 · 住宅 [代理商网段]",
 		},
 		{
 			name: "Residential Proxy Pool (Home ISP marked as Proxy)",
@@ -48,7 +48,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				ASN: 7922, ASOrg: "Comcast Cable Communications", ISPName: "Comcast Cable", OrgName: "Comcast Cable",
 				HasIPPure: true, HasIPAPI: true, HasWHOIS: true, RawRes: true, RawProxy: true, FraudScore: 45,
 			},
-			wantCard: "原生 IP · 住宅 IP [住宅代理]",
+			wantCard: "原生 · 住宅 [住宅代理]",
 		},
 		{
 			name: "Static ISP Disagreement (Carrier ASN actually hosted in Datacenter)",
@@ -57,7 +57,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				ASN: 4713, ASOrg: "NTT Communications", ISPName: "NTT Communications", OrgName: "VPS Hosting Tokyo",
 				HasIPPure: true, HasIPAPI: true, HasWHOIS: true, RawHosting: true, FraudScore: 15,
 			},
-			wantCard: "原生 IP · 机房 IP [ISP段托管]",
+			wantCard: "原生 · 机房 [ISP段托管]",
 		},
 		{
 			name: "Native Clean Datacenter (Vultr JP)",
@@ -66,7 +66,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				ASN: 20473, ASOrg: "The Constant Company, LLC", ISPName: "Vultr Holdings", OrgName: "Vultr Holdings",
 				HasIPPure: true, HasIPAPI: true, HasWHOIS: true, RawHosting: true, FraudScore: 5,
 			},
-			wantCard: "原生 IP · 机房 IP",
+			wantCard: "原生 · 机房",
 		},
 		{
 			name: "Broadcast Hosting VPS (US ARIN block announced in HK)",
@@ -75,7 +75,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				ASN: 136907, ASOrg: "Huawei Cloud", OrgName: "Huawei Cloud",
 				HasIPPure: true, HasIPAPI: true, HasWHOIS: true, RawHosting: true, RawProxy: true, FraudScore: 60,
 			},
-			wantCard: "广播 IP · 机房 IP [代理]",
+			wantCard: "广播 · 机房 [代理]",
 		},
 		{
 			name: "Cloudflare WARP CDN Edge (Single-column CDN + Privacy Relay, not Broadcast)",
@@ -92,7 +92,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				IP: "8.8.8.8", LandingCountry: "JP", WHOISCountry: "US",
 				ASN: 15169, ASOrg: "Google LLC", FraudScore: 0,
 			},
-			wantCard: "公共 DNS",
+			wantCard: "公共DNS",
 		},
 		{
 			name: "Missing Registration Info Preserves Unknown (Never False-Broadcast)",
@@ -100,7 +100,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				IP: "203.0.113.50", LandingCountry: "DE",
 				ASN: 24940, ASOrg: "Hetzner Online GmbH", RawHosting: true, FraudScore: 10,
 			},
-			wantCard: "未知 · 机房 IP",
+			wantCard: "未知 · 机房",
 		},
 	}
 
@@ -122,9 +122,9 @@ func TestCleanIPModelClassification(t *testing.T) {
 // 便于沿用原有的期望值断言，不改变生产代码。
 func cleanIPCard(p *IPProfile) string {
 	var core string
-	if p.Attribution == AttrCDN || p.PrimaryType == TypeCDN {
+	if p.PrimaryType == TypeCDN {
 		core = TypeCDN
-	} else if p.Attribution == AttrPublicDNS || p.PrimaryType == TypePublicDNS {
+	} else if p.PrimaryType == TypePublicDNS {
 		core = TypePublicDNS
 	} else {
 		attr := p.Attribution
@@ -220,8 +220,8 @@ func TestNewCarrierASNClassifiedAsResidential(t *testing.T) {
 		}
 		EvaluateCleanIPModel(&p)
 		card := cleanIPCard(&p)
-		if !strings.Contains(card, "住宅 IP") {
-			t.Errorf("AS%d (%s) 应判为住宅 IP，实际 %q", c.asn, c.isp, card)
+		if !strings.Contains(card, "住宅") {
+			t.Errorf("AS%d (%s) 应判为住宅，实际 %q", c.asn, c.isp, card)
 		}
 		if strings.Contains(card, "CDN") {
 			t.Errorf("AS%d (%s) 不应判为 CDN，实际 %q", c.asn, c.isp, card)
@@ -294,7 +294,7 @@ func TestSourceIPMatch(t *testing.T) {
 func TestCloudflareAloneIsNotRelay(t *testing.T) {
 	p := &IPProfile{IP: "104.28.0.1", ASN: 13335, ASOrg: "Cloudflare Inc", HasIPPure: true, FraudScore: -1}
 	EvaluateCleanIPModel(p)
-	if p.Attribution != AttrCDN || slices.Contains(p.Badges, "隐私中继") {
+	if p.Attribution != AttrNA || p.PrimaryType != TypeCDN || slices.Contains(p.Badges, "隐私中继") {
 		t.Fatalf("%+v", p)
 	}
 }

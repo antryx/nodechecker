@@ -313,6 +313,8 @@ type NodeTrace struct {
 	// 地区（page_region）与落地地区对照，判断「页面地区异常」是出口 IP
 	// 定位问题还是检测器解析问题。单独成组以保持上方字段的既有对齐。
 	LandingCountry string `json:"landing_country,omitempty"`
+	// LandingIP 是该节点测得的实际出口 IP，便于诊断日志与 CSV 按出口精确对账。
+	LandingIP string `json:"landing_ip,omitempty"`
 }
 
 // Stage 单个阶段的耗时与结果

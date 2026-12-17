@@ -209,7 +209,7 @@ func DefaultConfig() *Config {
 			TimeoutSec:         10,
 			Retries:            2,
 			Platforms: []string{
-				"ip_native", "ip_usage", "ip_badges",
+				"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
 				"chatgpt_web",
 				"gemini", "claude",
 				"netflix",

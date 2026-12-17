@@ -43,6 +43,7 @@ type Result struct {
 	RegionSource string // 地区证据来源
 	PageRegion   string // 诊断用：页面自报地区码（仅写入 trace，不参与 CSV 输出）
 	RawValue     string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
+	AllowEmpty   bool   // 为 true 时允许 RawValue=="" 原样导出为空单元格（供纯数字审计列给 Excel 排序/筛选），不转成 "-"
 	Err          error
 }
 
@@ -56,7 +57,7 @@ func (r Result) FormatCell(unlockedSym, lockedSym string) string {
 // "地区支持"、"风控未验证" 与 "仅自制" 不作为 CSV 单元格备注输出。
 // × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
 func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion bool) string {
-	if r.RawValue != "" {
+	if r.RawValue != "" || r.AllowEmpty {
 		return r.RawValue
 	}
 	if r.Status != StatusUnlocked && r.Status != StatusLocked {
@@ -341,6 +342,20 @@ func normalizePlatformAlias(id string) string {
 		return "ip_usage"
 	case "badge", "badges", "ip_badge":
 		return "ip_badges"
+	case "subnet", "ip_subnet_feature":
+		return "ip_subnet"
+	case "anon", "anonymity":
+		return "ip_anon"
+	case "abuse", "risk_abuse":
+		return "ip_abuse"
+	case "coverage", "ip_cov":
+		return "ip_coverage"
+	case "ippure_score", "pure_score":
+		return "ip_pure_score"
+	case "scam_score", "scamalytics_score":
+		return "ip_scam_score"
+	case "asn", "ip_org":
+		return "ip_asn"
 	default:
 		return s
 	}

@@ -30,9 +30,12 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 			P95Ms:         99,
 			Region:        "JP",
 			Unlocks: map[string]unlock.Result{
-				"ip_native":   {RawValue: "原生 IP"},
-				"ip_usage":    {RawValue: "住宅 IP"},
-				"ip_badges":   {RawValue: "无"},
+				"ip_native":   {RawValue: "原生"},
+				"ip_usage":    {RawValue: "住宅"},
+				"ip_subnet":   {RawValue: "正常"},
+				"ip_anon":     {RawValue: "无"},
+				"ip_abuse":    {RawValue: "无"},
+				"ip_coverage": {RawValue: "5/5源"},
 				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "JP"},
 			},
 		},
@@ -73,20 +76,29 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 		}
 	}
 
-	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "核心归属", "接入用途", "IP标签", "ChatGPT网页"}
+	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号", "核验覆盖", "ChatGPT网页"}
 	for i, want := range wantPrefix {
 		if i >= len(headers) || headers[i] != want {
 			t.Fatalf("header[%d] = %q, want %q (full headers: %v)", i, headers[i], want, headers)
 		}
 	}
-	if rows[1][6] != "原生 IP" {
+	if rows[1][6] != "原生" {
 		t.Errorf("核心归属 cell: got %q", rows[1][6])
 	}
-	if rows[1][7] != "住宅 IP" {
+	if rows[1][7] != "住宅" {
 		t.Errorf("接入用途 cell: got %q", rows[1][7])
 	}
-	if rows[1][8] != "无" {
-		t.Errorf("IP标签 cell 无徽章时应为「无」，got %q", rows[1][8])
+	if rows[1][8] != "正常" {
+		t.Errorf("网段特征 cell: got %q", rows[1][8])
+	}
+	if rows[1][9] != "无" {
+		t.Errorf("匿名属性 cell 无命中时应为「无」，got %q", rows[1][9])
+	}
+	if rows[1][10] != "无" {
+		t.Errorf("滥用信号 cell 无命中时应为「无」，got %q", rows[1][10])
+	}
+	if rows[1][11] != "5/5源" {
+		t.Errorf("核验覆盖 cell: got %q", rows[1][11])
 	}
 	if rows[2][6] != "-" {
 		t.Errorf("dead node 核心归属 cell should be '-', got %q", rows[2][6])
@@ -94,8 +106,8 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 	if rows[1][5] != "🇯🇵 JP" {
 		t.Errorf("地区 cell 应为国旗+码，got %q", rows[1][5])
 	}
-	if rows[1][9] != "√" {
-		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][9])
+	if rows[1][12] != "√" {
+		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][12])
 	}
 }
 
@@ -121,7 +133,7 @@ func TestRiskColumnsFollowRegion(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
 	cfg.Unlock.EnableAllPlatforms = true
-	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "ip_badges"}
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"}
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "all.csv")
 
 	written, err := WriteCSVToPath(cfg, []tester.NodeReport{{Index: 1, Name: "n1", Type: "vless", Alive: true, Region: "JP"}}, cfg.Output.CSVFile)
@@ -139,7 +151,7 @@ func TestRiskColumnsFollowRegion(t *testing.T) {
 	if regIdx < 0 {
 		t.Fatal("缺少「地区」列")
 	}
-	want := []string{"核心归属", "接入用途", "IP标签"}
+	want := []string{"核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号", "核验覆盖"}
 	for i, col := range want {
 		got := slices.Index(headers, col)
 		if got != regIdx+1+i {
@@ -214,7 +226,9 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	metaCols := map[string]bool{
 		"节点": true, "协议": true, "入口地址": true, "带宽(MB/s)": true,
 		"TTFB(ms)": true, "P95(ms)": true, "地区": true, "落地IP": true,
-		"核心归属": true, "接入用途": true, "IP标签": true,
+		"核心归属": true, "接入用途": true, "网段特征": true, "匿名属性": true,
+		"滥用信号": true, "核验覆盖": true, "IP标签": true,
+		"IPPure分": true, "Scam分": true, "ASN/机构": true,
 	}
 	checked := 0
 	for i, h := range headers {
@@ -228,6 +242,51 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	}
 	if checked == 0 {
 		t.Fatal("未检查到任何解锁列，测试无效")
+	}
+}
+
+func TestCSVAuditScoreColumnsAllowEmpty(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Unlock.Enabled = true
+	cfg.Unlock.EnableAllPlatforms = false
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_pure_score", "ip_scam_score", "ip_asn"}
+	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "audit.csv")
+
+	reports := []tester.NodeReport{
+		{
+			Index: 1, Name: "alive-partial", Type: "vless", Alive: true, Region: "US",
+			Unlocks: map[string]unlock.Result{
+				"ip_native":     {RawValue: "原生"},
+				"ip_pure_score": {RawValue: "", AllowEmpty: true},
+				"ip_scam_score": {RawValue: "12", AllowEmpty: true},
+				"ip_asn":        {RawValue: "AS20473 Vultr", AllowEmpty: true},
+			},
+		},
+		{
+			Index: 2, Name: "dead", Type: "ss", Alive: false, Region: "-",
+		},
+	}
+	written, err := WriteCSVToPath(cfg, reports, cfg.Output.CSVFile)
+	if err != nil {
+		t.Fatalf("WriteCSVToPath failed: %v", err)
+	}
+	raw, _ := os.ReadFile(written)
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatalf("csv parse failed: %v", err)
+	}
+	h := rows[0]
+	pureCol := slices.Index(h, "IPPure分")
+	scamCol := slices.Index(h, "Scam分")
+	asnCol := slices.Index(h, "ASN/机构")
+	if pureCol < 0 || scamCol < 0 || asnCol < 0 {
+		t.Fatalf("missing audit columns in %v", h)
+	}
+	if rows[1][pureCol] != "" || rows[1][scamCol] != "12" || rows[1][asnCol] != "AS20473 Vultr" {
+		t.Errorf("alive audit cells got [%q %q %q]", rows[1][pureCol], rows[1][scamCol], rows[1][asnCol])
+	}
+	if rows[2][pureCol] != "" || rows[2][scamCol] != "" || rows[2][asnCol] != "" {
+		t.Errorf("dead audit cells should be empty strings, got [%q %q %q]", rows[2][pureCol], rows[2][scamCol], rows[2][asnCol])
 	}
 }
 
@@ -308,7 +367,7 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 		{
 			Index: 1, Name: "de-evidenced", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 3.2,
 			Unlocks: map[string]unlock.Result{
-				"ip_native":   {Status: unlock.StatusUnlocked, RawValue: "原生 IP"},
+				"ip_native":   {Status: unlock.StatusUnlocked, RawValue: "原生"},
 				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance"},
 				"gemini":      {Status: unlock.StatusUnlocked, Region: "DEU", RegionSource: "gemini_page"},
 				"claude":      {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "anthropic_api", Note: "风控未验证"},
@@ -362,7 +421,7 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 	rowsOff := readRows(t, symbolOnly)
 
 	wantOn := map[string][3]string{
-		"ip_native":   {"原生 IP", "-", "-"},
+		"ip_native":   {"原生", "-", "-"},
 		"chatgpt_web": {"√ DE", "√ IT", "-"},
 		"gemini":      {"√ DE", "-", "-"},
 		"claude":      {"√", "-", "-"},
@@ -370,7 +429,7 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 		"disney":      {"×", "-", "-"},
 	}
 	wantOff := map[string][3]string{
-		"ip_native":   {"原生 IP", "-", "-"},
+		"ip_native":   {"原生", "-", "-"},
 		"chatgpt_web": {"√", "√", "-"},
 		"gemini":      {"√", "-", "-"},
 		"claude":      {"√", "-", "-"},
