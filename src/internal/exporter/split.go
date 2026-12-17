@@ -63,7 +63,7 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 	// 以「未被替换过的原始模板」为准，才能识别用户是否显式写了 {source} / {time}
 	rawTemplate := strings.TrimSpace(cfg.Output.CSVFile)
 	if rawTemplate == "" {
-		rawTemplate = "output/{source}_{time}.csv"
+		rawTemplate = config.DefaultCSVFile
 	}
 	ts := now.Format("20060102_150405")
 	hasSourcePlaceholder := strings.Contains(rawTemplate, "{source}")

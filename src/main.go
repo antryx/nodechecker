@@ -28,24 +28,23 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.19.0 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.19.1 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
-	files        []string
-	subs         []string
-	output       string
-	concurrent   int
-	nodeTimeout  int // 单节点总预算秒数；-1 表示未在命令行指定
-	noSpeed      bool
-	noUnlock     bool
-	allPlatforms bool
-	noRetry      bool
-	crashLog     bool
-	debug        bool
-	noProgress   bool
-	noColor      bool
-	noPreflight  bool
-	platforms    string
+	files       []string
+	subs        []string
+	output      string
+	concurrent  int
+	nodeTimeout int // 单节点总预算秒数；-1 表示未在命令行指定
+	noSpeed     bool
+	noUnlock    bool
+	noRetry     bool
+	crashLog    bool
+	debug       bool
+	noProgress  bool
+	noColor     bool
+	noPreflight bool
+	platforms   string
 }
 
 // nodeBudgetText 把 network.node_timeout_sec 渲染为启动参数行里的可读文本
@@ -82,7 +81,7 @@ func main() {
 	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
 	flag.Func("f", "附加本地节点文件路径（可重复使用，或以英文逗号分隔）", func(v string) error { cliFiles = append(cliFiles, v); return nil })
 	flag.Func("u", "附加远程订阅链接 URL（可重复使用，或多个用英文逗号分隔）", func(v string) error { cliSubs = append(cliSubs, v); return nil })
-	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {time} 时间戳占位符）")
+	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {source} 与 {time} 占位符）")
 	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
@@ -574,9 +573,16 @@ func printRunSummary(reports []tester.NodeReport, elapsed time.Duration) {
 			}
 			return strings.Compare(a.k, b.k)
 		})
-		parts := make([]string, 0, min(4, len(items)))
+		parts := make([]string, 0, min(5, len(items)))
 		for i := 0; i < len(items) && i < 4; i++ {
 			parts = append(parts, fmt.Sprintf("%s %d", items[i].k, items[i].v))
+		}
+		if len(items) > 4 {
+			rest := 0
+			for _, it := range items[4:] {
+				rest += it.v
+			}
+			parts = append(parts, fmt.Sprintf("其余 %d", rest))
 		}
 		fmt.Printf("[失败分布] %s\n", strings.Join(parts, " / "))
 	}
@@ -790,9 +796,6 @@ func looksLikeURLStart(s string) bool {
 	host := u.Hostname()
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.IsValid()
-	}
-	if host == "" {
-		return false
 	}
 	if strings.EqualFold(host, "localhost") {
 		return true

@@ -151,8 +151,9 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			// 我们根本没发出过探测请求，填 × 属于把「没测」误报成「被封」。
 			// 注意：只有 !Alive 才代表「没测」。地区识别失败但节点存活时，解锁结果是真跑出来的，
 			// 这里若一并填 -，等于把已经拿到的结论丢掉（此前就存在 formatRegion(rep.Region)=="-" 的额外条件）。
+			optionalBlank := p.ID == "ip_pure_score" || p.ID == "ip_scam_score" || p.ID == "ip_asn"
 			if !rep.Alive {
-				if p.ID == "ip_pure_score" || p.ID == "ip_scam_score" || p.ID == "ip_asn" {
+				if optionalBlank {
 					row = append(row, "")
 				} else {
 					row = append(row, "-")
@@ -161,7 +162,11 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			}
 			res, exists := rep.Unlocks[p.ID]
 			if !exists {
-				row = append(row, "-") // 未检测到结果不是锁区
+				if optionalBlank {
+					row = append(row, "")
+				} else {
+					row = append(row, "-") // 未检测到结果不是锁区
+				}
 				continue
 			}
 			row = append(row, safeCSVText(res.FormatCellWithRegion(cfg.Output.ShowUnlockRegion)))

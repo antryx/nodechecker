@@ -156,7 +156,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 	checkUnlock(res, cfg)
 	checkOutput(res, cfg)
 	checkAdvanced(res, cfg)
-	checkCloudflareEnv(res)
+	checkProxyEnv(res)
 
 	res.Summary = append(res.Summary,
 		fmt.Sprintf("节点来源：订阅 %d 个 / 本地文件 %d 个 / 手动粘贴 %d 条",
@@ -240,8 +240,9 @@ func checkInputs(res *Result, cfg *config.Config) {
 		} else {
 			seen[u] = i
 		}
-		if strings.Contains(strings.ToLower(parsed.Path+parsed.RawQuery), "token=") &&
-			(strings.Contains(strings.ToLower(parsed.Path+parsed.RawQuery), "token=xxx") || strings.Contains(strings.ToLower(parsed.Path+parsed.RawQuery), "your_token")) {
+		pathQuery := strings.ToLower(parsed.Path + parsed.RawQuery)
+		if strings.Contains(pathQuery, "token=") &&
+			(strings.Contains(pathQuery, "token=xxx") || strings.Contains(pathQuery, "your_token")) {
 			res.add(LevelWarn, field, "订阅链接里仍是示例占位 token", "把 YOUR_TOKEN 换成机场给你的真实 token")
 		}
 	}
@@ -279,7 +280,7 @@ func checkInputs(res *Result, cfg *config.Config) {
 			res.add(LevelWarn, field, "存在空白的手动节点项", "删除该行")
 			continue
 		}
-		// 与解析器共用同一份协议清单（parser.protocolSchemes），避免这里漏掉新协议而误报警告。
+		// 与解析器共用同一份协议清单（通过 parser.IsKnownLinkScheme 查询），避免这里漏掉新协议而误报警告。
 		scheme, _, hasScheme := strings.Cut(s, "://")
 		ok := hasScheme && parser.IsKnownLinkScheme(scheme)
 		if !ok && !strings.Contains(s, "=") {
@@ -483,7 +484,7 @@ func checkOutput(res *Result, cfg *config.Config) {
 			}
 			res.add(level, field, fmt.Sprintf("输出文件名包含 Windows 非法字符: %q", of), "Windows 路径仅允许盘符后的冒号，文件名不能包含控制字符或 * ? \" < > |")
 		}
-		if !strings.HasSuffix(strings.ToLower(strings.ReplaceAll(of, "{time}", "x")), ".csv") {
+		if !strings.HasSuffix(strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(of, "{time}", "x"), "{source}", "x")), ".csv") {
 			res.add(LevelInfo, field, "输出文件后缀不是 .csv", "Excel / WPS 主要通过后缀识别文件类型，建议保持 .csv")
 		}
 	}
@@ -522,8 +523,8 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 		dir := strings.TrimSpace(a.CrashLog.Dir)
 		if dir == "" {
 			res.add(LevelWarn, "advanced.crash_log.dir", "日志目录为空（程序会回退到默认目录 crash-logs）", "建议显式写 crash-logs 或绝对路径")
-		} else if strings.ContainsAny(dir, `*?"<>|`) {
-			res.add(LevelError, "advanced.crash_log.dir", fmt.Sprintf("日志目录包含非法字符: %s", dir), "Windows 路径不能包含 * ? \" < > |")
+		} else if hasInvalidWindowsPathChars(dir) {
+			res.add(LevelError, "advanced.crash_log.dir", fmt.Sprintf("日志目录包含非法字符: %s", dir), "Windows 路径不能包含控制字符、* ? \" < > | 或盘符之外的 :")
 		} else {
 			if info, err := os.Stat(dir); err == nil && !info.IsDir() {
 				res.add(LevelError, "advanced.crash_log.dir", "日志路径已存在且不是目录", "请选择一个目录")
@@ -537,8 +538,8 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 	}
 }
 
-// checkCloudflareEnv 提醒代理环境变量可能让测速结果失真
-func checkCloudflareEnv(res *Result) {
+// checkProxyEnv 提醒系统代理环境变量存在（程序会忽略它）
+func checkProxyEnv(res *Result) {
 	for _, env := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
 			res.add(LevelInfo, "env."+env, fmt.Sprintf("检测到系统代理环境变量 %s=%s（程序连接节点和直接拉取订阅时均忽略它）", env, "[已隐藏]"),

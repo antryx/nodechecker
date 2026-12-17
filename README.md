@@ -25,13 +25,13 @@
 
 默认会测 **11 项**（CSV 共 **17 列**）：
 
-- **连接与速度**：延迟（TTFB / P95）、下载速度（Mbps）。延迟成功采样少于 20 次时 P95 显示 `-`。
+- **连接与速度**：延迟（TTFB / P95）、下载速度（MB/s）。延迟成功采样少于 20 次时 P95 显示 `-`。
 - **5 个常用平台解锁**：`ChatGPT`、`Gemini`、`Claude`、`Netflix`、`Disney+`。
   - `√`：可用（如果测到了访问国家，会显示成 `√ US`、`√ JP` 这样；想只看勾叉可以在 `config.yaml` 把 `show_unlock_region` 改成 `false`）
   - `×`：确认被锁 / 不可用
   - `-`：没测出来（节点连不上、超时、风控拦截或出错，**不代表一定被锁**）
 - **6 列 IP 信息**（单列单义，方便在 Excel 里筛选）：
-  - `核心归属`：`原生` / `广播` / `未知`
+  - `核心归属`：`原生` / `广播` / `不适用` / `Bogon` / `未知`
   - `接入用途`：`住宅` / `移动` / `机房` / `企业` / `教育` / `政府` / `CDN` / `公共DNS` / `未知`
   - `网段特征`：`正常` / `ISP段托管` / `代理商网段` / `非ISP子段` / `未知`
   - `匿名属性`：`无` / `Tor` / `隐私中继` / `住宅代理` / `疑似代理` / `未核全`
@@ -64,7 +64,7 @@
 
 - **别泄露订阅链接**：真实订阅链接不要提交到公开仓库，分享 `config.yaml` 或 `crash-logs\` 日志前先检查脱敏。
 - **会消耗流量**：下载测速会实际下载文件；流量紧张可以加 `-no-speed`，或在 `config.yaml` 调小 `download_mb`。
-- **会查第三方 IP 服务**：IP 情报默认开启，会把节点出口 IP 发给 `ip-api.com`（免费版是明文 HTTP）、`ipinfo.io`、RIPEstat 等服务；介意的话可以把 `unlock.ip_api_url` 设成 `off`，或直接加 `-no-unlock` 关闭。
+- **会查第三方 IP 服务**：IP 情报默认开启，会把节点出口 IP 发给 `ip-api.com`（免费版是明文 HTTP）、`ipinfo.io`、`ippure`、RIPEstat（代理失败时会尝试本机直连兜底）、Scamalytics、StopForumSpam、Tor Exit List 等服务。`unlock.ip_api_url: "off"` 仅关闭 `ip-api.com` 明文源；想完全关闭 IP 情报，可在 `platforms` 中移除所有 `ip_*` 项，或直接加 `-no-unlock`。
 - **云端运行（Actions）**：私密订阅只放在仓库 Secrets 的 `SUBSCRIPTION_URL`，不要填进手动输入框，也不要勾选 `publish_results`（公开仓库发的 Issue 所有人都能看见）。
 
 ## 进阶：校验压缩包 / 自己编译

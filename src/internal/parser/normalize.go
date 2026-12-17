@@ -415,7 +415,7 @@ func FixupProxyLink(link string) string {
 	return link
 }
 
-// ToIntPort 覆盖所有 Go 数值类型，兜底记录未知类型便于扩展排查
+// ToIntPort 覆盖常见 Go 数值类型，未知类型返回 0
 func ToIntPort(v any) int {
 	if v == nil {
 		return 0

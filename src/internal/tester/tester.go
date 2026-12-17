@@ -1358,7 +1358,7 @@ func probeHTTPOnceTimed(parentCtx context.Context, cli *http.Client, targetURL s
 	if err != nil {
 		return probeOutcome{Err: "构造请求失败: " + err.Error()}
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0.0.0")
 
 	// 对探测请求禁止重定向，避免登录或劫持页面的 200 被当作成功。
 	probeClient := *cli
@@ -1762,7 +1762,7 @@ func (r *Runner) tryDownloadStreamsDetailed(
 			if err != nil {
 				return
 			}
-			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0")
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0.0.0")
 			req.Header.Set("Accept-Encoding", "identity")
 
 			resp, err := cli.Do(req)

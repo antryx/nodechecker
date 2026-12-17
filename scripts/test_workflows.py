@@ -3,7 +3,6 @@ import json
 import os
 import tempfile
 import textwrap
-import re
 import subprocess
 import unittest
 

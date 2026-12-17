@@ -730,8 +730,8 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	{
 		ipInfoURL := strings.TrimSpace(e.IPHTTPSURL)
 		enabled := !strings.EqualFold(ipInfoURL, "off") // 显式 off 关闭本源
-		if ipInfoURL == "" || strings.EqualFold(ipInfoURL, "off") {
-			ipInfoURL = "https://ipinfo.io/json"
+		if ipInfoURL == "" {
+			ipInfoURL = config.DefaultIPHTTPSURL
 		}
 		if enabled {
 			ipInfoURL = resolveIPInfoURL(ipInfoURL, initialIP)

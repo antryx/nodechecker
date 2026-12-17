@@ -522,7 +522,7 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 			return chatGPTLockedWebEvidence(kind, "首页")
 		}
 	}
-	if docCode == http.StatusForbidden || hasStrongChatGPTChallenge(docLower) || (!shell && hasChatGPTChallenge(docLower)) {
+	if docCode == http.StatusForbidden || (!shell && hasChatGPTChallenge(docLower)) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页被验证或风控拦截（HTTP %d）", code, docCode)}
 	}
 	if shell {
