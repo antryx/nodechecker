@@ -72,11 +72,11 @@ type ProgressFunc func(done, total int, report NodeReport)
 
 // Runner 批量节点检测调度器
 type Runner struct {
-	cfg            *config.Config
-	bucket         *ratelimit.Bucket
-	heavySem       chan struct{}
-	speedSem       chan struct{}
-	speedPipeSem   chan struct{} // 限制同时进入重阶段+测速排队的存活节点数；worker 全被存活节点占满时仍可能等待，不承诺保留专用死节点槽位
+	cfg               *config.Config
+	bucket            *ratelimit.Bucket
+	heavySem          chan struct{}
+	speedSem          chan struct{}
+	speedPipeSem      chan struct{} // 限制同时进入重阶段+测速排队的存活节点数；worker 全被存活节点占满时仍可能等待，不承诺保留专用死节点槽位
 	preflightHints    preflight.Hints
 	sink              *debuglog.Sink
 	debug             bool
