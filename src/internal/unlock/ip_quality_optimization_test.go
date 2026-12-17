@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -615,6 +616,7 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 	t.Run("parameterized_ipapi_and_ipinfo_survive_ippure_pool_mismatch", func(t *testing.T) {
 		const target = "203.0.113.142"
 		const poolPeer = "203.0.113.139"
+		var mu sync.Mutex
 		var sawAPIPath, sawInfoPath string
 		tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -623,10 +625,14 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 				// Self-check exits from SNAT pool peer — must still be rejected cleanly (strict match preserved).
 				_, _ = io.WriteString(w, `{"ip":"`+poolPeer+`","countryCode":"FI","fraudScore":90,"isResidential":false}`)
 			case "ip-api.com":
+				mu.Lock()
 				sawAPIPath = r.URL.Path
+				mu.Unlock()
 				_, _ = io.WriteString(w, `{"status":"success","query":"`+target+`","countryCode":"FI","as":"AS212238 Datacamp Limited","proxy":true,"hosting":false}`)
 			case "ipinfo.io":
+				mu.Lock()
 				sawInfoPath = r.URL.Path
+				mu.Unlock()
 				_, _ = io.WriteString(w, `{"ip":"`+target+`","country":"FI","org":"AS212238 Datacamp Limited"}`)
 			case "stat.ripe.net":
 				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"country","value":"FI"}]]}}`)
@@ -634,10 +640,20 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
 		}))
-		env := &SharedEnv{BaseTransport: tr, LandingIP: target, LandingCountry: "FI", IPApiURL: config.DefaultIPAPIURL, IPHTTPSURL: config.DefaultIPHTTPSURL}
+		// Use https:// because newRoutedTLSTransport wraps httptest.NewTLSServer; rewrite logic is scheme-agnostic.
+		env := &SharedEnv{
+			BaseTransport:  tr,
+			LandingIP:      target,
+			LandingCountry: "FI",
+			IPApiURL:       strings.Replace(config.DefaultIPAPIURL, "http://", "https://", 1),
+			IPHTTPSURL:     config.DefaultIPHTTPSURL,
+		}
 		p := env.buildIPProfile(context.Background())
-		if sawAPIPath != "/json/"+target || sawInfoPath != "/"+target+"/json" {
-			t.Fatalf("expected parameterized paths, got api=%q info=%q", sawAPIPath, sawInfoPath)
+		mu.Lock()
+		gotAPI, gotInfo := sawAPIPath, sawInfoPath
+		mu.Unlock()
+		if gotAPI != "/json/"+target || gotInfo != "/"+target+"/json" {
+			t.Fatalf("expected parameterized paths, got api=%q info=%q", gotAPI, gotInfo)
 		}
 		if p.HasIPPure || !p.HasIPAPI || !p.HasIPInfo {
 			t.Fatalf("expected strict ippure rejection with exact ip-api & ipinfo accepted, got %+v", p)
