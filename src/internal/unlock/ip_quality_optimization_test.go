@@ -608,8 +608,8 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 		if !pMiss.HasPrefixOverview || pMiss.ASN != 212238 || pMiss.PrimaryType != TypeHosting || poHits.Load() != 1 {
 			t.Fatalf("expected prefix-overview fallback to populate AS212238 机房, got p=%+v hits=%d", pMiss, poHits.Load())
 		}
-		if got := detectIPASN(context.Background(), &SharedEnv{ipProfileData: pMiss}).RawValue; got != "AS212238 CDNEXT Datacamp Limited" {
-			t.Fatalf("ASN/机构 = %q, want AS212238 CDNEXT Datacamp Limited", got)
+		if got := detectIPASN(context.Background(), &SharedEnv{ipProfileData: pMiss}); got.RawValue != "AS212238 CDNEXT Datacamp Limited" || got.Evidence != "ripestat_prefix_overview" {
+			t.Fatalf("ASN/机构 = %+v, want AS212238 CDNEXT Datacamp Limited with ripestat_prefix_overview evidence", got)
 		}
 	})
 

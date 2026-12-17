@@ -2147,13 +2147,17 @@ func detectIPASN(ctx context.Context, env *SharedEnv) Result {
 	if org == "" {
 		org = strings.TrimSpace(prof.OrgName)
 	}
+	var ev string
+	if prof.HasPrefixOverview {
+		ev = "ripestat_prefix_overview"
+	}
 	switch {
 	case prof.ASN > 0 && org != "":
-		return Result{RawValue: fmt.Sprintf("AS%d %s", prof.ASN, org), AllowEmpty: true}
+		return Result{RawValue: fmt.Sprintf("AS%d %s", prof.ASN, org), AllowEmpty: true, Evidence: ev}
 	case prof.ASN > 0:
-		return Result{RawValue: fmt.Sprintf("AS%d", prof.ASN), AllowEmpty: true}
+		return Result{RawValue: fmt.Sprintf("AS%d", prof.ASN), AllowEmpty: true, Evidence: ev}
 	case org != "":
-		return Result{RawValue: org, AllowEmpty: true}
+		return Result{RawValue: org, AllowEmpty: true, Evidence: ev}
 	default:
 		return Result{RawValue: "", AllowEmpty: true}
 	}
