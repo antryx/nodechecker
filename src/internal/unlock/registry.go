@@ -220,7 +220,9 @@ type PlatformDef struct {
 	// Category 为 -list-platforms 的「所属分类」：行为分类用常量 CategoryAI / CategoryRisk
 	//（Risk 决定是否计入「全部媒体/AI 检测项」及默认列），其余为纯展示用的地区分组标签。
 	Category string
-	Detect   func(ctx context.Context, env *SharedEnv) Result
+	// OptionalBlank 表示节点不可达或缺失结果时 CSV 导出留空而非填 "-"（如可选纯数字/元数据审计列）。
+	OptionalBlank bool
+	Detect        func(ctx context.Context, env *SharedEnv) Result
 }
 
 const (

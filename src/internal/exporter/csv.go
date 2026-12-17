@@ -3,6 +3,7 @@ package exporter
 import (
 	"encoding/csv"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,7 +152,7 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			// 我们根本没发出过探测请求，填 × 属于把「没测」误报成「被封」。
 			// 注意：只有 !Alive 才代表「没测」。地区识别失败但节点存活时，解锁结果是真跑出来的，
 			// 这里若一并填 -，等于把已经拿到的结论丢掉（此前就存在 formatRegion(rep.Region)=="-" 的额外条件）。
-			optionalBlank := p.ID == "ip_pure_score" || p.ID == "ip_scam_score" || p.ID == "ip_asn"
+			optionalBlank := p.OptionalBlank
 			if !rep.Alive {
 				if optionalBlank {
 					row = append(row, "")
@@ -193,8 +194,14 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			}
 			if err := os.Link(tempPath, candidate); err == nil {
 				return candidate, nil
-			} else if !os.IsExist(err) {
-				return "", fmt.Errorf("安全创建 CSV 失败（文件系统须支持硬链接）: %w", err)
+			} else if os.IsExist(err) {
+				continue
+			} else if copyErr := copyExclusive(tempPath, candidate); copyErr == nil {
+				return candidate, nil
+			} else if os.IsExist(copyErr) {
+				continue
+			} else {
+				return "", fmt.Errorf("安全创建 CSV 失败: %w", copyErr)
 			}
 		}
 		return "", fmt.Errorf("CSV 同名冲突次数过多")
@@ -211,6 +218,29 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		return "", fmt.Errorf("替换 CSV 文件失败: %w", err)
 	}
 	return outPath, nil
+}
+
+// copyExclusive 供不支持硬链接的文件系统（FAT32/exFAT/SMB/部分 FUSE）安全创建不覆盖目标的文件。
+func copyExclusive(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dst)
+		return err
+	}
+	return nil
 }
 
 // 防止外部输入在 Excel/WPS 中被当成公式；单独的占位符不改变。

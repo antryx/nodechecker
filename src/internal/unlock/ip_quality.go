@@ -149,8 +149,14 @@ type cachedRIPEPrefix struct {
 // 所有情报请求都经被测节点代理发出，45 次/分钟免费额度按出口 IP 计（免费共享节点常被其他用户打满），
 // 因此冷却必须按出口 IP 隔离，绝不能全局停用而影响其他出口正常的节点。
 var (
-	ipapiCooldowns      sync.Map // key: exit IP -> time.Time (cooldown until)
-	ipapiCooldownsCount atomic.Int64
+	ipapiCooldowns             sync.Map // key: exit IP -> time.Time (cooldown until)
+	ipapiCooldownsCount        atomic.Int64
+	ipinfoCooldowns            sync.Map // key: exit IP -> time.Time
+	ipinfoCooldownsCount       atomic.Int64
+	scamalyticsCooldowns       sync.Map // key: exit IP -> time.Time
+	scamalyticsCooldownsCount  atomic.Int64
+	stopforumspamCooldowns     sync.Map // key: exit IP -> time.Time
+	stopforumspamCooldownsCount atomic.Int64
 )
 
 func init() {
@@ -191,26 +197,30 @@ func init() {
 		Detect:     detectIPCoverage,
 	})
 	Register(PlatformDef{
-		ID:         "ip_pure_score",
-		ColumnName: "IPPure分",
-		Category:   "Risk",
-		Detect:     detectIPPureScore,
+		ID:            "ip_pure_score",
+		ColumnName:    "IPPure分",
+		Category:      "Risk",
+		OptionalBlank: true,
+		Detect:        detectIPPureScore,
 	})
 	Register(PlatformDef{
-		ID:         "ip_scam_score",
-		ColumnName: "Scam分",
-		Category:   "Risk",
-		Detect:     detectIPScamScore,
+		ID:            "ip_scam_score",
+		ColumnName:    "Scam分",
+		Category:      "Risk",
+		OptionalBlank: true,
+		Detect:        detectIPScamScore,
 	})
 	Register(PlatformDef{
-		ID:         "ip_asn",
-		ColumnName: "ASN/机构",
-		Category:   "Risk",
-		Detect:     detectIPASN,
+		ID:            "ip_asn",
+		ColumnName:    "ASN/机构",
+		Category:      "Risk",
+		OptionalBlank: true,
+		Detect:        detectIPASN,
 	})
 }
 
 // 公共递归 DNS 解析器 IP 集合（CleanIP 规范：单列为「公共 DNS」，不比较登记国、不判原生或广播）
+// 所有 IPv6 条目均以 netip.Addr 规范化后的压缩小写形式存储，查询经 isPublicDNSIP 归一化。
 var publicDNSIPs = map[string]bool{
 	"1.1.1.1": true, "1.0.0.1": true,
 	"8.8.8.8": true, "8.8.4.4": true,
@@ -220,6 +230,26 @@ var publicDNSIPs = map[string]bool{
 	"119.29.29.29": true, "114.114.114.114": true,
 	"94.140.14.14": true, "94.140.15.15": true,
 	"76.76.2.0": true, "76.76.10.0": true,
+	// IPv6 官方公共递归 DNS
+	"2606:4700:4700::1111": true, "2606:4700:4700::1001": true, // Cloudflare
+	"2001:4860:4860::8888": true, "2001:4860:4860::8844": true, // Google
+	"2620:fe::fe": true, "2620:fe::9": true,                    // Quad9
+	"2620:119:35::35": true, "2620:119:53::53": true,           // OpenDNS
+	"2400:3200::1": true, "2400:3200:baba::1": true,            // AliDNS
+	"2402:4e00::": true,                                        // DNSPod
+	"2a10:50c0::ad1:ff": true, "2a10:50c0::ad2:ff": true,       // AdGuard
+	"2606:1a40::": true, "2606:1a40:1::": true,                 // ControlD
+}
+
+func isPublicDNSIP(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		return publicDNSIPs[addr.Unmap().String()]
+	}
+	return publicDNSIPs[s]
 }
 
 // 知名 CDN 边缘基础设施 ASN（CleanIP 规范：单列为「CDN」，不判原生或广播）
@@ -488,7 +518,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 							// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
 							hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
 								isInfraProfile(p) ||
-								publicDNSIPs[p.IP] || cdnASNs[p.ASN] != ""
+								isPublicDNSIP(p.IP) || cdnASNs[p.ASN] != ""
 							if !hasAnySource || !hasAttrEvidence {
 								// 超时或缺少归属依据的半残画像不长期留存，同出口后续节点在限流窗口恢复后可重新拿到真值。
 								deleteProfile()
@@ -766,15 +796,19 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 				enabled = false
 			}
 		}
-		if enabled {
+		if enabled && (initialIP == "" || !exitCooldownActive(&ipinfoCooldowns, &ipinfoCooldownsCount, initialIP)) {
 			wg.Add(1)
 			goSafe(func() {
 				defer wg.Done()
-				code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, ipInfoURL, map[string]string{
+				code, hdr, body, _, err := doRequestReadHeaders(ctx, cli, http.MethodGet, ipInfoURL, map[string]string{
 					"Accept": "application/json",
 				}, nil, 16*1024)
 				if err != nil {
 					markIfAbort(err)
+					return
+				}
+				if code == http.StatusTooManyRequests && initialIP != "" {
+					noteExitCooldown(&ipinfoCooldowns, &ipinfoCooldownsCount, initialIP, parseRetryAfterSec(hdr), 120)
 					return
 				}
 				if code != http.StatusOK {
@@ -1014,7 +1048,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	wg2.Wait()
 	p.transportAborted = aborted.Load()
 
-	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && !p.HasPrefixOverview && p.FraudScore < 0 && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !publicDNSIPs[p.IP] {
+	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && !p.HasPrefixOverview && p.FraudScore < 0 && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !isPublicDNSIP(p.IP) {
 		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
 		p.Attribution = "-"
 		p.PrimaryType = "-"
@@ -1038,11 +1072,20 @@ func isTransportAbortErr(ctx context.Context, err error) bool {
 
 // ipapiCoolingDown 判断该出口 IP 是否仍处于 ip-api 限流冷却窗口内。
 func ipapiCoolingDown(exitIP string) bool {
+	return exitCooldownActive(&ipapiCooldowns, &ipapiCooldownsCount, exitIP)
+}
+
+// noteIPAPICooldown 按 ip-api 的 X-Ttl（窗口重置秒数）设置单出口冷却；缺省/异常值收敛到 5~60 秒。
+func noteIPAPICooldown(exitIP string, ttlSec int) {
+	noteExitCooldown(&ipapiCooldowns, &ipapiCooldownsCount, exitIP, ttlSec, 60)
+}
+
+func exitCooldownActive(m *sync.Map, count *atomic.Int64, exitIP string) bool {
 	exitIP = strings.TrimSpace(exitIP)
 	if exitIP == "" {
 		return false
 	}
-	v, ok := ipapiCooldowns.Load(exitIP)
+	v, ok := m.Load(exitIP)
 	if !ok {
 		return false
 	}
@@ -1050,14 +1093,13 @@ func ipapiCoolingDown(exitIP string) bool {
 	if time.Now().Before(until) {
 		return true
 	}
-	if ipapiCooldowns.CompareAndDelete(exitIP, until) {
-		ipapiCooldownsCount.Add(-1)
+	if m.CompareAndDelete(exitIP, until) {
+		count.Add(-1)
 	}
 	return false
 }
 
-// noteIPAPICooldown 按 ip-api 的 X-Ttl（窗口重置秒数）设置单出口冷却；缺省/异常值收敛到 5~60 秒。
-func noteIPAPICooldown(exitIP string, ttlSec int) {
+func noteExitCooldown(m *sync.Map, count *atomic.Int64, exitIP string, ttlSec, maxSec int) {
 	exitIP = strings.TrimSpace(exitIP)
 	if exitIP == "" {
 		return
@@ -1065,24 +1107,46 @@ func noteIPAPICooldown(exitIP string, ttlSec int) {
 	if ttlSec <= 0 {
 		ttlSec = 30
 	}
-	ttlSec = min(max(ttlSec, 5), 60)
+	if maxSec < 5 {
+		maxSec = 60
+	}
+	ttlSec = min(max(ttlSec, 5), maxSec)
 	now := time.Now()
-	if _, exists := ipapiCooldowns.Load(exitIP); !exists && ipapiCooldownsCount.Load() >= maxIPCacheEntries {
-		ipapiCooldowns.Range(func(k, v any) bool {
+	if _, exists := m.Load(exitIP); !exists && count.Load() >= maxIPCacheEntries {
+		m.Range(func(k, v any) bool {
 			if until, ok := v.(time.Time); ok && !now.Before(until) {
-				if ipapiCooldowns.CompareAndDelete(k, v) {
-					ipapiCooldownsCount.Add(-1)
+				if m.CompareAndDelete(k, v) {
+					count.Add(-1)
 				}
 			}
 			return true
 		})
-		if ipapiCooldownsCount.Load() >= maxIPCacheEntries {
+		if count.Load() >= maxIPCacheEntries {
 			return
 		}
 	}
-	if _, loaded := ipapiCooldowns.Swap(exitIP, now.Add(time.Duration(ttlSec)*time.Second)); !loaded {
-		ipapiCooldownsCount.Add(1)
+	if _, loaded := m.Swap(exitIP, now.Add(time.Duration(ttlSec)*time.Second)); !loaded {
+		count.Add(1)
 	}
+}
+
+func parseRetryAfterSec(h http.Header) int {
+	if h == nil {
+		return 0
+	}
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	if sec, err := strconv.Atoi(v); err == nil && sec > 0 {
+		return sec
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return int(d.Round(time.Second) / time.Second)
+		}
+	}
+	return 0
 }
 
 // fetchIPAPI 与 doRequestRead 类似，但额外返回响应头以读取 ip-api 官方限流配额 X-Rl / X-Ttl。
@@ -1348,7 +1412,11 @@ func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int
 }
 
 func queryScamalyticsScoreErr(ctx context.Context, cli *http.Client, ip string) (int, error) {
-	code, body, _, err := doRequestRead(
+	ip = strings.TrimSpace(ip)
+	if exitCooldownActive(&scamalyticsCooldowns, &scamalyticsCooldownsCount, ip) {
+		return -1, nil
+	}
+	code, hdr, body, _, err := doRequestReadHeaders(
 		ctx,
 		cli,
 		http.MethodGet,
@@ -1359,6 +1427,10 @@ func queryScamalyticsScoreErr(ctx context.Context, cli *http.Client, ip string) 
 	)
 	if err != nil {
 		return -1, err
+	}
+	if code == http.StatusTooManyRequests {
+		noteExitCooldown(&scamalyticsCooldowns, &scamalyticsCooldownsCount, ip, parseRetryAfterSec(hdr), 120)
+		return -1, nil
 	}
 	if code != http.StatusOK {
 		return -1, nil
@@ -1393,12 +1465,19 @@ func queryStopForumSpamErr(ctx context.Context, cli *http.Client, ip string) (st
 	if ip == "" || checkIsBogon(ip) {
 		return stopForumSpamResult{}, nil
 	}
+	if exitCooldownActive(&stopforumspamCooldowns, &stopforumspamCooldownsCount, ip) {
+		return stopForumSpamResult{}, nil
+	}
 	u := "https://api.stopforumspam.org/api?ip=" + url.QueryEscape(ip) + "&json"
-	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, u, map[string]string{
+	code, hdr, body, _, err := doRequestReadHeaders(ctx, cli, http.MethodGet, u, map[string]string{
 		"Accept": "application/json",
 	}, nil, 16*1024)
 	if err != nil {
 		return stopForumSpamResult{}, err
+	}
+	if code == http.StatusTooManyRequests {
+		noteExitCooldown(&stopforumspamCooldowns, &stopforumspamCooldownsCount, ip, parseRetryAfterSec(hdr), 120)
+		return stopForumSpamResult{}, nil
 	}
 	if code != http.StatusOK {
 		return stopForumSpamResult{}, nil
@@ -1653,7 +1732,7 @@ func EvaluateCleanIPModel(p *IPProfile) {
 	// 第一步：识别特殊基础设施（公共 DNS 与 CDN）
 	// 核心归属记「不适用」（Anycast 基础设施不比较登记国），接入用途单列「公共DNS」/「CDN」，消除双写。
 	// -------------------------------------------------------------------------
-	if publicDNSIPs[p.IP] {
+	if isPublicDNSIP(p.IP) {
 		p.Attribution = AttrNA
 		p.PrimaryType = TypePublicDNS
 		p.SubnetFeature = "正常"

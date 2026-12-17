@@ -3,6 +3,8 @@ package parser
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -106,8 +108,8 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				defer cancel()
 				entries, err := loadFromRemoteURL(t.url, cfg, budget.fetcher(cfg))
 				if err != nil {
-					g.Err = err.Error()
-					subWarns[t.idx] = fmt.Sprintf("订阅 [%s] 拉取/解析异常: %v", t.url, err)
+					g.Err = redact.Text(err.Error())
+					subWarns[t.idx] = fmt.Sprintf("订阅 [%s] 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
 					subGroups[t.idx] = g
 					return
 				}
@@ -134,7 +136,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 		if alias, ok := cfg.SourceNames[path]; ok {
 			g.Alias = alias
 		}
-		data, err := os.ReadFile(path)
+		data, err := readLocalFileLimited(path, maxSubscriptionBytes)
 		if err != nil {
 			g.Err = err.Error()
 			warnings = append(warnings, fmt.Sprintf("读取本地文件 [%s] 失败: %v", path, err))
@@ -204,10 +206,9 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 
 	seenUA := make(map[string]bool)
 	var lastErr error
-	// 多 UA 轮换是为了兼容「按 UA 返回不同内容」的面板。若换 UA 后拿到的字节与上一次完全相同，
-	// 说明该面板根本不看 UA，继续换只是重复下载同一份订阅（大订阅白白多耗几 MB 与数次超时等待）。
-	// 注意：只有「逐字节相同」才提前停止，内容确有差异时行为与原来完全一致。
-	var prevBody []byte
+	// 多 UA 轮换是为了兼容「按 UA 返回不同内容」的面板。用 SHA-256 哈希去重而非整份留存响应体，
+	// 既避免大订阅（上限 64 MiB）双倍占内存，也能拦截 A→B→A 的重复内容与重复展开 proxy-providers。
+	seenHashes := make(map[[32]byte]struct{}, len(uaCandidates)+1)
 	var prevUA string
 	var invalidEntries []NodeEntry
 	tried := 0
@@ -233,11 +234,13 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		tried++
 		totalBytes += len(data)
 		// 先于 ParseContentOrderPreserving 去重，避免重复展开 proxy-providers。
-		if prevBody != nil && bytes.Equal(prevBody, data) {
-			slog.Debug("订阅内容与上一 UA 完全一致，跳过重复解析与剩余 UA 重试", "previous_ua", prevUA)
+		sum := sha256.Sum256(data)
+		if _, dup := seenHashes[sum]; dup {
+			slog.Debug("订阅内容与此前 UA 完全一致，跳过重复解析与剩余 UA 重试", "previous_ua", prevUA)
 			break
 		}
-		prevBody, prevUA = data, ua
+		seenHashes[sum] = struct{}{}
+		prevUA = ua
 		entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
 		if parseErr == nil && len(entries) > 0 {
 			if valid, invalid := countValidEntries(entries); valid > 0 {
@@ -262,7 +265,8 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		if data, err := fetch(metaURL, config.DefaultSubUserAgent); err == nil {
 			tried++
 			totalBytes += len(data)
-			if prevBody == nil || !bytes.Equal(prevBody, data) {
+			sum := sha256.Sum256(data)
+			if _, dup := seenHashes[sum]; !dup {
 				if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
 					if valid, _ := countValidEntries(entries); valid > 0 {
 						return entries, nil
@@ -302,14 +306,60 @@ func countValidEntries(entries []NodeEntry) (valid, invalid int) {
 	return valid, invalid
 }
 
-// isNonRetryableSubError 识别换 UA 或追加 flag=meta 也不可能恢复的确定性错误（404 / 410 / 非法协议）。
-// 401/403/400/5xx/超时仍保留回退，兼容按 UA 放行的机场面板。
+// isNonRetryableSubError 识别换 UA 或追加 flag=meta 也不可能恢复的确定性错误：
+// 404/410/非法协议、永久性 DNS 错误（非超时/临时）、SSRF/内网拦截、前置代理配置错误与 HTTPS 降级重定向。
+// 401/403/400/429/5xx/超时仍保留回退，兼容按 UA 放行的机场面板。
 func isNonRetryableSubError(err error) bool {
 	if err == nil {
 		return false
 	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) && !dnsErr.Temporary() && !dnsErr.Timeout() {
+		return true
+	}
 	msg := err.Error()
-	return msg == "HTTP 状态码 404" || msg == "HTTP 状态码 410" || msg == "仅支持 HTTP(S) 订阅地址"
+	if msg == "HTTP 状态码 404" || msg == "HTTP 状态码 410" || msg == "仅支持 HTTP(S) 订阅地址" {
+		return true
+	}
+	for _, marker := range []string{
+		"解析到内网/保留地址",
+		"含非公网 IP",
+		"不支持前置代理",
+		"前置代理",
+		"禁止从 HTTPS 降级到 HTTP",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// maxSubscriptionBytes 限制远程订阅与本地节点文件的最大读取字节数，防止异常大文件耗尽内存。
+const maxSubscriptionBytes = 64 * 1024 * 1024
+
+func readLocalFileLimited(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, statErr := f.Stat(); statErr == nil {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("仅支持读取普通文件")
+		}
+		if info.Size() > maxBytes {
+			return nil, fmt.Errorf("本地文件超过 %d MiB 上限", maxBytes>>20)
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("本地文件超过 %d MiB 上限", maxBytes>>20)
+	}
+	return data, nil
 }
 
 func appendFlagMetaURL(subURL string) (string, bool) {
@@ -480,7 +530,6 @@ func fetchWithPolicyContext(parentCtx context.Context, subURL, ua string, timeou
 	}
 
 	// 限制最大 64MB 防止异常响应耗尽内存
-	const maxSubscriptionBytes = 64 * 1024 * 1024
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSubscriptionBytes+1))
 	if err != nil {
 		return nil, err
@@ -1463,8 +1512,9 @@ func parseSSDURI(raw, source string) []NodeEntry {
 }
 
 func extractURIFragmentName(link string) string {
-	// vmess://base64 的名称在 JSON ps 字段中，若无 # 则返回空
-	idx := strings.LastIndexByte(link, '#')
+	// vmess://base64 的名称在 JSON ps 字段中，若无 # 则返回空。
+	// 按 RFC 3986 从首个 # 起截取 fragment，避免节点名自带 #（如 "HK #01"）时丢掉前半段。
+	idx := strings.IndexByte(link, '#')
 	if idx < 0 || idx == len(link)-1 {
 		return ""
 	}

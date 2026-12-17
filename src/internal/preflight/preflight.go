@@ -144,14 +144,26 @@ func joinLimited(items []string, max int) string {
 // Run 执行预检并把可达 IP 钉进 Mihomo 全局 hosts。
 // 必须在 Mihomo 全局解析器初始化之后、任何节点拨号之前调用。
 func Run(ctx context.Context, entries []parser.NodeEntry, opt Options) Result {
-	return run(ctx, entries, opt, systemLookup, systemDial)
+	lookup := systemLookup
+	if !opt.EnableIPv6 {
+		lookup = systemLookupIPv4
+	}
+	return run(ctx, entries, opt, lookup, systemDial)
 }
 
 type lookupFunc func(ctx context.Context, host string) ([]netip.Addr, error)
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 func systemLookup(ctx context.Context, host string) ([]netip.Addr, error) {
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	return systemLookupNetwork(ctx, "ip", host)
+}
+
+func systemLookupIPv4(ctx context.Context, host string) ([]netip.Addr, error) {
+	return systemLookupNetwork(ctx, "ip4", host)
+}
+
+func systemLookupNetwork(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	ips, err := net.DefaultResolver.LookupIP(ctx, network, host)
 	if err != nil {
 		return nil, err
 	}
@@ -409,6 +421,11 @@ func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6
 			add(ips)
 		}
 	}()
+	lookupNet := "ip"
+	if !enableIPv6 {
+		// 关闭 IPv6 时直接只查 A 记录，避免浪费 AAAA 解析耗时与流量。
+		lookupNet = "ip4"
+	}
 	for _, server := range dnsServers {
 		addr, ok := plainDNSAddr(server)
 		if !ok {
@@ -425,7 +442,7 @@ func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6
 					return (&net.Dialer{}).DialContext(ctx, network, addr)
 				},
 			}
-			if ips, err := r.LookupIP(lctx, "ip", host); err == nil {
+			if ips, err := r.LookupIP(lctx, lookupNet, host); err == nil {
 				add(addrFromIPs(ips))
 			}
 		}(addr)
@@ -465,41 +482,47 @@ func plainDNSAddr(server string) (string, bool) {
 }
 
 // probeHost 只返回所有目标端口都可达的 IP：hosts 是按域名而非端口生效的。
+// 多端口域名按 IP 逐端口探测，任一端口不可达立即短路剩余端口，减少对死 IP 的无效拨号。
 // 返回的可达 IP 按 TCP 建连累计 RTT 升序排列（相同耗时按地址排序），让 Mihomo 优先拨最快入口。
 func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialFunc, sem chan struct{}) (alive []netip.Addr, probes int, anyReachable bool) {
 	var mu sync.Mutex
 	successes := make(map[netip.Addr]int)
 	rttSum := make(map[netip.Addr]time.Duration)
+	var probeCount int
 	var wg sync.WaitGroup
 	for _, ip := range ips {
-		for _, port := range ports {
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				continue // 整体预算已耗尽：不再发起新探测
-			}
-			probes++
-			wg.Add(1)
-			go func(ip netip.Addr, port string) {
-				defer wg.Done()
-				defer func() { <-sem }()
+		wg.Add(1)
+		go func(ip netip.Addr) {
+			defer wg.Done()
+			for _, port := range ports {
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					return // 整体预算已耗尽：不再发起新探测
+				}
+				mu.Lock()
+				probeCount++
+				mu.Unlock()
 				dctx, cancel := context.WithTimeout(ctx, probeTimeout)
-				defer cancel()
 				started := time.Now()
 				conn, err := dial(dctx, "tcp", net.JoinHostPort(ip.String(), port))
+				elapsed := time.Since(started)
+				cancel()
+				<-sem
 				if err != nil {
+					// 单 IP 只要有一个必选端口失败，就不可能满足“所有端口均可达”，立即短路其余端口。
 					return
 				}
-				elapsed := time.Since(started)
 				_ = conn.Close()
 				mu.Lock()
 				successes[ip]++
 				rttSum[ip] += elapsed
 				mu.Unlock()
-			}(ip, port)
-		}
+			}
+		}(ip)
 	}
 	wg.Wait()
+	probes = probeCount
 	for ip, count := range successes {
 		anyReachable = true
 		if count == len(ports) {
