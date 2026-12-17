@@ -1546,9 +1546,9 @@ func fetchTorExitListDetailed(parentCtx context.Context, cli *http.Client) (map[
 		out[addr] = struct{}{}
 	}
 	if len(out) < torExitListMinAddrs {
-		return nil
+		return nil, false
 	}
-	return out
+	return out, false
 }
 
 func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
