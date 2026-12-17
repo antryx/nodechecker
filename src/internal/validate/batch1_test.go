@@ -69,8 +69,15 @@ inputs:
   subscriptions: ["ftp://example.com/sub"]
 `)
 		res := Config(path)
-		if is := findIssue(res.Issues, "inputs"); is == nil || is.Level != LevelError {
-			t.Fatalf("expected LevelError on inputs for sole ftp source, got %+v", is)
+		var found *Issue
+		for i := range res.Issues {
+			if res.Issues[i].Field == "inputs" {
+				found = &res.Issues[i]
+				break
+			}
+		}
+		if found == nil || found.Level != LevelError {
+			t.Fatalf("expected exact Field==inputs LevelError for sole ftp source, got issues=%+v", res.Issues)
 		}
 	})
 
