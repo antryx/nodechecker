@@ -24,6 +24,12 @@ on:
         type: boolean
         default: false
 
+      keep_mihomo_logs:
+        description: "配合 diagnostics 使用：开启 debug_keep_mihomo_logs 并将单节点日志上限提升到 1000（临时副本，不修改仓库配置）"
+        required: false
+        type: boolean
+        default: false
+
       no_speed:
         description: "跳过下载带宽测速（保留延迟和解锁检测）"
         required: false
@@ -91,17 +97,31 @@ jobs:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
           INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
           DIAGNOSTICS: ${{ inputs.diagnostics }}
+          KEEP_MIHOMO_LOGS: ${{ inputs.keep_mihomo_logs }}
           NO_SPEED: ${{ inputs.no_speed }}
         run: |
           # 手动填写的参数优先于 Secret：触发者显式给出的链接才是本次要测的。
           EFFECTIVE_SUB_URL="${INPUT_SUBSCRIPTION_URL:-$SUBSCRIPTION_URL}"
+          CFG_FILE="config.yaml"
           EXTRA=()
           if [ "$NO_SPEED" = "true" ]; then
             EXTRA+=(-no-speed)
             echo "本次已关闭下载带宽测速（-no-speed）；仍会进行延迟和解锁请求。"
           fi
           if [ "$DIAGNOSTICS" = "true" ]; then EXTRA+=(-debug); fi
-          ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
+          if [ "$KEEP_MIHOMO_LOGS" = "true" ]; then
+            CFG_FILE="$RUNNER_TEMP/config.debug.yaml"
+            python3 - "$CFG_FILE" <<'PY'
+          import pathlib, re, sys
+          src = pathlib.Path("config.yaml").read_text(encoding="utf-8")
+          out, n1 = re.subn(r"(?m)^(\s*debug_keep_mihomo_logs:\s*)false\s*$", r"\1true", src, count=1)
+          out, n2 = re.subn(r"(?m)^(\s*debug_log_max_per_node:\s*)\d+\s*$", r"\g<1>1000", out, count=1)
+          assert n1 == 1 and n2 == 1, f"unexpected config replacements: keep={n1} max={n2}"
+          pathlib.Path(sys.argv[1]).write_text(out, encoding="utf-8")
+          PY
+            echo "已启用临时配置：debug_keep_mihomo_logs=true, debug_log_max_per_node=1000"
+          fi
+          ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c "$CFG_FILE" -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
           echo "--- output 目录 ---"
           ls -R output || true
 
@@ -421,6 +441,204 @@ jobs:
           if dsn_struct:
               parts += ["### Disney+ 探针结构分布（probe code 支持/地区 授权 错误类 key/HTTP或网页标记 字节档）", "", "```text"]
               parts += [f"{' '.join(k)}: {c}" for k, c in sorted(dsn_struct.items())]
+              parts += ["```", ""]
+
+          # 全量调试文件脱敏审计（严格白名单与计数，绝不输出节点名/地址/落地IP/SNI/原始内核日志行/原始报错）
+          def pct(vals, p):
+              if not vals:
+                  return 0.0
+              s = sorted(vals)
+              idx = min(len(s) - 1, max(0, int((len(s) - 1) * p)))
+              return s[idx]
+
+          audit_lines = []
+          crash_dirs = sorted(p for p in pathlib.Path("crash-logs").glob("*") if p.is_dir()) if pathlib.Path("crash-logs").exists() else []
+          if crash_dirs:
+              panic_files = list(pathlib.Path("crash-logs").glob("*/panic.txt"))
+              env_files = sorted(pathlib.Path("crash-logs").glob("*/env.txt"))
+              idx_files = sorted(pathlib.Path("crash-logs").glob("*/index.md"))
+              failed_files = sorted(pathlib.Path("crash-logs").glob("*/failed-nodes.log"))
+              audit_lines.append(f"dirs={len(crash_dirs)} env={len(env_files)} index={len(idx_files)} failed_log={len(failed_files)} panic={len(panic_files)}")
+              if env_files:
+                  safe_env_keys = ("程序版本:", "操作系统:", "CPU 核心数:", "Go 运行时:")
+                  for ln in env_files[0].read_text(encoding="utf-8", errors="replace").splitlines():
+                      if any(k in ln for k in safe_env_keys):
+                          audit_lines.append("env " + ln.lstrip("- ").strip())
+              for fpath in idx_files:
+                  vals = {}
+                  for ln in fpath.read_text(encoding="utf-8", errors="replace").splitlines():
+                      for key in ("输入节点", "可用节点", "失败节点", "自动重测节点", "总耗时"):
+                          m = re.match(rf"^- {key}:\s*([0-9a-zA-Z.]+)\s*$", ln.strip())
+                          if m:
+                              vals[key] = m.group(1)
+                  if vals:
+                      audit_lines.append(
+                          "index " + " ".join(f"{k}={vals[k]}" for k in ("输入节点", "可用节点", "失败节点", "自动重测节点", "总耗时") if k in vals)
+                      )
+              if panic_files:
+                  audit_lines.append(f"panic_bytes={sum(p.stat().st_size for p in panic_files)}")
+              if failed_files:
+                  fail_total = 0
+                  fail_cats = collections.Counter()
+                  fail_rules = [
+                      ("tls_or_handshake", ("TLS", "握手", "handshake", "certificate", "EOF")),
+                      ("timeout", ("超时", "timeout", "deadline")),
+                      ("dns", ("DNS", "no such host", "lookup")),
+                      ("auth", ("auth", "407", "密码", "认证")),
+                      ("refused_or_reset", ("refused", "reset", "提前关闭", "broken pipe")),
+                  ]
+                  for fp in failed_files:
+                      for ln in fp.read_text(encoding="utf-8", errors="replace").splitlines():
+                          if not ln.strip():
+                              continue
+                          fail_total += 1
+                          low = ln.lower()
+                          matched = next((name for name, kws in fail_rules if any(k.lower() in low for k in kws)), "other")
+                          fail_cats[matched] += 1
+                  audit_lines.append(f"failed_lines={fail_total} " + " ".join(f"{k}:{v}" for k, v in sorted(fail_cats.items())))
+
+          trace_paths = sorted(glob.glob("crash-logs/*/node-traces/*.json"))
+          if trace_paths:
+              total_bytes = sum(pathlib.Path(tp).stat().st_size for tp in trace_paths)
+              bad_traces = 0
+              proto_attempts = collections.Counter()
+              stage_times = collections.defaultdict(list)
+              stage_status = collections.Counter()
+              plat_times = collections.defaultdict(list)
+              plat_outcomes = collections.Counter()
+              kernel_counts = []
+              kernel_levels = collections.Counter()
+              kernel_tags = collections.Counter()
+              kernel_kw_list = (
+                  "dns", "tls", "handshake", "reality", "utls", "quic", "hysteria",
+                  "vless", "vmess", "trojan", "anytls", "wireguard", "timeout",
+                  "eof", "reset", "refused", "auth", "407", "429", "closed", "panic", "fatal",
+                  "context canceled", "deadline exceeded", "connection",
+              )
+              allowed_protos = {"ss", "ssr", "vmess", "vless", "trojan", "anytls", "hysteria", "hysteria2", "tuic", "wireguard", "mieru", "snell", "socks5", "http", "https"}
+              allowed_stages = {"preflight", "tcp", "dial", "probe", "latency", "ttfb", "ping", "geo", "landing", "unlock", "speed", "retry", "reuse", "budget", "connect", "handshake"}
+              allowed_plats = {
+                  "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
+                  "ip_pure_score", "ip_scam_score", "ip_asn",
+                  "chatgpt_web", "gemini", "claude", "netflix", "disney",
+              }
+              for tp in trace_paths:
+                  data = load_trace(tp)
+                  if data is None:
+                      bad_traces += 1
+                      continue
+                  ptype = str(data.get("type", "")).lower()
+                  if ptype not in allowed_protos:
+                      ptype = "other"
+                  att = data.get("attempts", 0)
+                  if not isinstance(att, int) or att < 0 or att > 9:
+                      att = -1
+                  proto_attempts[(ptype, att)] += 1
+                  stages = data.get("stages", [])
+                  if isinstance(stages, list):
+                      for st in stages:
+                          if not isinstance(st, dict):
+                              continue
+                          sname = str(st.get("name", "")).strip()
+                          sl = sname.lower()
+                          key = next((tag for tag in allowed_stages if tag in sl), "other")
+                          if "预算" in sname or "budget" in sl:
+                              key = "budget_truncated"
+                          elif "重测" in sname or "重试" in sname:
+                              key = "retry"
+                          elif "复用" in sname:
+                              key = "reuse"
+                          elif "延迟" in sname or "ttfb" in sl:
+                              key = "latency"
+                          elif "落地" in sname or "归属" in sname:
+                              key = "geo"
+                          elif "解锁" in sname:
+                              key = "unlock"
+                          elif "测速" in sname or "带宽" in sname:
+                              key = "speed"
+                          elif "建连" in sname or "拨号" in sname:
+                              key = "dial"
+                          el = st.get("elapsed_ms", 0)
+                          if isinstance(el, (int, float)) and el >= 0:
+                              stage_times[key].append(float(el))
+                          stage_status[(key, "ok" if st.get("ok") else "fail")] += 1
+                  klogs = data.get("kernel_logs", [])
+                  if isinstance(klogs, list):
+                      kernel_counts.append(len(klogs))
+                      for line in klogs:
+                          if not isinstance(line, str):
+                              continue
+                          low = line.lower()
+                          if "level=error" in low or "[err" in low or " error " in low:
+                              kernel_levels["error"] += 1
+                          elif "level=warning" in low or "level=warn" in low or "[warn" in low or " warn " in low:
+                              kernel_levels["warn"] += 1
+                          elif "level=info" in low or "[info" in low:
+                              kernel_levels["info"] += 1
+                          elif "level=debug" in low or "[debug" in low:
+                              kernel_levels["debug"] += 1
+                          else:
+                              kernel_levels["other"] += 1
+                          for kw in kernel_kw_list:
+                              if kw in low:
+                                  kernel_tags[kw] += 1
+                  else:
+                      kernel_counts.append(0)
+                  for item in data.get("unlock", []):
+                      plat = item.get("platform", "")
+                      if plat not in allowed_plats:
+                          plat = "other"
+                      out = item.get("outcome", "unknown")
+                      if out not in allowed_outcomes:
+                          out = "unknown"
+                      plat_outcomes[(plat, out)] += 1
+                      el = item.get("elapsed_ms", 0)
+                      if isinstance(el, (int, float)) and el >= 0:
+                          plat_times[plat].append(float(el))
+              audit_lines.append(f"traces={len(trace_paths)} bytes={total_bytes} malformed={bad_traces}")
+              audit_lines.append("proto_attempts " + " ".join(f"{p}@{a}:{c}" for (p, a), c in sorted(proto_attempts.items())))
+              for key in sorted(set(stage_times) | {k for k, _ in stage_status}):
+                  vals = stage_times[key]
+                  okc = stage_status[(key, "ok")]
+                  failc = stage_status[(key, "fail")]
+                  audit_lines.append(f"stage {key}: ok={okc} fail={failc} p50={pct(vals,0.5):.0f}ms p95={pct(vals,0.95):.0f}ms max={max(vals) if vals else 0:.0f}ms")
+              if kernel_counts:
+                  nonzero = sum(1 for x in kernel_counts if x > 0)
+                  audit_lines.append(f"kernel_logs: nodes_with_logs={nonzero}/{len(kernel_counts)} total={sum(kernel_counts)} min={min(kernel_counts)} p50={pct(kernel_counts,0.5):.0f} max={max(kernel_counts)}")
+                  if kernel_levels:
+                      audit_lines.append("kernel_levels: " + " ".join(f"{k}:{v}" for k, v in sorted(kernel_levels.items())))
+                  if kernel_tags:
+                      audit_lines.append("kernel_kw: " + " ".join(f"{k}:{v}" for k, v in sorted(kernel_tags.items(), key=lambda x: (-x[1], x[0]))))
+              for plat in sorted(plat_times):
+                  vals = plat_times[plat]
+                  outs = " ".join(f"{o}:{c}" for (p, o), c in sorted(plat_outcomes.items()) if p == plat)
+                  audit_lines.append(f"plat {plat}: {outs} | p50={pct(vals,0.5):.0f}ms p95={pct(vals,0.95):.0f}ms max={max(vals) if vals else 0:.0f}ms")
+
+          csv_audit = []
+          for fp in files:
+              raw_b = pathlib.Path(fp).read_bytes()
+              bom = raw_b.startswith(b"\xef\xbb\xbf")
+              lines_c = raw_b.decode("utf-8-sig", errors="replace").splitlines()
+              ncols = len(lines_c[0].split(",")) if lines_c else 0
+              csv_audit.append(f"{pathlib.Path(fp).name}: rows={max(len(lines_c)-1,0)} cols={ncols} bom={bom}")
+          if csv_audit:
+              audit_lines.append("csv: " + "; ".join(csv_audit))
+
+          for log in sorted(pathlib.Path(".").glob("checker*.log")):
+              ll = log.read_text(errors="replace").splitlines()
+              kw_counts = {
+                  "warn": sum("[警告]" in x for x in ll),
+                  "error": sum("[错误]" in x for x in ll),
+                  "panic": sum("[崩溃]" in x or "panic:" in x for x in ll),
+                  "budget": sum("[预算截断]" in x for x in ll),
+                  "rate429": sum("429" in x or "限流" in x for x in ll),
+                  "retry": sum("↻重测" in x for x in ll),
+              }
+              audit_lines.append(f"{log.name}: lines={len(ll)} " + " ".join(f"{k}:{v}" for k, v in kw_counts.items()))
+
+          if audit_lines:
+              parts += ["### 全量调试文件脱敏审计（env/index/failed/panic/traces/kernel_logs/csv/checker）", "", "```text"]
+              parts += audit_lines
               parts += ["```", ""]
 
           for log in sorted(pathlib.Path(".").glob("checker*.log")):
