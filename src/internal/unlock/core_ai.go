@@ -501,7 +501,7 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		"Sec-Fetch-User":            "?1",
 		"Upgrade-Insecure-Requests": "1",
 	})
-	docCode, docHdr, docBody, docURL, docErr := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTHomeURL, docHeaders, nil, 768*1024)
+	docCode, docHdr, docBody, docURL, docTruncated, docErr := doRequestReadHeadersTruncated(ctx, cli, http.MethodGet, chatGPTHomeURL, docHeaders, nil, 768*1024)
 	if docErr != nil {
 		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d 非结论响应，首页复核失败: %w", code, docErr)}
 	}
@@ -527,6 +527,9 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	}
 	if shell {
 		return chatGPTWebEvidence{shellOK: true, reason: "document_only"}
+	}
+	if docTruncated {
+		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核响应超过读取上限被截断", code)}
 	}
 	return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核 HTTP %d，未完成网页风控核验", code, docCode)}
 }
@@ -1086,16 +1089,32 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 	cross := geminiCrossSignals{landingCC: landingCC, googleState: "unchecked"}
 	if needCross {
 		cross.checked = true
-		// CF trace 与 ChatGPT 单飞共享（默认配置下通常已缓存）。
-		if loc, err := env.getChatGPTTrace(ctx); err == nil && validISOAlpha2(loc) {
-			cross.cfCC = strings.ToUpper(loc)
+		// CF trace 与 Google 自识别国家并发交叉核验（CF trace 与 ChatGPT 单飞共享，通常已缓存）。
+		type googleCrossRes struct {
+			ev  googleGeoEvidence
+			err error
 		}
-		if ev, err := env.getGoogleCountryEvidence(ctx); ev.distinct > 0 || err == nil {
-			cross.googleDist = ev.distinct
+		traceCh := make(chan string, 1)
+		googleCh := make(chan googleCrossRes, 1)
+		goSafeSend(traceCh, "", func() string {
+			loc, err := env.getChatGPTTrace(ctx)
+			if err != nil || !validISOAlpha2(loc) {
+				return ""
+			}
+			return strings.ToUpper(loc)
+		})
+		goSafeSend(googleCh, googleCrossRes{}, func() googleCrossRes {
+			ev, err := env.getGoogleCountryEvidence(ctx)
+			return googleCrossRes{ev: ev, err: err}
+		})
+		cross.cfCC = <-traceCh
+		g := <-googleCh
+		if g.ev.distinct > 0 || g.err == nil {
+			cross.googleDist = g.ev.distinct
 			switch {
-			case ev.alpha2 != "":
-				cross.googleCC, cross.googleA3, cross.googleState = ev.alpha2, ev.alpha3, "ok"
-			case ev.distinct > 1:
+			case g.ev.alpha2 != "":
+				cross.googleCC, cross.googleA3, cross.googleState = g.ev.alpha2, g.ev.alpha3, "ok"
+			case g.ev.distinct > 1:
 				cross.googleState = "ambiguous"
 			default:
 				cross.googleState = "error"
@@ -1542,10 +1561,52 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 		return res
 	}
 
+	workCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
+
 	bootCh := make(chan claudeBootstrapResult, 1)
-	goSafeSend(bootCh, claudeBootstrapResult{}, func() claudeBootstrapResult { return probeClaudeBootstrap(ctx, env) })
-	api := probeClaudeAPIRegion(ctx, env)
-	boot := <-bootCh
+	apiCh := make(chan Result, 1)
+	goSafeSend(bootCh, claudeBootstrapResult{}, func() claudeBootstrapResult { return probeClaudeBootstrap(workCtx, env) })
+	goSafeSend(apiCh, Result{Status: StatusError, Reason: "request_error"}, func() Result { return probeClaudeAPIRegion(workCtx, env) })
+
+	var (
+		boot    claudeBootstrapResult
+		api     Result
+		gotBoot bool
+		gotAPI  bool
+		grace   *time.Timer
+		graceC  <-chan time.Time
+	)
+	defer func() {
+		if grace != nil {
+			grace.Stop()
+		}
+	}()
+	for !gotBoot || !gotAPI {
+		select {
+		case boot = <-bootCh:
+			gotBoot = true
+			if boot.regionUnavailable {
+				// bootstrap 明确不可用时直接锁区，无需继续等待慢速 API 探针。
+				cancelWork()
+				gotAPI = true
+			}
+		case api = <-apiCh:
+			gotAPI = true
+			if res.Reason == "static_region_inconclusive" && api.Status == StatusLocked {
+				cancelWork()
+				gotBoot = true
+			} else if !gotBoot && grace == nil {
+				// API 已出结果时给 bootstrap 1500ms 交叉窗口，避免慢速 bootstrap 拖满整次超时。
+				grace = time.NewTimer(1500 * time.Millisecond)
+				graceC = grace.C
+			}
+		case <-graceC:
+			graceC = nil
+			cancelWork()
+			gotBoot = true
+		}
+	}
 	bootstrapCC := boot.country
 
 	if res.Reason == "static_region_inconclusive" {
@@ -1628,10 +1689,16 @@ func claudeRedirectPolicy(req *http.Request, via []*http.Request) error {
 func detectClaudeWebWithTrace(ctx context.Context, env *SharedEnv) (Result, string) {
 	cli := env.NewBrowserClient(5)
 	cli.CheckRedirect = claudeRedirectPolicy
-	traceLoc := strings.ToUpper(strings.TrimSpace(fetchCFTraceLoc(ctx, cli, "https://claude.ai/cdn-cgi/trace")))
-	if !validISOAlpha2(traceLoc) {
-		traceLoc = ""
-	}
+	traceCtx, cancelTrace := context.WithCancel(ctx)
+	defer cancelTrace()
+	traceCh := make(chan string, 1)
+	goSafeSend(traceCh, "", func() string {
+		loc := strings.ToUpper(strings.TrimSpace(fetchCFTraceLoc(traceCtx, cli, "https://claude.ai/cdn-cgi/trace")))
+		if !validISOAlpha2(loc) {
+			return ""
+		}
+		return loc
+	})
 	headers := map[string]string{
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
 		"Sec-Ch-Ua":                 `"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"`,
@@ -1643,12 +1710,14 @@ func detectClaudeWebWithTrace(ctx context.Context, env *SharedEnv) (Result, stri
 		"Sec-Fetch-User":            "?1",
 		"Upgrade-Insecure-Requests": "1",
 	}
-	code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, "https://claude.ai/login", headers, nil, 2*1024*1024)
+	code, hdr, body, finalURL, truncated, err := doRequestReadHeadersTruncated(ctx, cli, http.MethodGet, "https://claude.ai/login", headers, nil, 2*1024*1024)
+	if err != nil && !errors.Is(err, errClaudeRegionRedirect) {
+		cancelTrace()
+		return fmtErr(err), ""
+	}
+	traceLoc := <-traceCh
 	if err != nil {
-		if errors.Is(err, errClaudeRegionRedirect) {
-			return Result{Status: StatusLocked, Reason: "web_region_blocked", Evidence: "Claude 登录页重定向至官方地区不可用页面"}, traceLoc
-		}
-		return fmtErr(err), traceLoc
+		return Result{Status: StatusLocked, Reason: "web_region_blocked", Evidence: "Claude 登录页重定向至官方地区不可用页面"}, traceLoc
 	}
 	lowerBody := strings.ToLower(string(body))
 	// 优先识别 cf-mitigated: challenge 响应头，避免“挑战页含地区字样”误判为锁区。
@@ -1678,6 +1747,9 @@ func detectClaudeWebWithTrace(ctx context.Context, env *SharedEnv) (Result, stri
 	// HTTP 200、通用错误页或单独的“login”均不足以证明是 Claude 登录页。
 	if !strings.Contains(lowerBody, "claude") ||
 		!(strings.Contains(lowerBody, "sign in") || strings.Contains(lowerBody, "log in") || strings.Contains(lowerBody, "login") || strings.Contains(lowerBody, "__next_data__")) {
+		if truncated {
+			return Result{Status: StatusError, Reason: "truncated", Err: fmt.Errorf("Claude 登录页超过读取上限被截断，未找到页面标记")}, traceLoc
+		}
 		return Result{Status: StatusError, Reason: "invalid_response", Err: fmt.Errorf("Claude 登录页缺少可验证的页面标记")}, traceLoc
 	}
 	return Result{Status: StatusUnlocked, Evidence: "Claude 登录页含页面标记，未验证登录和对话"}, traceLoc

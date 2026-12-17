@@ -815,12 +815,24 @@ func doRequestReadHeaders(
 	reqBody io.Reader,
 	maxBytes int64,
 ) (statusCode int, respHeader http.Header, body []byte, finalURL string, err error) {
+	statusCode, respHeader, body, finalURL, _, err = doRequestReadHeadersTruncated(ctx, client, method, targetURL, headers, reqBody, maxBytes)
+	return statusCode, respHeader, body, finalURL, err
+}
+
+func doRequestReadHeadersTruncated(
+	ctx context.Context,
+	client *http.Client,
+	method, targetURL string,
+	headers map[string]string,
+	reqBody io.Reader,
+	maxBytes int64,
+) (statusCode int, respHeader http.Header, body []byte, finalURL string, truncated bool, err error) {
 	if maxBytes <= 0 {
 		maxBytes = 256 * 1024
 	}
 	req, err := http.NewRequestWithContext(ctx, method, targetURL, reqBody)
 	if err != nil {
-		return 0, nil, nil, "", err
+		return 0, nil, nil, "", false, err
 	}
 	req.Header.Set("User-Agent", defaultDesktopUA)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8")
@@ -832,7 +844,7 @@ func doRequestReadHeaders(
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, nil, nil, "", err
+		return 0, nil, nil, "", false, err
 	}
 	defer resp.Body.Close()
 
@@ -846,7 +858,7 @@ func doRequestReadHeaders(
 	case "gzip":
 		gz, gzErr := gzip.NewReader(resp.Body)
 		if gzErr != nil {
-			return resp.StatusCode, respHeader, nil, finalURL, fmt.Errorf("gzip 解压失败: %w", gzErr)
+			return resp.StatusCode, respHeader, nil, finalURL, false, fmt.Errorf("gzip 解压失败: %w", gzErr)
 		}
 		defer gz.Close()
 		reader = gz
@@ -854,11 +866,16 @@ func doRequestReadHeaders(
 		reader = brotli.NewReader(resp.Body)
 	}
 
-	data, readErr := io.ReadAll(io.LimitReader(reader, maxBytes))
-	if readErr != nil && !errors.Is(readErr, io.EOF) {
-		return resp.StatusCode, respHeader, data, finalURL, readErr
+	// 多读 1 字节以准确区分“恰巧等于上限”与“响应被截断”。
+	data, readErr := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	if int64(len(data)) > maxBytes {
+		truncated = true
+		data = data[:maxBytes]
 	}
-	return resp.StatusCode, respHeader, data, finalURL, nil
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return resp.StatusCode, respHeader, data, finalURL, truncated, readErr
+	}
+	return resp.StatusCode, respHeader, data, finalURL, truncated, nil
 }
 
 func fetchCFTraceLoc(ctx context.Context, client *http.Client, traceURL string) string {

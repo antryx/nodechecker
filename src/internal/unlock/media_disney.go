@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/andybalholm/brotli"
 	"github.com/goccy/go-json"
@@ -1423,9 +1424,11 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 		reg disneyAPIProbe
 		pub disneyAPIProbe
 	}
+	webCtx, cancelWeb := context.WithCancel(workCtx)
+	defer cancelWeb()
 	webCh := make(chan disneyWebProbe, 1)
 	regCh := make(chan regOutcome, 1)
-	goSafeSend(webCh, disneyWebProbe{}, func() disneyWebProbe { return probeDisneyWeb(workCtx, cli) })
+	goSafeSend(webCh, disneyWebProbe{}, func() disneyWebProbe { return probeDisneyWeb(webCtx, cli) })
 	goSafeSend(regCh, regOutcome{reg: emptyDisneyAPI("neterr"), pub: emptyDisneyAPI("skip")}, func() regOutcome {
 		reg := probeDisneyRegister(workCtx, cli, disneyBrowserPubKey, "builtin", disneyWebClientID)
 		pub := emptyDisneyAPI("skip")
@@ -1435,9 +1438,39 @@ func detectDisney(ctx context.Context, env *SharedEnv) Result {
 		}
 		return regOutcome{reg: reg, pub: pub}
 	})
-	set.web = <-webCh
-	ro := <-regCh
-	set.reg, set.pub = ro.reg, ro.pub
+
+	var (
+		gotWeb bool
+		gotReg bool
+		ro     regOutcome
+		grace  *time.Timer
+		graceC <-chan time.Time
+	)
+	defer func() {
+		if grace != nil {
+			grace.Stop()
+		}
+	}()
+	for !gotWeb || !gotReg {
+		select {
+		case set.web = <-webCh:
+			gotWeb = true
+		case ro = <-regCh:
+			gotReg = true
+			set.reg, set.pub = ro.reg, ro.pub
+			if !gotWeb && grace == nil && (disneySessionPositive(ro.reg) || ro.reg.code == "loc_forbidden" || ro.reg.code == "loc_unreliable" || ro.reg.code == "unsupported") {
+				// BAM 会话已得出确定业务结论时，只给约 1MB 营销首页 1500ms 旁证窗口，避免拖满整次超时。
+				grace = time.NewTimer(1500 * time.Millisecond)
+				graceC = grace.C
+			}
+		case <-graceC:
+			graceC = nil
+			cancelWeb()
+			<-webCh
+			set.web = emptyDisneyWeb("skip")
+			gotWeb = true
+		}
+	}
 
 	cur := set.reg
 	// 公开浏览器密钥轮换：内置键遇鉴权/参数/路由类失败且首页给出不同且前缀合法的 disney&browser& 键时重试一次；
