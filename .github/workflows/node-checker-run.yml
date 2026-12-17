@@ -37,7 +37,7 @@ on:
         default: false
 
       release_tag:
-        description: "可选：将刚生成的 ZIP 和校验文件附加到已有 Release，例如 v1.5.0"
+        description: "可选：将刚生成的 ZIP 和校验文件附加到已有 Release，例如 v1.18.0"
         required: false
         type: string
 
@@ -557,7 +557,7 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Expected a version tag such as v1.5.0."
+            echo "::error::Expected a version tag such as v1.18.0."
             exit 1
           fi
           TAG_OBJ_TYPE="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type')"

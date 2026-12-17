@@ -33,7 +33,7 @@ func TestFirstStageResultOutcomes(t *testing.T) {
 		if got := tc.result.Outcome(); got != tc.outcome {
 			t.Errorf("%+v outcome=%s want %s", tc.result, got, tc.outcome)
 		}
-		if got := tc.result.FormatCell("√", "×"); got != tc.cell {
+		if got := tc.result.FormatCellWithRegion(false); got != tc.cell {
 			t.Errorf("%+v cell=%s want %s", tc.result, got, tc.cell)
 		}
 	}

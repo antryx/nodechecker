@@ -99,7 +99,7 @@ Linux/macOS：
 sha256sum -c node-checker-windows.zip.sha256
 ```
 
-维护者可通过 GitHub Actions 的 **Node Checker Run** 手动构建发布 ZIP。留空 `release_tag` 时，ZIP 和校验文件只作为 Actions artifact 保存；指定已有版本标签（如 `v1.5.0`）时，工作流会校验哈希并将两者上传到该 Release。生成文件不会提交回仓库。
+维护者可通过 GitHub Actions 的 **Node Checker Run** 手动构建发布 ZIP。留空 `release_tag` 时，ZIP 和校验文件只作为 Actions artifact 保存；指定已有版本标签（如 `v1.18.0`）时，工作流会校验哈希并将两者上传到该 Release。生成文件不会提交回仓库。
 
 ## 维护者须知
 

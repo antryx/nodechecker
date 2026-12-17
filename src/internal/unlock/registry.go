@@ -47,16 +47,11 @@ type Result struct {
 	Err          error
 }
 
-// FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(无会员)"），不带地区。
-func (r Result) FormatCell(unlockedSym, lockedSym string) string {
-	return r.FormatCellWithRegion(unlockedSym, lockedSym, false)
-}
-
 // FormatCellWithRegion 在 showRegion 为 true 时，对「解锁且地区来自平台访问者证据」的结果
 // 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(无会员) DE"）。
 // "地区支持"、"风控未验证" 与 "仅自制" 不作为 CSV 单元格备注输出。
 // × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
-func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion bool) string {
+func (r Result) FormatCellWithRegion(showRegion bool) string {
 	if r.RawValue != "" || r.AllowEmpty {
 		return r.RawValue
 	}
@@ -64,10 +59,10 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 		return "-" // 请求失败不是明确锁区
 	}
 	if r.Status != StatusUnlocked {
-		return lockedSym
+		return "×"
 	}
 	var sb strings.Builder
-	sb.WriteString(unlockedSym)
+	sb.WriteString("√")
 	note := r.Note
 	if note == "地区支持" || note == "风控未验证" || note == "仅自制" {
 		note = ""

@@ -164,7 +164,7 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 				row = append(row, "-") // 未检测到结果不是锁区
 				continue
 			}
-			row = append(row, safeCSVText(res.FormatCellWithRegion("√", "×", cfg.Output.ShowUnlockRegion)))
+			row = append(row, safeCSVText(res.FormatCellWithRegion(cfg.Output.ShowUnlockRegion)))
 		}
 		if err := w.Write(row); err != nil {
 			return "", fmt.Errorf("写入节点记录失败: %w", err)

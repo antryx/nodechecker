@@ -227,7 +227,7 @@ func TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols(t *testing.T) {
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 
 	for id, res := range rep.Unlocks {
-		cell := res.FormatCellWithRegion("√", "×", true)
+		cell := res.FormatCellWithRegion(true)
 		if cell != "-" {
 			t.Fatalf("死节点平台 %s 的单元格必须是 \"-\"，got %q（status=%v reason=%q）",
 				id, cell, res.Status, res.Reason)

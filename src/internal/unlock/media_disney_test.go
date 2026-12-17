@@ -669,10 +669,10 @@ func TestDisneyModernMultiHostMatrix(t *testing.T) {
 			if got.Reason != tc.wantReason {
 				t.Errorf("reason=%q want %q (%+v)", got.Reason, tc.wantReason, got)
 			}
-			if cell := got.FormatCellWithRegion("√", "×", true); cell != tc.wantCSV {
+			if cell := got.FormatCellWithRegion(true); cell != tc.wantCSV {
 				t.Errorf("csv=%q want %q", cell, tc.wantCSV)
 			}
-			if tc.wantStatus == StatusUnlocked && got.FormatCellWithRegion("√", "×", true) == "√" {
+			if tc.wantStatus == StatusUnlocked && got.FormatCellWithRegion(true) == "√" {
 				t.Errorf("unlocked disney result must carry verified CC, got %+v", got)
 			}
 			if tc.noLegacy {
@@ -693,7 +693,7 @@ func TestDisneyNonStandardCountryCodes(t *testing.T) {
 			if got.Status != StatusError || got.Reason != "invalid_region" {
 				t.Fatalf("cc %q: got %+v want -/invalid_region", cc, got)
 			}
-			if cell := got.FormatCellWithRegion("√", "×", true); cell != "-" {
+			if cell := got.FormatCellWithRegion(true); cell != "-" {
 				t.Fatalf("cc %q leaked into CSV %q", cc, cell)
 			}
 		})
@@ -713,7 +713,7 @@ func TestDisneyPageKeyRotation(t *testing.T) {
 		h.webDef = disneyStepOK(`<html><head><title>Disney+</title></head><body><script>window.server_path = {\"cmsRegionsEnabled\":[\"us\",\"at\"],\"geoOverrides\":{\"AT\":{}},` +
 			`\"sdk\":{\"clientId\":\"disney-svod-3d9324fc\",\"clientApiKey\":\"` + rotated + `\"}};</script></body></html>`)
 		got := h.run(context.Background())
-		if got.Status != StatusUnlocked || got.Region != "DE" || got.FormatCellWithRegion("√", "×", true) != "√ DE" {
+		if got.Status != StatusUnlocked || got.Region != "DE" || got.FormatCellWithRegion(true) != "√ DE" {
 			t.Fatalf("got %+v", got)
 		}
 		if n := h.count("disney.api.edge.bamgrid.com /graph/v1/device/graphql [registerDevice]"); n != 2 {

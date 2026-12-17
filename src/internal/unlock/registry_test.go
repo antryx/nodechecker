@@ -3,10 +3,10 @@ package unlock
 import "testing"
 
 func TestErrorCellIsNotLocked(t *testing.T) {
-	if got := (Result{Status: StatusError}).FormatCell("√", "×"); got != "-" {
+	if got := (Result{Status: StatusError}).FormatCellWithRegion(false); got != "-" {
 		t.Fatalf("got %q", got)
 	}
-	if got := (Result{Status: StatusLocked}).FormatCell("√", "×"); got != "×" {
+	if got := (Result{Status: StatusLocked}).FormatCellWithRegion(false); got != "×" {
 		t.Fatalf("got %q", got)
 	}
 }

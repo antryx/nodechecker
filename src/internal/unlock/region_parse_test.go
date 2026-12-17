@@ -40,17 +40,17 @@ func TestFormatCellSymbolOnly(t *testing.T) {
 	}
 	for _, c := range cases {
 		r := Result{Status: StatusUnlocked, Region: c.region}
-		if got := r.FormatCell("√", "×"); got != c.want {
-			t.Errorf("FormatCell(region=%q) = %q, want %q", c.region, got, c.want)
+		if got := r.FormatCellWithRegion(false); got != c.want {
+			t.Errorf("FormatCellWithRegion(false, region=%q) = %q, want %q", c.region, got, c.want)
 		}
 	}
-	if got := (Result{Status: StatusLocked}).FormatCell("√", "×"); got != "×" {
+	if got := (Result{Status: StatusLocked}).FormatCellWithRegion(false); got != "×" {
 		t.Errorf("锁定时应为 ×，got %q", got)
 	}
-	if got := (Result{Status: StatusUnlocked, Region: "SG", Note: "自制"}).FormatCell("√", "×"); got != "√(自制)" {
+	if got := (Result{Status: StatusUnlocked, Region: "SG", Note: "自制"}).FormatCellWithRegion(false); got != "√(自制)" {
 		t.Errorf("备注格式错误: %q", got)
 	}
-	if got := (Result{Status: StatusUnlocked, RawValue: "原生 IP"}).FormatCell("√", "×"); got != "原生 IP" {
+	if got := (Result{Status: StatusUnlocked, RawValue: "原生 IP"}).FormatCellWithRegion(false); got != "原生 IP" {
 		t.Errorf("RawValue 应原样输出: %q", got)
 	}
 }
@@ -90,23 +90,12 @@ func TestFormatCellWithRegionProvenance(t *testing.T) {
 		{"locked never shows region", Result{Status: StatusLocked, Region: "HK", RegionSource: "openai_compliance"}, "×"},
 		{"error never shows region", Result{Status: StatusError, Region: "CN", RegionSource: "openai_compliance", Reason: "suspect_region"}, "-"},
 		{"raw value untouched", Result{Status: StatusUnlocked, Region: "US", RegionSource: "openai_compliance", RawValue: "原生 IP"}, "原生 IP"},
-		{"custom symbols", Result{Status: StatusUnlocked, Region: "TW", RegionSource: "openai_compliance"}, "√ TW"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.res.FormatCellWithRegion("√", "×", true); got != tc.want {
+			if got := tc.res.FormatCellWithRegion(true); got != tc.want {
 				t.Errorf("FormatCellWithRegion(%+v) = %q, want %q", tc.res, got, tc.want)
 			}
-			// 关闭开关必须与 FormatCell 完全一致。
-			if got, want := tc.res.FormatCellWithRegion("√", "×", false), tc.res.FormatCell("√", "×"); got != want {
-				t.Errorf("showRegion=false got %q want %q", got, want)
-			}
 		})
-	}
-	if got := (Result{Status: StatusUnlocked, Region: "US", RegionSource: "openai_compliance"}).FormatCellWithRegion("✓", "✗", true); got != "✓ US" {
-		t.Errorf("custom unlocked symbol got %q", got)
-	}
-	if got := (Result{Status: StatusLocked, Region: "CN", RegionSource: "openai_compliance"}).FormatCellWithRegion("✓", "✗", true); got != "✗" {
-		t.Errorf("custom locked symbol got %q", got)
 	}
 }

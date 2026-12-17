@@ -533,7 +533,7 @@ func TestOrthogonalIPColumnsAndAuditOutputs(t *testing.T) {
 			env := &SharedEnv{ipProfileData: &p}
 			ctx := context.Background()
 			check := func(col string, fn func(context.Context, *SharedEnv) Result, want string) {
-				got := fn(ctx, env).FormatCellWithRegion("√", "×", false)
+				got := fn(ctx, env).FormatCellWithRegion(false)
 				if got != want {
 					t.Errorf("%s = %q, want %q", col, got, want)
 				}
