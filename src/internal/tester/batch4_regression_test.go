@@ -31,10 +31,10 @@ func TestB4KernelLogCaptureSeparatedFromTraceFlag(t *testing.T) {
 
 	// 即使 DebugKeepMihomoLogs=true，关闭内核采集后也不得写入 kernel_logs。
 	entry := parser.NodeEntry{
-		Index: 1,
-		Name:  "bad-node",
-		Type:  "unsupported-b4",
-		Raw:   map[string]any{"name": "bad-node", "type": "unsupported-b4", "server": "127.0.0.1", "port": 1},
+		Index:     1,
+		Name:      "bad-node",
+		Type:      "unsupported-b4",
+		RawConfig: map[string]any{"name": "bad-node", "type": "unsupported-b4", "server": "127.0.0.1", "port": 1},
 	}
 	_ = r.testSingleNodeWithHosts(context.Background(), entry, nil)
 	files, err := filepath.Glob(filepath.Join(sink.RunDir(), "node-traces", "*.json"))
