@@ -793,7 +793,7 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Expected a version tag such as v1.19.1."
+            echo "::error::Expected a version tag such as v1.20.0."
             exit 1
           fi
           TAG_OBJ_TYPE="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type')"
