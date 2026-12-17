@@ -74,13 +74,48 @@ func TestB3Probe403StillRunsSpeedAndRecoversAlive(t *testing.T) {
 	}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Host != targetAddr {
+			if r.Method == http.MethodConnect {
+				if r.Host != targetAddr {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				destConn, dialErr := net.Dial("tcp", r.Host)
+				if dialErr != nil {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					_ = destConn.Close()
+					return
+				}
+				clientConn, _, hjErr := hj.Hijack()
+				if hjErr != nil {
+					_ = destConn.Close()
+					return
+				}
+				_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+				go func() {
+					defer destConn.Close()
+					defer clientConn.Close()
+					_, _ = io.Copy(destConn, clientConn)
+				}()
+				defer destConn.Close()
+				defer clientConn.Close()
+				_, _ = io.Copy(clientConn, destConn)
+				return
+			}
+			if r.URL.Host != targetAddr {
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
-			r.RequestURI = ""
-			resp, reqErr := http.DefaultTransport.RoundTrip(r)
+			outReq, reqErr := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), r.Body)
 			if reqErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			resp, doErr := http.DefaultTransport.RoundTrip(outReq)
+			if doErr != nil {
 				w.WriteHeader(http.StatusBadGateway)
 				return
 			}
