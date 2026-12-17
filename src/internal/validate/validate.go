@@ -156,7 +156,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 	checkUnlock(res, cfg)
 	checkOutput(res, cfg)
 	checkAdvanced(res, cfg)
-	checkCloudflareEnv(res)
+	checkProxyEnv(res)
 
 	res.Summary = append(res.Summary,
 		fmt.Sprintf("节点来源：订阅 %d 个 / 本地文件 %d 个 / 手动粘贴 %d 条",
@@ -538,8 +538,8 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 	}
 }
 
-// checkCloudflareEnv 提醒代理环境变量可能让测速结果失真
-func checkCloudflareEnv(res *Result) {
+// checkProxyEnv 提醒系统代理环境变量存在（程序会忽略它）
+func checkProxyEnv(res *Result) {
 	for _, env := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
 		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
 			res.add(LevelInfo, "env."+env, fmt.Sprintf("检测到系统代理环境变量 %s=%s（程序连接节点和直接拉取订阅时均忽略它）", env, "[已隐藏]"),

@@ -81,7 +81,7 @@ func main() {
 	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
 	flag.Func("f", "附加本地节点文件路径（可重复使用，或以英文逗号分隔）", func(v string) error { cliFiles = append(cliFiles, v); return nil })
 	flag.Func("u", "附加远程订阅链接 URL（可重复使用，或多个用英文逗号分隔）", func(v string) error { cliSubs = append(cliSubs, v); return nil })
-	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {time} 时间戳占位符）")
+	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {source} 与 {time} 占位符）")
 	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
@@ -573,9 +573,16 @@ func printRunSummary(reports []tester.NodeReport, elapsed time.Duration) {
 			}
 			return strings.Compare(a.k, b.k)
 		})
-		parts := make([]string, 0, min(4, len(items)))
+		parts := make([]string, 0, min(5, len(items)))
 		for i := 0; i < len(items) && i < 4; i++ {
 			parts = append(parts, fmt.Sprintf("%s %d", items[i].k, items[i].v))
+		}
+		if len(items) > 4 {
+			rest := 0
+			for _, it := range items[4:] {
+				rest += it.v
+			}
+			parts = append(parts, fmt.Sprintf("其余 %d", rest))
 		}
 		fmt.Printf("[失败分布] %s\n", strings.Join(parts, " / "))
 	}
