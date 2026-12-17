@@ -244,11 +244,7 @@ def main():
 
     if ns.mode == "sh":
         inner = " ".join(ns.args).strip()
-    elif ns.mode == "test":
-        inner = "go test " + shlex.join(ns.args)
-    elif ns.mode == "fuzz":
-        inner = "go test " + shlex.join(ns.args)
-    elif ns.mode == "bench":
+    elif ns.mode in ("test", "fuzz", "bench"):
         inner = "go test " + shlex.join(ns.args)
     elif ns.mode == "build":
         inner = "go build " + shlex.join(ns.args)

@@ -277,7 +277,7 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 	// 探测结果限制它的解析，即使另有 TCP 节点也使用这个域名。
 	udpHosts := make(map[string]bool)
 	for _, e := range entries {
-		if e.ParseError == "" && e.RawConfig != nil && udpTypes[strings.ToLower(e.Type)] {
+		if e.ParseError == "" && e.RawConfig != nil && IsUDPType(e.Type) {
 			if host, _, ok := serverHostPort(e.RawConfig); ok {
 				udpHosts[strings.ToLower(host)] = true
 			}
@@ -287,7 +287,7 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 	var order []string
 	skipped := 0
 	for _, e := range entries {
-		if e.ParseError != "" || e.RawConfig == nil || udpTypes[strings.ToLower(e.Type)] {
+		if e.ParseError != "" || e.RawConfig == nil || IsUDPType(e.Type) {
 			skipped++
 			continue
 		}

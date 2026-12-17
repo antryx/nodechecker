@@ -38,7 +38,6 @@ type cliOverrides struct {
 	nodeTimeout  int // 单节点总预算秒数；-1 表示未在命令行指定
 	noSpeed      bool
 	noUnlock     bool
-	allPlatforms bool
 	noRetry      bool
 	crashLog     bool
 	debug        bool
@@ -790,9 +789,6 @@ func looksLikeURLStart(s string) bool {
 	host := u.Hostname()
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.IsValid()
-	}
-	if host == "" {
-		return false
 	}
 	if strings.EqualFold(host, "localhost") {
 		return true

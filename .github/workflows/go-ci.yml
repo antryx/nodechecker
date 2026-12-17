@@ -245,7 +245,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EXIT_CODE: ${{ steps.run.outputs.exit_code }}
           RUN_ID: ${{ github.run_id }}
-          CMD: ${{ inputs.extra_command }}
         run: |
           {
             printf 'REMOTE_EXEC_RESULT %s\n\n' "$RUN_ID"
