@@ -104,7 +104,7 @@ type NetworkConfig struct {
 // LatencyConfig TTFB 与 P95 延迟检测配置
 type LatencyConfig struct {
 	Enabled          bool   `yaml:"enabled"`            // 是否启用 TTFB / P95 检测
-	ProbeURL         string `yaml:"probe_url"`          // HTTPS 探测地址（首包测 TTFB，复用连接采样 RTT 算 P95）
+	ProbeURL         string `yaml:"probe_url"`          // HTTPS 探测地址（首包测 TTFB，后续尽量复用连接采样 RTT 算 P95）
 	FallbackProbeURL string `yaml:"fallback_probe_url"` // 主探测地址不可达时的备用探测地址
 	PingCount        int    `yaml:"ping_count"`         // 每个节点的延迟采样次数（≥20 时 P95 才有统计意义；默认 30）
 	TimeoutMS        int    `yaml:"timeout_ms"`         // 单次探测超时时间（毫秒）
@@ -252,6 +252,20 @@ func DefaultConfig() *Config {
 
 // MaxNodeTimeoutSec 是 time.Duration(n) * time.Second 在 64 位下不溢出的最大正秒数。
 const MaxNodeTimeoutSec = int(math.MaxInt64 / int64(time.Second))
+
+// MaxSpeedTimeoutSec 是 speedtest.timeout_sec 在 64 位时长换算下不溢出的最大正秒数。
+const MaxSpeedTimeoutSec = MaxNodeTimeoutSec
+
+// MaxSpeedDownloadMB 是 speedtest.download_mb 换算为字节时不溢出的最大正 MB 数。
+const MaxSpeedDownloadMB = int(math.MaxInt64 / (1024 * 1024))
+
+// MaxSpeedStreams 是单节点并发测速流的硬上限，防止异常配置创建海量协程。
+const MaxSpeedStreams = 64
+
+// DefaultDNSServers 返回默认上游 DNS 列表的独立副本，供 Mihomo 与预检共用。
+func DefaultDNSServers() []string {
+	return []string{"223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8"}
+}
 
 // Load 从 YAML 文件读取配置并合并默认值
 func Load(path string) (*Config, error) {

@@ -400,17 +400,26 @@ func checkSpeed(res *Result, cfg *config.Config) {
 		res.add(LevelInfo, "speedtest.enabled", "已关闭带宽测速，CSV 中「带宽」列将全部为 0.00", "试试 -no-speed 更快，但报表会失去带宽信息")
 		return
 	}
-	if s.DownloadMB > 200 {
+	if s.DownloadMB > config.MaxSpeedDownloadMB {
+		res.add(LevelError, "speedtest.download_mb", fmt.Sprintf("单次测速响应体预算超出 64 位字节上限（%d MB）", s.DownloadMB),
+			fmt.Sprintf("请设为 1~%d（推荐 10~30）", config.MaxSpeedDownloadMB))
+	} else if s.DownloadMB > 200 {
 		res.add(LevelWarn, "speedtest.download_mb", fmt.Sprintf("单次测速响应体预算过大（%d MB，换源和重测另计）", s.DownloadMB),
 			"节点较多且开启重测/换源时会成倍消耗套餐流量，建议 10~30")
 	}
 	if s.DownloadMB < 5 {
 		res.add(LevelInfo, "speedtest.download_mb", fmt.Sprintf("单次测速响应体预算较小（%d MB）", s.DownloadMB), "样本太小会让测速结果抖动，建议 10~30")
 	}
-	if s.TimeoutSec > 60 {
+	if s.TimeoutSec > config.MaxSpeedTimeoutSec {
+		res.add(LevelError, "speedtest.timeout_sec", fmt.Sprintf("单节点测速超时超出 64 位时长上限（%d 秒）", s.TimeoutSec),
+			fmt.Sprintf("请设为 1~%d（推荐 8~15）", config.MaxSpeedTimeoutSec))
+	} else if s.TimeoutSec > 60 {
 		res.add(LevelWarn, "speedtest.timeout_sec", fmt.Sprintf("单节点测速超时过长（%d 秒）", s.TimeoutSec), "建议 8~15 秒，配合 download_mb 共同控制流量与耗时")
 	}
-	if s.Streams > 4 {
+	if s.Streams > config.MaxSpeedStreams {
+		res.add(LevelError, "speedtest.streams", fmt.Sprintf("单节点并发流数超出安全上限（%d）", s.Streams),
+			fmt.Sprintf("请设为 1~%d（多流通常 2~4 已足够）", config.MaxSpeedStreams))
+	} else if s.Streams > 4 {
 		res.add(LevelWarn, "speedtest.streams", fmt.Sprintf("单节点并发流数过大（%d）", s.Streams), "多流会争抢同一节点带宽，2~4 已足够")
 	}
 	urls := append([]string{s.DownloadURL}, s.FallbackURLs...)

@@ -4,15 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/csv"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -208,18 +205,6 @@ func TestEndToEndRunnerStrictCountAndMetrics(t *testing.T) {
 	// 第 3 行：解析损坏节点仍占一行
 	if reports[2].Alive || reports[2].Name != "损坏节点占位行" {
 		t.Errorf("unexpected broken node report[2]: %+v", reports[2])
-	}
-
-	// 顺带验证 UTF-8 BOM CSV 文件头部字节完整性
-	tmpCSV := filepath.Join(t.TempDir(), "out.csv")
-	_ = os.WriteFile(tmpCSV, []byte("\xEF\xBB\xBF节点,类型\n测试,ss\n"), 0o644)
-	rawBytes, _ := os.ReadFile(tmpCSV)
-	if !strings.HasPrefix(string(rawBytes), "\xEF\xBB\xBF") {
-		t.Errorf("expected UTF-8 BOM prefix")
-	}
-	records, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(rawBytes), "\xEF\xBB\xBF"))).ReadAll()
-	if err != nil || len(records) != 2 {
-		t.Errorf("unexpected csv parse: %v", err)
 	}
 }
 
@@ -433,8 +418,9 @@ func TestCancelDuringRetryPreservesFirstResult(t *testing.T) {
 	time.AfterFunc(100*time.Millisecond, cancel)
 	entry := parser.NodeEntry{Index: 1, Name: "dead", RawConfig: map[string]any{"name": "dead", "type": "http", "server": "127.0.0.1", "port": 9}}
 	rep := runner.testSingleNode(ctx, entry)
-	if rep.FailureKind != "network" || rep.ErrorMsg == "" || !rep.Retried || rep.Attempts != 1 {
-		t.Fatalf("previous report lost: %+v", rep)
+	// 退避期间被取消时未真正发起第 2 次尝试，应保留首次失败结果且 Retried=false。
+	if rep.FailureKind != "network" || rep.ErrorMsg == "" || rep.Retried || rep.Attempts != 1 {
+		t.Fatalf("previous report lost or retry misreported: %+v", rep)
 	}
 }
 
