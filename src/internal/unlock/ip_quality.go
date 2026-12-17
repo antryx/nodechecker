@@ -69,23 +69,31 @@ type IPProfile struct {
 	ReverseDNS     string
 
 	// 原始探测源成功标记与信号
-	HasIPPure    bool
-	HasIPAPI     bool
-	HasIPAPIRisk bool // ip-api 显式返回了 proxy 字段（未缺失）
-	HasIPInfo    bool // ipinfo.io（免费 HTTPS 伴生源）
-	HasWHOIS     bool
-	RawRes       bool // ippure isResidential
-	RawMobile    bool // ip-api mobile
-	RawHosting   bool // ip-api hosting
-	RawProxy     bool // ip-api proxy
-	RawBroadcast bool // ippure isBroadcast
-	HasRawBcast  bool
-	FraudScore   int // 0~100，-1 表示未获取到
+	HasIPPure        bool
+	HasIPAPI         bool
+	HasIPAPIRisk     bool // ip-api 显式返回了 proxy 字段（未缺失）
+	HasIPInfo        bool // ipinfo.io（免费 HTTPS 伴生源）
+	HasWHOIS         bool
+	HasScamalytics   bool // scamalytics.com 显式返回了 0~100 欺诈分（独立于 FraudScore）
+	HasStopForumSpam bool // api.stopforumspam.org 显式返回了 appears/frequency
+	HasTorList       bool // check.torproject.org/torbulkexitlist 成功加载且目标为 IPv4
+	RawRes           bool // ippure isResidential
+	RawMobile        bool // ip-api mobile
+	RawHosting       bool // ip-api hosting
+	RawProxy         bool // ip-api proxy
+	RawBroadcast     bool // ippure isBroadcast
+	HasRawBcast      bool
+	FraudScore       int  // 仅来自 ippure 的 fraudScore（0~100，-1 表示未获取到）
+	ScamalyticsScore int  // 仅来自 scamalytics 的 fraud score（0~100，配合 HasScamalytics 使用）
+	SFSAppears       bool // StopForumSpam appears == 1
+	SFSFrequency     int  // StopForumSpam frequency
+	SFSTorExit       bool // StopForumSpam torexit == 1
+	InTorList        bool // 目标 IPv4 命中 Tor Project 官方 bulk exit list
 
 	// CleanIP 标准化输出字段
 	Attribution string   // 原生 IP | 广播 IP | CDN | 公共 DNS | 未知
 	PrimaryType string   // 住宅 IP | 移动网络 IP | 机房 IP | 企业 IP | 教育 IP | 政府 IP | CDN | 公共 DNS | 未知
-	Badges      []string // IP 标签：住宅代理 / 代理商网段 / ISP段托管 / 隐私中继 / Tor / 代理 / Bogon / 高危滥用
+	Badges      []string // IP 标签：住宅代理 / 代理商网段 / 非ISP子段 / ISP段托管 / 隐私中继 / Tor / 代理 / 疑似代理 / 滥用举报 / 高欺诈分 / 高危滥用 / Bogon
 }
 
 type cachedIPProfile struct {
@@ -286,9 +294,41 @@ var (
 		"ipxo", "proxy", "vpn", "datacamp", "oxylabs", "bright data", "luminati",
 		"smartproxy", "netnut", "soax", "iproyal", "geonode", "packetstream",
 	}
+	nonProfitOrPublicKeywords = []string{
+		"foundation", "stiftung", "association", "non-profit", "nonprofit",
+		"charity", "consortium", "cooperative", "research", "institute", "academy",
+		"museum", "library", "hospital", "university", "college", "school",
+		"ministry", "government", "municipal", "verein", "gemeinnuetzig",
+	}
 	reASNNum        = regexp.MustCompile(`(?i)AS(\d+)`)
 	reScamalyticsSc = regexp.MustCompile(`(?i)"score"\s*:\s*"(\d+)"|Fraud Score:\s*(\d+)`)
+	reGermanEV      = regexp.MustCompile(`(?i)(?:^|[^a-z])e\.\s*v\.(?:$|[^a-z])`)
 )
+
+const (
+	torExitListTTL      = 6 * time.Hour
+	torExitListFailTTL  = 2 * time.Minute
+	torExitListMinAddrs = 10
+	torExitListMaxBytes = 512 * 1024
+)
+
+type torExitListState struct {
+	mu        sync.Mutex
+	loaded    bool
+	addrs     map[netip.Addr]struct{}
+	expiresAt time.Time
+	inflight  chan struct{}
+}
+
+var torExitCache torExitListState
+
+func resetTorExitListCache() {
+	torExitCache.mu.Lock()
+	torExitCache.loaded = false
+	torExitCache.addrs = nil
+	torExitCache.expiresAt = time.Time{}
+	torExitCache.mu.Unlock()
+}
 
 func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 	emptyProfile := func() *IPProfile {
@@ -467,7 +507,6 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	if p.LandingCountry != "" {
 		countryPriority = 4
 	}
-	scamScore := -1
 	sourceConflict := false
 	// 必须在 mu 保护下调用；无效地址不是来源冲突，已知落地 IP 时仍只丢弃不匹配的来源。
 	acceptSource := func(reported string) bool {
@@ -734,7 +773,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			p.WHOISDescr = wDescr
 		})
 
-		// 数据源 4：Scamalytics 欺诈分兜底（与前置源并发，避免阻塞额外一轮超时）
+		// 数据源 4：Scamalytics 欺诈分（独立存储，不冒充 ippure FraudScore；与前置源并发）
 		wg.Add(1)
 		goSafe(func() {
 			targetIP := initialIP
@@ -744,7 +783,40 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 				return
 			}
 			mu.Lock()
-			scamScore = sc
+			p.HasScamalytics = true
+			p.ScamalyticsScore = sc
+			mu.Unlock()
+		})
+
+		// 数据源 5：StopForumSpam 免费无 key 滥用举报 API（独立证据，不依赖欺诈分）
+		wg.Add(1)
+		goSafe(func() {
+			targetIP := initialIP
+			defer wg.Done()
+			sfs := queryStopForumSpam(ctx, cli, targetIP)
+			if !sfs.ok {
+				return
+			}
+			mu.Lock()
+			p.HasStopForumSpam = true
+			p.SFSAppears = sfs.appears
+			p.SFSFrequency = sfs.frequency
+			p.SFSTorExit = sfs.torExit
+			mu.Unlock()
+		})
+
+		// 数据源 6：Tor Project 官方 bulk exit list（仅覆盖 IPv4，进程级缓存，单飞拉取）
+		wg.Add(1)
+		goSafe(func() {
+			targetIP := initialIP
+			defer wg.Done()
+			loaded, hit := queryTorExitListCached(ctx, e.RootCtx, cli, targetIP)
+			if !loaded {
+				return
+			}
+			mu.Lock()
+			p.HasTorList = true
+			p.InTorList = hit
 			mu.Unlock()
 		})
 	}
@@ -756,30 +828,68 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		return &IPProfile{SourceConflict: true, FraudScore: -1, Attribution: AttrUnknown, PrimaryType: TypeUnknown}
 	}
 
-	if p.FraudScore < 0 && scamScore >= 0 {
-		p.FraudScore = scamScore
-	}
-
-	// 若刚通过数据源 1/2 才拿到 IP（此前 initialIP 为空）且尚未查 WHOIS，补查一次 RIR 登记国；
-	// 若并发阶段已对同一 IP 查过，不在同一个 14s 窗口内立即重打一次限流/超时端点。
+	// 若刚通过数据源 1/2 才拿到 IP（此前 initialIP 为空），并发补查 WHOIS / Scamalytics / StopForumSpam / Tor list；
+	// 若并发阶段已对同一 IP 查过，不在同一个 9s 窗口内立即重打限流/超时端点。
+	var wg2 sync.WaitGroup
 	if !p.HasWHOIS && p.IP != "" && !(initialIP != "" && acceptProfileSourceIP(initialIP, p.IP)) {
-		wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, e.RootCtx, cli, p.IP)
-		if wCountry != "" || wNet != "" || wDescr != "" {
+		targetIP := p.IP
+		wg2.Add(1)
+		goSafe(func() {
+			defer wg2.Done()
+			wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, e.RootCtx, cli, targetIP)
+			if wCountry == "" && wNet == "" && wDescr == "" {
+				return
+			}
+			mu.Lock()
 			p.HasWHOIS = true
 			p.WHOISCountry = wCountry
 			p.WHOISNetName = wNet
 			p.WHOISDescr = wDescr
-		}
+			mu.Unlock()
+		})
 	}
-
-	// 若尚未拿到 FraudScore 且此前未并发查 Scamalytics，补查一次
-	if p.FraudScore < 0 && initialIP == "" && p.IP != "" {
-		if sc := queryScamalyticsScore(ctx, cli, p.IP); sc >= 0 {
-			p.FraudScore = sc
-		}
+	if initialIP == "" && p.IP != "" {
+		targetIP := p.IP
+		wg2.Add(3)
+		goSafe(func() {
+			defer wg2.Done()
+			sc := queryScamalyticsScore(ctx, cli, targetIP)
+			if sc < 0 {
+				return
+			}
+			mu.Lock()
+			p.HasScamalytics = true
+			p.ScamalyticsScore = sc
+			mu.Unlock()
+		})
+		goSafe(func() {
+			defer wg2.Done()
+			sfs := queryStopForumSpam(ctx, cli, targetIP)
+			if !sfs.ok {
+				return
+			}
+			mu.Lock()
+			p.HasStopForumSpam = true
+			p.SFSAppears = sfs.appears
+			p.SFSFrequency = sfs.frequency
+			p.SFSTorExit = sfs.torExit
+			mu.Unlock()
+		})
+		goSafe(func() {
+			defer wg2.Done()
+			loaded, hit := queryTorExitListCached(ctx, e.RootCtx, cli, targetIP)
+			if !loaded {
+				return
+			}
+			mu.Lock()
+			p.HasTorList = true
+			p.InTorList = hit
+			mu.Unlock()
+		})
 	}
+	wg2.Wait()
 
-	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && p.FraudScore < 0 && !publicDNSIPs[p.IP] {
+	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && p.FraudScore < 0 && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !publicDNSIPs[p.IP] {
 		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
 		p.Attribution = "-"
 		p.PrimaryType = "-"
@@ -960,11 +1070,157 @@ func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int
 		if s == "" && len(m) > 2 {
 			s = string(m[2])
 		}
-		if v, convErr := strconv.Atoi(s); convErr == nil {
+		if v, convErr := strconv.Atoi(s); convErr == nil && v >= 0 && v <= 100 {
 			return v
 		}
 	}
 	return -1
+}
+
+type stopForumSpamResult struct {
+	ok        bool
+	appears   bool
+	frequency int
+	torExit   bool
+}
+
+// queryStopForumSpam 查询 StopForumSpam 免费无 key 接口（不回退直连，避免泄漏被测 IP）。
+func queryStopForumSpam(ctx context.Context, cli *http.Client, ip string) stopForumSpamResult {
+	ip = strings.TrimSpace(ip)
+	if ip == "" || checkIsBogon(ip) {
+		return stopForumSpamResult{}
+	}
+	u := "https://api.stopforumspam.org/api?ip=" + url.QueryEscape(ip) + "&json"
+	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, u, map[string]string{
+		"Accept": "application/json",
+	}, nil, 16*1024)
+	if err != nil || code != http.StatusOK {
+		return stopForumSpamResult{}
+	}
+	var res struct {
+		Success int `json:"success"`
+		IP      struct {
+			Value     string `json:"value"`
+			Appears   *int   `json:"appears"`
+			Frequency *int   `json:"frequency"`
+			TorExit   *int   `json:"torexit"`
+		} `json:"ip"`
+	}
+	if json.Unmarshal(body, &res) != nil || res.Success != 1 || res.IP.Appears == nil || res.IP.Frequency == nil {
+		return stopForumSpamResult{}
+	}
+	if v := strings.TrimSpace(res.IP.Value); v != "" && !acceptProfileSourceIP(ip, v) {
+		return stopForumSpamResult{}
+	}
+	appears := *res.IP.Appears
+	freq := *res.IP.Frequency
+	if (appears != 0 && appears != 1) || freq < 0 {
+		return stopForumSpamResult{}
+	}
+	return stopForumSpamResult{
+		ok:        true,
+		appears:   appears == 1,
+		frequency: freq,
+		torExit:   res.IP.TorExit != nil && *res.IP.TorExit == 1,
+	}
+}
+
+// queryTorExitListCached 进程级单飞缓存 Tor Project 官方 bulk exit list（仅覆盖公网 IPv4）。
+// IPv6 与拉取失败均返回 loaded=false，绝不把未覆盖报成「非 Tor」。
+func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client, ip string) (loaded, hit bool) {
+	if waitCtx == nil {
+		waitCtx = context.Background()
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
+	if err != nil {
+		return false, false
+	}
+	addr = addr.Unmap()
+	if !addr.Is4() || checkIsBogon(addr.String()) {
+		return false, false
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		now := time.Now()
+		torExitCache.mu.Lock()
+		if now.Before(torExitCache.expiresAt) {
+			if torExitCache.loaded {
+				_, ok := torExitCache.addrs[addr]
+				torExitCache.mu.Unlock()
+				return true, ok
+			}
+			torExitCache.mu.Unlock()
+			return false, false
+		}
+		if ch := torExitCache.inflight; ch != nil {
+			torExitCache.mu.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-waitCtx.Done():
+				return false, false
+			}
+		}
+		ch := make(chan struct{})
+		torExitCache.inflight = ch
+		torExitCache.mu.Unlock()
+
+		if sharedCtx == nil {
+			sharedCtx = context.Background()
+		}
+		goSafe(func() {
+			parsed := fetchTorExitList(sharedCtx, cli)
+			torExitCache.mu.Lock()
+			if len(parsed) >= torExitListMinAddrs {
+				torExitCache.loaded = true
+				torExitCache.addrs = parsed
+				torExitCache.expiresAt = time.Now().Add(torExitListTTL)
+			} else {
+				torExitCache.loaded = false
+				torExitCache.addrs = nil
+				torExitCache.expiresAt = time.Now().Add(torExitListFailTTL)
+			}
+			torExitCache.inflight = nil
+			close(ch)
+			torExitCache.mu.Unlock()
+		})
+
+		select {
+		case <-ch:
+			continue
+		case <-waitCtx.Done():
+			return false, false
+		}
+	}
+	return false, false
+}
+
+func fetchTorExitList(parentCtx context.Context, cli *http.Client) map[netip.Addr]struct{} {
+	qctx, cancel := context.WithTimeout(parentCtx, 4*time.Second)
+	defer cancel()
+	code, body, _, err := doRequestRead(qctx, cli, http.MethodGet, "https://check.torproject.org/torbulkexitlist", nil, nil, torExitListMaxBytes)
+	if err != nil || code != http.StatusOK {
+		return nil
+	}
+	out := make(map[netip.Addr]struct{}, 1024)
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		addr, parseErr := netip.ParseAddr(line)
+		if parseErr != nil {
+			continue
+		}
+		addr = addr.Unmap()
+		if !addr.Is4() || checkIsBogon(addr.String()) {
+			continue
+		}
+		out[addr] = struct{}{}
+	}
+	if len(out) < torExitListMinAddrs {
+		return nil
+	}
+	return out
 }
 
 func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
@@ -1137,9 +1393,9 @@ func EvaluateCleanIPModel(p *IPProfile) {
 
 	case p.RawRes || asnIsCarrier || hasResRDNS:
 		p.PrimaryType = TypeResidential
-		// 检测「代理商网段」（如 Cox ASN 下划拨给第三方软件/代理公司的地址段）
-		if detectThirdPartySubnetOrg(p) {
-			p.Badges = appendUnique(p.Badges, "代理商网段")
+		// 检测运营商 ASN 下划拨给第三方组织的子网（非营利/学术/公共机构标「非ISP子段」，其余标「代理商网段」）
+		if badge := detectThirdPartySubnetOrg(p); badge != "" {
+			p.Badges = appendUnique(p.Badges, badge)
 		}
 
 	case p.HasIPAPI && !p.RawHosting && (p.OrgName != "" || p.ASOrg != ""):
@@ -1153,23 +1409,48 @@ func EvaluateCleanIPModel(p *IPProfile) {
 
 	// -------------------------------------------------------------------------
 	// 第四步：评估匿名出口与风险 IP 标签（不改变主要类型，独立成列展示）
+	// 区分一手/实证信号（Tor 官方表、SFS 举报频次、Scamalytics）与单源推断信号（孤立 ip-api proxy、孤立 ippure 高分）。
 	// -------------------------------------------------------------------------
-	isTor := strings.Contains(allText, "tor-exit") || strings.Contains(allText, "torproject") || strings.HasPrefix(p.ReverseDNS, "tor-")
+	ippureFraud := p.FraudScore
+	scamFraud := -1
+	if p.HasScamalytics && p.ScamalyticsScore >= 0 && p.ScamalyticsScore <= 100 {
+		scamFraud = p.ScamalyticsScore
+	}
+	sfsHit := p.HasStopForumSpam && p.SFSAppears && p.SFSFrequency >= 3
+	sfsHighAbuse := p.HasStopForumSpam && p.SFSAppears && p.SFSFrequency >= 20
+	hasResellerText := containsAnyWordToken(allText, resellerKeywords)
+	hasHighFraud := ippureFraud >= 75 || scamFraud >= 75
+
+	isTor := p.InTorList || p.SFSTorExit ||
+		strings.Contains(allText, "tor-exit") || strings.Contains(allText, "torproject") ||
+		strings.HasPrefix(p.ReverseDNS, "tor-")
 	if isTor {
 		p.Badges = appendUnique(p.Badges, "Tor")
 	} else if isPrivacyRelay {
 		p.Badges = appendUnique(p.Badges, "隐私中继")
 	} else if p.PrimaryType == TypeResidential || p.PrimaryType == TypeMobile {
-		// 住宅或移动线路若命中代理标记或极高欺诈分 -> 标记「住宅代理」
-		if p.RawProxy || containsAnyWordToken(allText, resellerKeywords) || p.FraudScore >= 75 {
+		// 住宅/移动线路：商业代理商词条、高欺诈分或经交叉印证的 ip-api proxy 才判「住宅代理」；
+		// 孤立 ip-api proxy=true（实证跨源附和率仅 ~38%）降级为「疑似代理」。
+		if hasResellerText || hasHighFraud || (p.RawProxy && (sfsHit || ippureFraud >= 40 || scamFraud >= 40)) {
 			p.Badges = appendUnique(p.Badges, "住宅代理")
+		} else if p.RawProxy {
+			p.Badges = appendUnique(p.Badges, "疑似代理")
 		}
-	} else if p.RawProxy {
+	} else if scamFraud >= 75 || (p.RawProxy && (hasResellerText || sfsHit || ippureFraud >= 50 || scamFraud >= 50)) {
 		p.Badges = appendUnique(p.Badges, "代理")
+	} else if p.RawProxy {
+		p.Badges = appendUnique(p.Badges, "疑似代理")
 	}
 
-	if p.FraudScore >= 85 {
+	// 滥用/欺诈等级：Scamalytics >=85、SFS 高频举报（>=20）或经交叉印证的 ippure >=85 才标「高危滥用」；
+	// 单独 3<=freq<20 标「滥用举报」；孤立 ippure >=85（可能含子段回退推断）标「高欺诈分」。
+	switch {
+	case scamFraud >= 85 || sfsHighAbuse || (ippureFraud >= 85 && (scamFraud >= 50 || sfsHit || p.RawProxy)):
 		p.Badges = appendUnique(p.Badges, "高危滥用")
+	case sfsHit:
+		p.Badges = appendUnique(p.Badges, "滥用举报")
+	case ippureFraud >= 85:
+		p.Badges = appendUnique(p.Badges, "高欺诈分")
 	}
 }
 
@@ -1195,16 +1476,17 @@ func checkCDNAndRelay(p *IPProfile, allText string) (isCDN, isRelay bool) {
 	return false, false
 }
 
-// detectThirdPartySubnetOrg 检查运营商 ASN 下该子网是否登记给非运营商自身的第三方企业
-func detectThirdPartySubnetOrg(p *IPProfile) bool {
+// detectThirdPartySubnetOrg 检查运营商 ASN 下该子网是否登记给非运营商自身的第三方组织。
+// 命中代理商关键词或第三方商业公司返回「代理商网段」；非营利/学术/公共机构（如 Artikel10 e.V.、基金会、医院）返回中性「非ISP子段」。
+func detectThirdPartySubnetOrg(p *IPProfile) string {
 	org := strings.ToLower(strings.TrimSpace(p.OrgName))
 	isp := strings.ToLower(strings.TrimSpace(p.ISPName))
 	asOrg := strings.ToLower(strings.TrimSpace(p.ASOrg))
 	if org == "" {
-		return false
+		return ""
 	}
 	if containsAnyWordToken(org, resellerKeywords) {
-		return true
+		return "代理商网段"
 	}
 	// 若 Org 与 ISP / ASOrg 无交集词根（例如 ISP="Cox Communications Inc."，Org="Chiron Software LLC"）
 	ref := isp
@@ -1212,19 +1494,26 @@ func detectThirdPartySubnetOrg(p *IPProfile) bool {
 		ref = asOrg
 	}
 	if ref == "" || org == ref || strings.Contains(org, ref) || strings.Contains(ref, org) {
-		return false
+		return ""
 	}
 	orgTokens := significantWords(org)
 	refTokens := significantWords(ref)
 	if len(orgTokens) == 0 || len(refTokens) == 0 {
-		return false
+		return ""
 	}
 	for _, w := range orgTokens {
 		if slices.Contains(refTokens, w) {
-			return false
+			return ""
 		}
 	}
-	return true
+	if isNonProfitOrPublicOrg(org) || isGovRDNS(p.ReverseDNS) || isEduRDNS(p.ReverseDNS) {
+		return "非ISP子段"
+	}
+	return "代理商网段"
+}
+
+func isNonProfitOrPublicOrg(org string) bool {
+	return reGermanEV.MatchString(org) || containsAnyWordToken(org, nonProfitOrPublicKeywords)
 }
 
 var ignoredCorpWords = map[string]bool{
@@ -1398,28 +1687,74 @@ func detectIPUsage(ctx context.Context, env *SharedEnv) Result {
 	return Result{RawValue: prof.PrimaryType}
 }
 
-// riskEvidence 返回是否存在正面风险字段或基础设施依据，以及可读的证据摘要（供 -debug trace 审计）。
+// riskEvidence 返回是否存在正面风险字段或基础设施依据，以及可读的分源证据与计票摘要（供 -debug trace 审计）。
+// 只有通用风险源（ippure / scamalytics / ip-api / stopforumspam）、torlist 命中或基础设施归属才能确认状态；
+// 单独的 torlist(hit=false) 不足以证明「无代理/无滥用」，仍返回 false 保持「-」。
 func riskEvidence(p *IPProfile) (bool, string) {
 	var parts []string
+	generalSources := 0
+	flagged := 0
 	if p.FraudScore >= 0 {
 		parts = append(parts, fmt.Sprintf("ippure(fraud=%d)", p.FraudScore))
+		generalSources++
+		if p.FraudScore >= 75 {
+			flagged++
+		}
+	}
+	if p.HasScamalytics && p.ScamalyticsScore >= 0 && p.ScamalyticsScore <= 100 {
+		parts = append(parts, fmt.Sprintf("scamalytics(fraud=%d)", p.ScamalyticsScore))
+		generalSources++
+		if p.ScamalyticsScore >= 75 {
+			flagged++
+		}
 	}
 	if p.HasIPAPIRisk {
 		parts = append(parts, fmt.Sprintf("ip-api(proxy=%t)", p.RawProxy))
+		generalSources++
+		if p.RawProxy {
+			flagged++
+		}
 	}
+	if p.HasStopForumSpam {
+		sfsPart := fmt.Sprintf("stopforumspam(appears=%t,freq=%d", p.SFSAppears, p.SFSFrequency)
+		if p.SFSTorExit {
+			sfsPart += ",torexit"
+		}
+		sfsPart += ")"
+		parts = append(parts, sfsPart)
+		generalSources++
+		if (p.SFSAppears && p.SFSFrequency >= 3) || p.SFSTorExit {
+			flagged++
+		}
+	}
+	torHit := p.HasTorList && p.InTorList
+	if p.HasTorList {
+		parts = append(parts, fmt.Sprintf("torlist(hit=%t)", p.InTorList))
+		if torHit {
+			flagged++
+		}
+	}
+	isInfra := p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS
 	if p.Attribution == AttrCDN {
 		parts = append(parts, "infra(CDN)")
 	} else if p.Attribution == AttrPublicDNS {
 		parts = append(parts, "infra(PublicDNS)")
 	}
-	if len(parts) == 0 {
-		return false, ""
+	totalSources := generalSources
+	if p.HasTorList {
+		totalSources++
 	}
-	return true, strings.Join(parts, ", ")
+	summary := strings.Join(parts, ", ")
+	if totalSources > 0 {
+		summary += fmt.Sprintf(" | sources=%d, flagged=%d", totalSources, flagged)
+	}
+	if generalSources == 0 && !torHit && !isInfra {
+		return false, summary
+	}
+	return true, summary
 }
 
-// hasRiskEvidence 是否至少有一个携带代理/欺诈风险字段的来源成功返回（或已确证为 CDN / 公共 DNS 基础设施）。
-// 仅返回 IP / 国家而缺少 fraudScore 或 proxy 字段的响应不算风险证据，避免把缺失字段报成「无」。
+// hasRiskEvidence 是否至少有一个携带通用风险字段的来源成功返回（或命中 Tor 官方表，或已确证为 CDN / 公共 DNS 基础设施）。
 func hasRiskEvidence(p *IPProfile) bool {
 	ok, _ := riskEvidence(p)
 	return ok
@@ -1436,13 +1771,23 @@ func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
 	hasEv, ev := riskEvidence(prof)
 	if len(prof.Badges) == 0 {
 		if !hasEv {
-			// 风险字段全部缺失/失败/限流时输出「-」（未确认），不得把「没查到」报成「无」；
+			// 风险字段全部缺失/失败/限流（或仅有 torlist(hit=false)）时输出「-」（未确认），不得把「没查到」报成「无」；
 			// 不返回伪 DeadlineExceeded，避免 detectWithRetry 对已达上限的共享出口做无谓重试。
-			return Result{RawValue: "-", Reason: "risk_source_missing", Evidence: "无可用风险字段（ippure fraudScore / ip-api proxy 缺失）"}
+			msg := "无可用风险字段（ippure fraudScore / scamalytics / ip-api proxy / stopforumspam / torlist 缺失）"
+			if ev != "" {
+				msg += ": " + ev
+			}
+			return Result{RawValue: "-", Reason: "risk_source_missing", Evidence: msg}
 		}
 		isInfra := prof.Attribution == AttrCDN || prof.Attribution == AttrPublicDNS
-		hasNumericRisk := prof.FraudScore >= 0 || prof.HasIPAPIRisk
-		if isInfra && (prof.FraudScore >= 85 || prof.RawProxy || !hasNumericRisk) {
+		hasAnyRiskSignal := prof.FraudScore >= 0 ||
+			(prof.HasScamalytics && prof.ScamalyticsScore >= 0 && prof.ScamalyticsScore <= 100) ||
+			prof.HasIPAPIRisk || prof.HasStopForumSpam
+		hasFlaggedInfra := prof.FraudScore >= 85 ||
+			(prof.HasScamalytics && prof.ScamalyticsScore >= 85) ||
+			(prof.HasStopForumSpam && prof.SFSAppears && prof.SFSFrequency >= 3) ||
+			prof.RawProxy
+		if isInfra && (hasFlaggedInfra || !hasAnyRiskSignal) {
 			return Result{RawValue: "无", Reason: "infra_exempt", Evidence: "基础设施单列（未叠加代理/滥用标签）: " + ev}
 		}
 		return Result{RawValue: "无", Reason: "risk_clear", Evidence: "风险源确认无命中: " + ev}
