@@ -81,11 +81,15 @@ func TestBatch3SampleIPsIPv4OnlyQueriesARecord(t *testing.T) {
 			qtypes = append(qtypes, qtype)
 			mu.Unlock()
 
-			// Build minimal DNS response with NOERROR and 1 A record (198.51.100.7) when qtype==1.
-			resp := make([]byte, 0, n+16)
-			resp = append(resp, buf[:n]...)
+			// Build minimal DNS response from header + question only (stripping any EDNS0 OPT record in additional section).
+			qend := pos + 4
+			resp := make([]byte, 0, qend+16)
+			resp = append(resp, buf[:qend]...)
 			resp[2] = 0x81 // QR=1, RD=1
 			resp[3] = 0x80 // RA=1, NOERROR
+			resp[6], resp[7] = 0x00, 0x00
+			resp[8], resp[9] = 0x00, 0x00
+			resp[10], resp[11] = 0x00, 0x00
 			if qtype == 1 {
 				binary.BigEndian.PutUint16(resp[6:8], 1) // ANCOUNT=1
 				resp = append(resp, 0xc0, 0x0c)          // pointer to QNAME

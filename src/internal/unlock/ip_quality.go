@@ -149,13 +149,13 @@ type cachedRIPEPrefix struct {
 // 所有情报请求都经被测节点代理发出，45 次/分钟免费额度按出口 IP 计（免费共享节点常被其他用户打满），
 // 因此冷却必须按出口 IP 隔离，绝不能全局停用而影响其他出口正常的节点。
 var (
-	ipapiCooldowns             sync.Map // key: exit IP -> time.Time (cooldown until)
-	ipapiCooldownsCount        atomic.Int64
-	ipinfoCooldowns            sync.Map // key: exit IP -> time.Time
-	ipinfoCooldownsCount       atomic.Int64
-	scamalyticsCooldowns       sync.Map // key: exit IP -> time.Time
-	scamalyticsCooldownsCount  atomic.Int64
-	stopforumspamCooldowns     sync.Map // key: exit IP -> time.Time
+	ipapiCooldowns              sync.Map // key: exit IP -> time.Time (cooldown until)
+	ipapiCooldownsCount         atomic.Int64
+	ipinfoCooldowns             sync.Map // key: exit IP -> time.Time
+	ipinfoCooldownsCount        atomic.Int64
+	scamalyticsCooldowns        sync.Map // key: exit IP -> time.Time
+	scamalyticsCooldownsCount   atomic.Int64
+	stopforumspamCooldowns      sync.Map // key: exit IP -> time.Time
 	stopforumspamCooldownsCount atomic.Int64
 )
 
@@ -233,12 +233,12 @@ var publicDNSIPs = map[string]bool{
 	// IPv6 官方公共递归 DNS
 	"2606:4700:4700::1111": true, "2606:4700:4700::1001": true, // Cloudflare
 	"2001:4860:4860::8888": true, "2001:4860:4860::8844": true, // Google
-	"2620:fe::fe": true, "2620:fe::9": true,                    // Quad9
-	"2620:119:35::35": true, "2620:119:53::53": true,           // OpenDNS
-	"2400:3200::1": true, "2400:3200:baba::1": true,            // AliDNS
-	"2402:4e00::": true,                                        // DNSPod
-	"2a10:50c0::ad1:ff": true, "2a10:50c0::ad2:ff": true,       // AdGuard
-	"2606:1a40::": true, "2606:1a40:1::": true,                 // ControlD
+	"2620:fe::fe": true, "2620:fe::9": true, // Quad9
+	"2620:119:35::35": true, "2620:119:53::53": true, // OpenDNS
+	"2400:3200::1": true, "2400:3200:baba::1": true, // AliDNS
+	"2402:4e00::":       true,                            // DNSPod
+	"2a10:50c0::ad1:ff": true, "2a10:50c0::ad2:ff": true, // AdGuard
+	"2606:1a40::": true, "2606:1a40:1::": true, // ControlD
 }
 
 func isPublicDNSIP(raw string) bool {
