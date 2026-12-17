@@ -76,3 +76,48 @@ func TestDNSURLPreservedWhenBare(t *testing.T) {
 		}
 	}
 }
+
+func TestTextPreservesSurroundingBracketsAndIsIdempotent(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "bracketed http url",
+			in:   "订阅 [https://example.com/sub?token=secret123] 拉取失败",
+			want: "订阅 [https://example.com/[已隐藏]] 拉取失败",
+		},
+		{
+			name: "already redacted bracketed url",
+			in:   "订阅 [https://example.com/[已隐藏]] 拉取失败",
+			want: "订阅 [https://example.com/[已隐藏]] 拉取失败",
+		},
+		{
+			name: "bracketed ipv6 url keeps host brackets and hides secret",
+			in:   "订阅 [https://[2001:db8::1]:8443/sub?token=secret123] 拉取失败",
+			want: "订阅 [https://[2001:db8::1]:8443/[已隐藏]] 拉取失败",
+		},
+		{
+			name: "nested bracket in path stays redacted while closing wrapper preserved",
+			in:   "订阅 [https://example.com/a[1]?token=secret123] 拉取失败",
+			want: "订阅 [https://example.com/[已隐藏]] 拉取失败",
+		},
+		{
+			name: "double closing brackets outside url",
+			in:   "wrap [[https://example.com/p]] done",
+			want: "wrap [[https://example.com/[已隐藏]]] done",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Text(tc.in)
+			if got != tc.want {
+				t.Fatalf("Text(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if again := Text(got); again != tc.want {
+				t.Fatalf("Text(Text(%q)) = %q, want %q", tc.in, again, tc.want)
+			}
+		})
+	}
+}
