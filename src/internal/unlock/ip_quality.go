@@ -397,7 +397,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 			PrimaryType:    "-",
 		}
 	}
-	if ctx != nil && ctx.Err() != nil {
+	if (ctx != nil && ctx.Err() != nil) || (e.RootCtx != nil && e.RootCtx.Err() != nil) {
 		return emptyProfile()
 	}
 
@@ -1025,7 +1025,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 }
 
 // isTransportAbortErr 判断错误是否来自本地代理传输被提前 Close() 或外部取消
-//（而非对端 503/超时/限流），防止残缺画像或 Tor 列表失败被固化到进程缓存。
+// （而非对端 503/超时/限流），防止残缺画像或 Tor 列表失败被固化到进程缓存。
 func isTransportAbortErr(ctx context.Context, err error) bool {
 	if err == nil {
 		return false

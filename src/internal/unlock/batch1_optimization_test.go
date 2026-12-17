@@ -245,7 +245,7 @@ func TestIPProfileCacheEvictsTransportAbortedProfile(t *testing.T) {
 		}
 	}))
 	env.BaseTransport = tr
-	// 当发起节点在等待中被取消（unlockCtx cancel）时，即使 ippure 已返回，也不得留存在 ipProfileCache。
+	// 情况 1：RootCtx 已提前取消时，直接返回空画像，根本不向 ipProfileCache 插入条目。
 	rootCtx, cancelRoot := context.WithCancel(context.Background())
 	env.RootCtx = rootCtx
 	cancelRoot()
@@ -255,6 +255,42 @@ func TestIPProfileCacheEvictsTransportAbortedProfile(t *testing.T) {
 	}
 	if _, cached := ipProfileCache.Load(key); cached {
 		t.Fatal("canceled owner profile must not remain in ipProfileCache")
+	}
+
+	// 情况 2：RootCtx 在 my.ippure.com 返回 200 后才取消（模拟半途取消），完成后也不得留存在 ipProfileCache。
+	rootCtx2, cancelRoot2 := context.WithCancel(context.Background())
+	midCancelRT := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Host {
+		case "my.ippure.com":
+			cancelRoot2()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ip":"`+ip+`","countryCode":"US","fraudScore":5,"isResidential":false,"isBroadcast":false}`)
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	env2 := &SharedEnv{
+		BaseTransport:  midCancelRT,
+		RootCtx:        rootCtx2,
+		LandingIP:      ip,
+		LandingCountry: "US",
+		IPApiURL:       "off",
+		IPHTTPSURL:     "off",
+	}
+	p2 := env2.getOrFetchIPProfile(context.Background())
+	if p2 == nil || p2.Attribution != "-" {
+		t.Fatalf("mid-flight canceled owner should yield empty profile, got %+v", p2)
+	}
+	if existing, ok := ipProfileCache.Load(key); ok {
+		entry := existing.(*cachedIPProfile)
+		select {
+		case <-entry.done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for mid-flight canceled entry to finish")
+		}
+		if _, stillCached := ipProfileCache.Load(key); stillCached {
+			t.Fatal("mid-flight canceled profile must be evicted from ipProfileCache")
+		}
 	}
 
 	// 验证 isTransportAbortErr 准确区分 net.ErrClosed / 外部 context.Canceled 与自身上下文超时。

@@ -34,15 +34,15 @@ func (c *utlsStdConn) ConnectionState() tls.ConnectionState {
 // 并按 ALPN 协商结果分发至 HTTP/2 或 HTTP/1.1 传输层，规避严格 TLS 指纹风控。
 type h2Flight struct {
 	done chan struct{}
-	tr   *http2.Transport
+	cc   *http2.ClientConn
 	err  error
 }
 
 type browserRoundTripper struct {
-	base         *http.Transport
-	dialFn       func(ctx context.Context, addr, host string) (net.Conn, string, error)
-	h2Transports sync.Map // key: addr -> *http2.Transport
-	h2Flights    sync.Map // key: addr -> *h2Flight
+	base      *http.Transport
+	dialFn    func(ctx context.Context, addr, host string) (net.Conn, string, error)
+	h2Conns   sync.Map // key: addr -> *http2.ClientConn
+	h2Flights sync.Map // key: addr -> *h2Flight
 }
 
 func newBrowserRoundTripper(base *http.Transport) *browserRoundTripper {
@@ -68,16 +68,16 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 	addr := net.JoinHostPort(host, port)
 
 	for attempt := 0; attempt < 2; attempt++ {
-		if cached, ok := rt.h2Transports.Load(addr); ok {
-			h2Tr := cached.(*http2.Transport)
-			resp, err := h2Tr.RoundTrip(req)
-			if err == nil || !errors.Is(err, errNotH2) {
-				return resp, err
+		if cached, ok := rt.h2Conns.Load(addr); ok {
+			cc := cached.(*http2.ClientConn)
+			if cc.CanTakeNewRequest() {
+				return cc.RoundTrip(req)
 			}
-			rt.h2Transports.CompareAndDelete(addr, h2Tr)
+			rt.h2Conns.CompareAndDelete(addr, cc)
 		}
 
-		// 对同一 addr 的首次 uTLS/ALPN 建连做单飞，避免并发请求（如 Gemini 的 /app 与 /）重复握手。
+		// 对同一 addr 的首次 uTLS/ALPN 建连做单飞，直接复用 http2.ClientConn 多路复用，
+		// 避免并发请求（如 Gemini 的 /app 与 /）重复握手或触发 http2.Transport 内部并发重拨。
 		flight := &h2Flight{done: make(chan struct{})}
 		if actual, loaded := rt.h2Flights.LoadOrStore(addr, flight); loaded {
 			f := actual.(*h2Flight)
@@ -96,13 +96,11 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 				}
 				return nil, f.err
 			}
-			if f.tr != nil {
-				resp, err := f.tr.RoundTrip(req)
-				if err == nil || !errors.Is(err, errNotH2) {
-					return resp, err
+			if f.cc != nil {
+				if f.cc.CanTakeNewRequest() {
+					return f.cc.RoundTrip(req)
 				}
-				rt.h2Transports.CompareAndDelete(addr, f.tr)
-				return rt.roundTripH1(req, addr, host, nil)
+				rt.h2Conns.CompareAndDelete(addr, f.cc)
 			}
 			continue
 		}
@@ -116,48 +114,20 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 		}
 
 		if proto == "h2" {
-			var mu sync.Mutex
-			pending := conn
-			h2Tr := &http2.Transport{
-				DisableCompression: true,
-				DialTLSContext: func(dctx context.Context, network, daddr string, _ *tls.Config) (net.Conn, error) {
-					mu.Lock()
-					c := pending
-					pending = nil
-					mu.Unlock()
-					if c != nil {
-						return c, nil
-					}
-					nc, p, err := rt.dial(dctx, daddr, host)
-					if err != nil {
-						return nil, err
-					}
-					if p != "h2" {
-						_ = nc.Close()
-						return nil, errNotH2
-					}
-					return nc, nil
-				},
+			h2Tr := &http2.Transport{DisableCompression: true}
+			cc, err := h2Tr.NewClientConn(conn)
+			if err != nil {
+				_ = conn.Close()
+				flight.err = err
+				rt.h2Flights.CompareAndDelete(addr, flight)
+				close(flight.done)
+				return nil, err
 			}
-			rt.h2Transports.Store(addr, h2Tr)
-			flight.tr = h2Tr
+			rt.h2Conns.Store(addr, cc)
+			flight.cc = cc
 			rt.h2Flights.CompareAndDelete(addr, flight)
 			close(flight.done)
-
-			resp, err := h2Tr.RoundTrip(req)
-			if err != nil {
-				mu.Lock()
-				if pending != nil {
-					_ = pending.Close()
-					pending = nil
-				}
-				mu.Unlock()
-			}
-			if errors.Is(err, errNotH2) {
-				rt.h2Transports.CompareAndDelete(addr, h2Tr)
-				return rt.roundTripH1(req, addr, host, nil)
-			}
-			return resp, err
+			return cc.RoundTrip(req)
 		}
 
 		// 非 h2：提前结束单飞让等待者直接走 H1，避免阻塞在领跑者的完整 HTTP 响应上。
