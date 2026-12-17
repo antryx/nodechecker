@@ -62,7 +62,6 @@ func ParseSingBoxWithMetadata(data []byte) []map[string]any {
 
 // isXrayOutbounds 判断 outbounds 数组是否为 Xray/V2Ray 格式（含 "protocol" 字段）
 func isXrayOutbounds(outbounds []any) bool {
-	checked := 0
 	for _, ob := range outbounds {
 		m, ok := ob.(map[string]any)
 		if !ok {
@@ -74,30 +73,31 @@ func isXrayOutbounds(outbounds []any) bool {
 		if _, hasType := m["type"]; hasType {
 			return false
 		}
-		checked++
-		if checked >= 5 {
-			break
-		}
 	}
 	return false
 }
 
 // ConvertSingBoxOutbounds 将 Sing-Box 的 outbounds/endpoints 转换为 Clash 代理节点
 func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
+	return convertSingBoxOutboundsAt(outbounds, 0)
+}
+
+func convertSingBoxOutboundsAt(outbounds []any, indexOffset int) []map[string]any {
 	res := make([]map[string]any, 0, len(outbounds))
 	ignoredTypes := map[string]struct{}{
 		"selector": {}, "urltest": {}, "direct": {}, "block": {}, "dns": {},
 	}
 
 	for i, ob := range outbounds {
+		slotIdx := indexOffset + i
 		m, ok := ob.(map[string]any)
 		if !ok {
-			res = append(res, invalidOutbound(nil, "unknown", i))
+			res = append(res, invalidOutbound(nil, "unknown", slotIdx))
 			continue
 		}
 		typ := strings.ToLower(strField(m, "type"))
 		if typ == "" {
-			res = append(res, invalidOutbound(m, "unknown", i))
+			res = append(res, invalidOutbound(m, "unknown", slotIdx))
 			continue
 		}
 		if _, skip := ignoredTypes[typ]; skip {
@@ -124,19 +124,19 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 
 		case "socks":
 			conv["type"] = "socks5"
-			if u := strField(m, "username"); u != "" {
+			if u, ok := rawStrField(m, "username"); ok {
 				conv["username"] = u
 			}
-			if p := strField(m, "password"); p != "" {
+			if p, ok := rawStrField(m, "password"); ok {
 				conv["password"] = p
 			}
 
 		case "http":
 			conv["type"] = "http"
-			if u := strField(m, "username"); u != "" {
+			if u, ok := rawStrField(m, "username"); ok {
 				conv["username"] = u
 			}
-			if p := strField(m, "password"); p != "" {
+			if p, ok := rawStrField(m, "password"); ok {
 				conv["password"] = p
 			}
 			if path := strField(m, "path"); path != "" {
@@ -208,7 +208,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 			if ports, ok := m["server_ports"]; ok {
 				value, first := singBoxPortRanges(ports)
 				if value == "" {
-					res = append(res, invalidOutbound(m, typ, i))
+					res = append(res, invalidOutbound(m, typ, slotIdx))
 					continue
 				}
 				conv["ports"] = value
@@ -325,7 +325,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 						conv["reserved"] = res
 					}
 				}
-				if len(peers) > 1 {
+				if len(peers) >= 1 {
 					var outPeers []any
 					for _, rawPeer := range peers {
 						pm, ok := rawPeer.(map[string]any)
@@ -494,7 +494,7 @@ func ConvertSingBoxOutbounds(outbounds []any) []map[string]any {
 		if NormalizeNode(conv) {
 			res = append(res, conv)
 		} else {
-			res = append(res, invalidOutbound(m, typ, i))
+			res = append(res, invalidOutbound(m, typ, slotIdx))
 		}
 	}
 	return res
@@ -520,7 +520,7 @@ func singBoxPortRanges(value any) (string, int) {
 	for _, item := range parts {
 		item = strings.TrimSpace(strings.ReplaceAll(item, ":", "-"))
 		bounds := strings.Split(item, "-")
-		if len(bounds) < 1 || len(bounds) > 2 {
+		if len(bounds) > 2 || bounds[0] == "" {
 			return "", 0
 		}
 		lo, err := strconv.Atoi(bounds[0])
@@ -551,11 +551,16 @@ func invalidOutbound(m map[string]any, typ string, i int) map[string]any {
 
 // ConvertXrayOutbounds 转换完整 Xray/V2Ray JSON 中的 outbounds 数组
 func ConvertXrayOutbounds(outbounds []any) []map[string]any {
+	return convertXrayOutboundsAt(outbounds, 0)
+}
+
+func convertXrayOutboundsAt(outbounds []any, indexOffset int) []map[string]any {
 	res := make([]map[string]any, 0, len(outbounds))
 	for i, ob := range outbounds {
+		slotIdx := indexOffset + i
 		m, ok := ob.(map[string]any)
 		if !ok {
-			res = append(res, invalidOutbound(nil, "unknown", i))
+			res = append(res, invalidOutbound(nil, "unknown", slotIdx))
 			continue
 		}
 		typ := strings.ToLower(strField(m, "protocol"))
@@ -569,10 +574,22 @@ func ConvertXrayOutbounds(outbounds []any) []map[string]any {
 			if typ == "" {
 				typ = "unknown"
 			}
-			res = append(res, invalidOutbound(m, typ, i))
+			res = append(res, invalidOutbound(m, typ, slotIdx))
 		}
 	}
 	return res
+}
+
+func rawStrField(m map[string]any, key string) (string, bool) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return "", false
+	}
+	if s, ok := v.(string); ok {
+		return s, s != ""
+	}
+	s := toString(v)
+	return s, s != ""
 }
 
 // convertXrayOutbound 将单个 Xray/V2Ray outbound 对象转换为 Clash 节点
@@ -640,25 +657,37 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 		switch protocol {
 		case "trojan":
 			node["type"] = "trojan"
-			node["password"] = strField(srv, "password")
+			if p, ok := rawStrField(srv, "password"); ok {
+				node["password"] = p
+			}
 		case "shadowsocks":
 			node["type"] = "ss"
 			node["cipher"] = strField(srv, "method")
-			node["password"] = strField(srv, "password")
+			if p, ok := rawStrField(srv, "password"); ok {
+				node["password"] = p
+			}
 		case "socks":
 			node["type"] = "socks5"
 			if users, _ := srv["users"].([]any); len(users) > 0 {
 				if u, ok := users[0].(map[string]any); ok {
-					node["username"] = strField(u, "user")
-					node["password"] = strField(u, "pass")
+					if un, ok := rawStrField(u, "user"); ok {
+						node["username"] = un
+					}
+					if pw, ok := rawStrField(u, "pass"); ok {
+						node["password"] = pw
+					}
 				}
 			}
 		case "http":
 			node["type"] = "http"
 			if users, _ := srv["users"].([]any); len(users) > 0 {
 				if u, ok := users[0].(map[string]any); ok {
-					node["username"] = strField(u, "user")
-					node["password"] = strField(u, "pass")
+					if un, ok := rawStrField(u, "user"); ok {
+						node["username"] = un
+					}
+					if pw, ok := rawStrField(u, "pass"); ok {
+						node["password"] = pw
+					}
 				}
 			}
 		}
@@ -685,7 +714,7 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 		if psk := strField(peer, "preSharedKey"); psk != "" {
 			node["pre-shared-key"] = psk
 		}
-		if len(peers) > 1 {
+		if len(peers) >= 1 {
 			var outPeers []any
 			for _, rawPeer := range peers {
 				pm, ok := rawPeer.(map[string]any)
@@ -724,8 +753,29 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 			node["mtu"] = mtu
 		}
 		if addrs, ok := settings["address"].([]any); ok && len(addrs) > 0 {
-			if s, ok := addrs[0].(string); ok && s != "" {
-				node["ip"] = s
+			var ip4, ip6 string
+			for _, a := range addrs {
+				s, ok := a.(string)
+				if !ok {
+					continue
+				}
+				s = strings.TrimSpace(s)
+				if s == "" {
+					continue
+				}
+				if strings.Contains(s, ":") {
+					if ip6 == "" {
+						ip6 = s
+					}
+				} else if ip4 == "" {
+					ip4 = s
+				}
+			}
+			if ip4 != "" {
+				node["ip"] = ip4
+			}
+			if ip6 != "" {
+				node["ipv6"] = ip6
 			}
 		}
 		if res, ok := settings["reserved"]; ok {
@@ -877,43 +927,42 @@ func ConvertProtocolMap(con map[string]any) []map[string]any {
 	slices.Sort(keys)
 	for _, key := range keys {
 		val := con[key]
-		prefix, isKnown := protocolSchemes[strings.ToLower(key)]
+		keyLower := strings.ToLower(key)
+		prefix, isKnown := protocolSchemes[keyLower]
 		if !isKnown {
 			continue
+		}
+
+		addItem := func(item string) {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				allLinks = append(allLinks, keyLower+"://")
+				return
+			}
+			if strings.Contains(item, "://") {
+				allLinks = append(allLinks, FixupProxyLink(item))
+				return
+			}
+			host, port := SplitHostPortLoose(item)
+			if host != "" && port != "" {
+				allLinks = append(allLinks, prefix+formatHostPort(host, port))
+				return
+			}
+			allLinks = append(allLinks, keyLower+"://")
 		}
 
 		// 手动类型断言，避免反射带来的额外开销
 		switch v := val.(type) {
 		case []string:
 			for _, item := range v {
-				item = strings.TrimSpace(item)
-				if item == "" {
-					continue
-				}
-				if strings.Contains(item, "://") {
-					allLinks = append(allLinks, FixupProxyLink(item))
-				} else {
-					host, port := SplitHostPortLoose(item)
-					if host != "" && port != "" {
-						allLinks = append(allLinks, prefix+host+":"+port)
-					}
-				}
+				addItem(item)
 			}
 		case []any:
 			for _, s := range v {
 				if str, ok := s.(string); ok {
-					str = strings.TrimSpace(str)
-					if str == "" {
-						continue
-					}
-					if strings.Contains(str, "://") {
-						allLinks = append(allLinks, FixupProxyLink(str))
-					} else {
-						host, port := SplitHostPortLoose(str)
-						if host != "" && port != "" {
-							allLinks = append(allLinks, prefix+host+":"+port)
-						}
-					}
+					addItem(str)
+				} else {
+					allLinks = append(allLinks, keyLower+"://")
 				}
 			}
 		}
@@ -938,7 +987,7 @@ func stripInlineTrailingMeta(link string) (cleaned, meta string) {
 	}
 	cleaned = head[:idx]
 	rest := strings.TrimSpace(strings.TrimLeft(head[idx:], " \t|"))
-	if hasFrag && frag != "" && !strings.Contains(rest, "#") {
+	if hasFrag && frag != "" {
 		cleaned += "#" + frag
 	}
 	return cleaned, rest
@@ -977,10 +1026,11 @@ func ParseProxyLinksAndConvert(links []string, subURL string) []map[string]any {
 		// 必须先校验 scheme 前缀合法性，防止 "IP:Port | tag | https://..." 或 HTML/Markdown 文本
 		// 在 stripInlineTrailingMeta 截断后导致 link[:schemeIdx] 切片越界 panic。
 		if schemeIdx := strings.Index(link, "://"); schemeIdx > 0 && isValidSchemePrefix(link[:schemeIdx]) {
+			scheme := strings.ToLower(link[:schemeIdx])
 			if len(link) <= schemeIdx+3 {
+				appendEntries([]NodeEntry{brokenURIEntry("", scheme, subURL, "节点链接格式解析失败")})
 				continue
 			}
-			scheme := strings.ToLower(link[:schemeIdx])
 			appendEntries(parseSingleURIOrderPreserving(link, scheme, subURL))
 			continue
 		}
@@ -1003,7 +1053,7 @@ func ParseProxyLinksAndConvert(links []string, subURL string) []map[string]any {
 			// 文件名暗示了明确的、非通用的代理协议 (如 vmess, ss, hysteria) 时，
 			// 用该协议生成单节点；socks4 没有可用的链接形态支持，跳过。
 			if fileGuessedScheme != "socks4" {
-				appendEntries(parseSingleURIOrderPreserving(prefix+host+":"+port, fileGuessedScheme, subURL))
+				appendEntries(parseSingleURIOrderPreserving(prefix+formatHostPort(host, port), fileGuessedScheme, subURL))
 			}
 		case fileGuessedScheme == "all":
 			// 文件名未给出任何协议偏好，保持原有跳过行为。
@@ -1260,7 +1310,7 @@ func ConvertGeneralJSONArray(list []any) []map[string]any {
 
 func isBracketProxySection(sec string) bool {
 	switch sec {
-	case "", "proxy", "proxies", "server_local", "node", "nodes":
+	case "", "proxy", "proxies", "server", "server_local", "node", "nodes":
 		return true
 	}
 	return false
@@ -1308,7 +1358,7 @@ func splitBracketArgs(input string) []string {
 	args = append(args, input[start:])
 	out := make([]string, 0, len(args))
 	for _, arg := range args {
-		value := strings.TrimSpace(arg)
+		value := unquoteBracketValue(arg)
 		if len(out) > 0 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(out[len(out)-1])), "alpn=") &&
 			(value == "h2" || value == "h3" || value == "http/1.1") {
 			out[len(out)-1] += "," + value
@@ -1317,6 +1367,58 @@ func splitBracketArgs(input string) []string {
 		}
 	}
 	return out
+}
+
+var knownBracketKVKeys = map[string]struct{}{
+	"tag": {}, "username": {}, "uuid": {}, "password": {}, "passwd": {},
+	"psk": {}, "token": {}, "version": {}, "method": {}, "cipher": {}, "encrypt-method": {},
+	"sni": {}, "servername": {}, "tls-host": {}, "tls-name": {},
+	"udp": {}, "udp-relay": {}, "tfo": {}, "fast-open": {}, "tls": {}, "over-tls": {},
+	"skip-cert-verify": {}, "allow-insecure": {}, "tls-verification": {},
+	"obfs": {}, "obfs-host": {}, "host": {}, "obfs-uri": {}, "path": {}, "ws-path": {},
+	"obfs-password": {}, "download-bandwidth": {}, "down": {}, "upload-bandwidth": {}, "up": {},
+	"ports": {}, "mport": {}, "port-hopping": {},
+	"client-fingerprint": {}, "fingerprint": {}, "fp": {},
+	"congestion-controller": {}, "udp-relay-mode": {},
+	"idle-session-check-interval": {}, "idle-session-timeout": {}, "min-idle-session": {},
+	"ws": {}, "transport": {}, "ws-headers": {}, "flow": {}, "alpn": {},
+	"reality-public-key": {}, "public-key": {}, "reality-short-id": {}, "short-id": {},
+}
+
+func isBracketKVKeyToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	c := s[0]
+	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c = s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isBracketKVArg(a string) bool {
+	k, v, ok := strings.Cut(a, "=")
+	if !ok {
+		return false
+	}
+	kLower := strings.ToLower(strings.TrimSpace(k))
+	if kLower == "" {
+		return false
+	}
+	if _, known := knownBracketKVKeys[kLower]; known {
+		return true
+	}
+	// Bare Base64 positional values ending in '=' / '==' (e.g. dGVzdA==) are not KV options.
+	if v == "" || strings.Trim(v, "=") == "" {
+		return false
+	}
+	return isBracketKVKeyToken(kLower)
 }
 
 // Only remove a matched pair; a bare value can legitimately end in a quote.
@@ -1403,11 +1505,12 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 			return true
 		}
 
-		// 解析名称
+		// 解析名称：仅剥离句首的 [Tag] 前缀，保留节点名末尾的 [01] 等标记
 		name := left
-		// 处理 [Proxy] 块中的 Tag 情况，如 "NodeName" = ...
-		if idx := strings.LastIndexByte(left, ']'); idx >= 0 {
-			name = strings.TrimSpace(left[idx+1:])
+		if strings.HasPrefix(left, "[") {
+			if idx := strings.IndexByte(left, ']'); idx >= 0 && idx < len(left)-1 {
+				name = strings.TrimSpace(left[idx+1:])
+			}
 		}
 		name = strings.Trim(name, "\"'")
 		if name == "" {
@@ -1442,13 +1545,18 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 
 		var positional []string
 		var kvArgs []string
+		seenKV := false
 		for _, a := range args[3:] {
 			a = strings.TrimSpace(a)
 			if a == "" {
+				if !seenKV {
+					positional = append(positional, "")
+				}
 				continue
 			}
 			quoted := len(a) >= 2 && (a[0] == '\'' || a[0] == '"') && a[len(a)-1] == a[0]
-			if !quoted && strings.Contains(a, "=") {
+			if !quoted && isBracketKVArg(a) {
+				seenKV = true
 				kvArgs = append(kvArgs, a)
 			} else {
 				positional = append(positional, unquoteBracketValue(a))
@@ -1529,7 +1637,11 @@ func applyBracketKVParams(node map[string]any, params []string) {
 				node["uuid"] = val
 			}
 		case "password", "passwd":
-			node["password"] = val
+			if node["type"] == "vmess" || node["type"] == "vless" {
+				node["uuid"] = val
+			} else {
+				node["password"] = val
+			}
 		case "psk":
 			node["psk"] = val
 		case "token":
@@ -1615,7 +1727,7 @@ func applyBracketKVParams(node map[string]any, params []string) {
 		case "alpn":
 			var protocols []string
 			for _, protocol := range strings.Split(val, ",") {
-				if protocol = strings.TrimSpace(protocol); protocol != "" {
+				if protocol = unquoteBracketValue(protocol); protocol != "" {
 					protocols = append(protocols, protocol)
 				}
 			}

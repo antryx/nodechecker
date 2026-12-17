@@ -11,13 +11,25 @@ import (
 	"unicode/utf8"
 )
 
-// normalizeLineEndings 兼容 CRLF 与仅 CR 的旧式文本。
+// normalizeLineEndings 单遍兼容 CRLF 与仅 CR 的旧式文本。
 func normalizeLineEndings(data []byte) []byte {
-	if !bytes.ContainsRune(data, '\r') {
+	first := bytes.IndexByte(data, '\r')
+	if first < 0 {
 		return data
 	}
-	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-	return bytes.ReplaceAll(data, []byte("\r"), []byte("\n"))
+	out := make([]byte, 0, len(data))
+	out = append(out, data[:first]...)
+	for i := first; i < len(data); i++ {
+		if data[i] == '\r' {
+			out = append(out, '\n')
+			if i+1 < len(data) && data[i+1] == '\n' {
+				i++
+			}
+			continue
+		}
+		out = append(out, data[i])
+	}
+	return out
 }
 
 // forEachLine 零拷贝逐行迭代，不受 bufio.Scanner 64KB 单行上限限制
@@ -84,19 +96,20 @@ func decodeBase64Bytes(data []byte) ([]byte, error) {
 		return nil, fmt.Errorf("empty input")
 	}
 
-	tryEnc := func(enc *base64.Encoding, src []byte) ([]byte, bool) {
-		out := make([]byte, enc.DecodedLen(len(src)))
-		n, err := enc.Decode(out, src)
-		if err != nil {
-			return nil, false
-		}
-		return out[:n], true
-	}
-
 	// 去掉末尾多余 '=' 再根据长度做准确尝试，兼容错误 padding
 	trimmed := bytes.TrimRight(clean, "=")
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("empty input")
+	}
+
+	// 仅分配一次输出缓冲，在多个 Base64 变体间复用，避免失败路径重复分配。
+	outBuf := make([]byte, max(base64.StdEncoding.DecodedLen(len(clean)), base64.RawStdEncoding.DecodedLen(len(trimmed))))
+	tryEnc := func(enc *base64.Encoding, src []byte) ([]byte, bool) {
+		n, err := enc.Decode(outBuf, src)
+		if err != nil {
+			return nil, false
+		}
+		return outBuf[:n], true
 	}
 
 	switch len(trimmed) % 4 {
@@ -236,7 +249,7 @@ func SplitHostPortLoose(hp string) (string, string) {
 	}
 	lastColon := strings.LastIndexByte(hp, ':')
 	if lastColon > 0 && lastColon < len(hp)-1 {
-		if hp[len(hp)-1] == ']' {
+		if hp[len(hp)-1] == ']' || (strings.Count(hp, ":") > 1 && !strings.HasPrefix(hp, "[")) {
 			return hp, "" // 纯 IPv6，无端口
 		}
 		return hp[:lastColon], hp[lastColon+1:]

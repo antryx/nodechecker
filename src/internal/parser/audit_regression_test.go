@@ -47,8 +47,16 @@ func TestAuditSIP008InvalidElementAndHostPort(t *testing.T) {
 		if err != nil || len(entries) != c.n {
 			t.Fatalf("count=%d err=%v", len(entries), err)
 		}
-		if entries[c.broken].ParseError == "" {
-			t.Fatalf("missing parse error: %+v", entries[c.broken])
+		for i, e := range entries {
+			if i == c.broken {
+				if e.ParseError == "" {
+					t.Fatalf("missing parse error at %d: %+v", i, e)
+				}
+				continue
+			}
+			if e.ParseError != "" || e.RawConfig == nil {
+				t.Fatalf("expected valid entry at %d, got: %+v", i, e)
+			}
 		}
 	}
 }
@@ -62,7 +70,9 @@ func TestUnknownProtocolAndLegacyLineEndingsPreserveSlots(t *testing.T) {
 		if err != nil || len(entries) != 3 {
 			t.Fatalf("sep=%q got=%d error=%v", sep, len(entries), err)
 		}
-		if entries[0].Name != "first" || entries[1].Name != "unsupported" || entries[2].Name != "last" || entries[1].ParseError == "" {
+		if entries[0].Name != "first" || entries[0].ParseError != "" || entries[0].RawConfig == nil ||
+			entries[1].Name != "unsupported" || entries[1].ParseError == "" ||
+			entries[2].Name != "last" || entries[2].ParseError != "" || entries[2].RawConfig == nil {
 			t.Fatalf("sep=%q unexpected entries: %+v", sep, entries)
 		}
 	}

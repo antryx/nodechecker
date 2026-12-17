@@ -14,8 +14,9 @@ func TestBatch9SSWebsocketPlugin(t *testing.T) {
 		}
 		n := nodes[0]
 		opts, ok := n["plugin-opts"].(map[string]any)
-		if n["plugin"] != "v2ray-plugin" || !ok || opts["mode"] != "websocket" || opts["host"] != "cdn.example.com" || opts["path"] != "/socket" || (mode == "wss" && opts["tls"] != true) {
-			t.Fatalf("%s: %#v", mode, n)
+		wantTLS := mode == "wss"
+		if n["plugin"] != "v2ray-plugin" || !ok || opts["mode"] != "websocket" || opts["host"] != "cdn.example.com" || opts["path"] != "/socket" || (opts["tls"] == true) != wantTLS {
+			t.Fatalf("%s: want tls=%v got %#v", mode, wantTLS, n)
 		}
 		if _, err := adapter.ParseProxy(n); err != nil {
 			t.Fatalf("%s: %v", mode, err)

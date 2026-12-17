@@ -46,8 +46,8 @@ func BenchmarkMixedProxiesAndLinks(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		if entries, err := ParseContentOrderPreserving(raw, "bench", false, nil); err != nil || len(entries) < 201 {
-			b.Fatalf("entries=%d err=%v", len(entries), err)
+		if entries, err := ParseContentOrderPreserving(raw, "bench", false, nil); err != nil || len(entries) != 201 {
+			t.Fatalf("entries=%d want 201 err=%v", len(entries), err)
 		}
 	}
 }
@@ -76,8 +76,8 @@ func BenchmarkMixedProxiesAndLinksScaling(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
-				if entries, err := ParseContentOrderPreserving(raw, "scale", false, nil); err != nil || len(entries) < 2*n+1 {
-					b.Fatalf("entries=%d err=%v", len(entries), err)
+				if entries, err := ParseContentOrderPreserving(raw, "scale", false, nil); err != nil || len(entries) != 2*n+1 {
+					t.Fatalf("entries=%d want %d err=%v", len(entries), 2*n+1, err)
 				}
 			}
 		})

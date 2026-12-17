@@ -141,7 +141,7 @@ func TestProbeSubscriptionUsesRuntimeFallbacks(t *testing.T) {
 		cfg := config.DefaultConfig().Inputs
 		res := ProbeSubscription(srv.URL, cfg)
 		groups, warnings := ParseSources(config.InputsConfig{Subscriptions: []string{srv.URL}, SubTimeoutSec: cfg.SubTimeoutSec, SubUserAgent: cfg.SubUserAgent})
-		if res.Err != nil || res.Nodes != 2 || res.StatusCode != http.StatusOK || len(warnings) != 0 || len(groups[0].Entries) != 2 {
+		if res.Err != nil || res.Nodes != 2 || res.StatusCode != http.StatusOK || len(warnings) != 0 || len(groups) != 1 || len(groups[0].Entries) != 2 {
 			t.Fatalf("fallback differs: probe=%+v groups=%+v warnings=%v", res, groups, warnings)
 		}
 	})

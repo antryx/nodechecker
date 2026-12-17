@@ -186,7 +186,6 @@ func buildMieruNodes(u *url.URL, names map[string]int) []map[string]any {
 		}
 
 		node := map[string]any{
-			"name":         uniqueName(names, baseName),
 			"type":         "mieru",
 			"server":       host,
 			"transport":    transport,
@@ -207,6 +206,7 @@ func buildMieruNodes(u *url.URL, names map[string]int) []map[string]any {
 			}
 			node["port"] = pInt
 		}
+		node["name"] = uniqueName(names, baseName)
 		if profile != "" {
 			node["profile"] = profile
 		}
@@ -304,9 +304,7 @@ func parsePlainAuthProxyURI(link string, names map[string]int) map[string]any {
 	if pass, ok := u.User.Password(); ok {
 		node["password"] = pass
 	}
-	if scheme == "https" {
-		node["tls"] = true
-	}
+	node["tls"] = scheme == "https"
 	return node
 }
 
@@ -325,10 +323,60 @@ func uniqueName(names map[string]int, name string) string {
 
 // ── ECH & XHTTP 补丁系统（弥补 Mihomo ConvertsV2Ray 对 ech= 和 xhttp/splithttp 的缺失）──
 
+// containsASCIIFold reports whether s contains lowercase ASCII sub ignoring ASCII case.
+func containsASCIIFold(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	if len(s) < len(sub) {
+		return false
+	}
+	for i := 0; i <= len(s)-len(sub); i++ {
+		matched := true
+		for j := 0; j < len(sub); j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != sub[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 func needsMihomoLinkPatchStr(link string) bool {
-	return strings.Contains(link, "xhttp") ||
-		strings.Contains(link, "splithttp") ||
-		strings.Contains(link, "ech=")
+	return containsASCIIFold(link, "xhttp") ||
+		containsASCIIFold(link, "splithttp") ||
+		containsASCIIFold(link, "ech=")
+}
+
+// rawQueryParamPathUnescaped extracts the first query parameter matching key
+// using PathUnescape instead of QueryUnescape so literal '+' characters in
+// Base64 ECH configs or domain+DoH syntax are preserved verbatim.
+func rawQueryParamPathUnescaped(rawQuery, key string) string {
+	for pair := range strings.SplitSeq(rawQuery, "&") {
+		k, v, ok := strings.Cut(pair, "=")
+		if !ok {
+			continue
+		}
+		if unescK, err := url.PathUnescape(k); err == nil {
+			k = unescK
+		}
+		if !strings.EqualFold(k, key) {
+			continue
+		}
+		if unescV, err := url.PathUnescape(v); err == nil {
+			return unescV
+		}
+		return v
+	}
+	return ""
 }
 
 // patchMihomoNodesFromLinks 根据原始链接的查询参数补齐 Mihomo 转换结果中缺失的 xhttp-opts 与 ech-opts
@@ -337,7 +385,12 @@ func patchMihomoNodesFromLinks(nodes []map[string]any, links []string) {
 		return
 	}
 
-	var urlIndex, encodedIndex map[string]url.Values
+	type patchEntry struct {
+		query  url.Values
+		rawECH string
+	}
+	var urlIndex, encodedIndex map[string]patchEntry
+	capHint := min(len(links), 16)
 	for _, raw := range links {
 		if !needsMihomoLinkPatchStr(raw) {
 			continue
@@ -355,7 +408,11 @@ func patchMihomoNodesFromLinks(nodes []map[string]any, links []string) {
 			scheme = "hysteria"
 		}
 		port := u.Port()
-		if port == "" && (scheme == "hysteria2" || scheme == "anytls" || scheme == "vless" || scheme == "trojan" || scheme == "tuic") {
+		if port != "" {
+			if pNum := ToIntPort(port); pNum > 0 {
+				port = strconv.Itoa(pNum)
+			}
+		} else if scheme == "hysteria2" || scheme == "anytls" || scheme == "vless" || scheme == "trojan" || scheme == "tuic" {
 			port = "443"
 		}
 		var cred, encodedCred string
@@ -370,12 +427,18 @@ func patchMihomoNodesFromLinks(nodes []map[string]any, links []string) {
 		key := scheme + "|" + strings.ToLower(u.Hostname()) + "|" + port + "|" + cred
 
 		if urlIndex == nil {
-			urlIndex = make(map[string]url.Values, 16)
-			encodedIndex = make(map[string]url.Values, 16)
+			urlIndex = make(map[string]patchEntry, capHint)
 		}
-		urlIndex[key] = u.Query()
-		if scheme == "hysteria2" {
-			encodedIndex[scheme+"|"+strings.ToLower(u.Hostname())+"|"+port+"|"+encodedCred] = u.Query()
+		pe := patchEntry{
+			query:  u.Query(),
+			rawECH: rawQueryParamPathUnescaped(u.RawQuery, "ech"),
+		}
+		urlIndex[key] = pe
+		if scheme == "hysteria2" && encodedCred != cred {
+			if encodedIndex == nil {
+				encodedIndex = make(map[string]patchEntry, capHint)
+			}
+			encodedIndex[scheme+"|"+strings.ToLower(u.Hostname())+"|"+port+"|"+encodedCred] = pe
 		}
 	}
 
@@ -394,16 +457,17 @@ func patchMihomoNodesFromLinks(nodes []map[string]any, links []string) {
 		cred := strField(node, "uuid", "password", "token")
 
 		key := typ + "|" + server + "|" + port + "|" + cred
-		q, ok := encodedIndex[key]
+		pe, ok := encodedIndex[key]
 		if !ok {
-			q, ok = urlIndex[key]
+			pe, ok = urlIndex[key]
 		}
 		if !ok {
 			continue
 		}
+		q := pe.query
 
-		// 1. 补齐 ECH 配置 (ech=...)
-		if ech := q.Get("ech"); ech != "" {
+		// 1. 补齐 ECH 配置 (ech=...)，保留原始 '+' 字符
+		if ech := pe.rawECH; ech != "" {
 			if _, hasECH := node["ech-opts"]; !hasECH {
 				if echOpts := parseECHParam(ech); echOpts != nil {
 					node["ech-opts"] = echOpts

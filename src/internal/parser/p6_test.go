@@ -13,17 +13,39 @@ import (
 )
 
 func TestP6LoadAllConcurrentPreservesOrderAndSkips404Retry(t *testing.T) {
-	makeSub := func(name string, delay time.Duration) *httptest.Server {
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	bothStarted := make(chan struct{}, 1)
+	makeSub := func(name string, waitOverlap bool) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(delay)
+			cur := inFlight.Add(1)
+			defer inFlight.Add(-1)
+			for {
+				prev := maxInFlight.Load()
+				if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			if cur >= 2 {
+				select {
+				case bothStarted <- struct{}{}:
+				default:
+				}
+			}
+			if waitOverlap {
+				select {
+				case <-bothStarted:
+				case <-time.After(2 * time.Second):
+				}
+			}
 			_, _ = fmt.Fprintf(w, "proxies:\n  - name: %s\n    type: ss\n    server: 1.2.3.4\n    port: 443\n    cipher: aes-128-gcm\n    password: pass\n", name)
 		}))
 	}
-	s0 := makeSub("N0", 180*time.Millisecond)
+	s0 := makeSub("N0", true)
 	defer s0.Close()
-	s1 := makeSub("N1", 120*time.Millisecond)
+	s1 := makeSub("N1", true)
 	defer s1.Close()
-	s2 := makeSub("N2", 60*time.Millisecond)
+	s2 := makeSub("N2", false)
 	defer s2.Close()
 
 	var notFoundHits atomic.Int32
@@ -38,9 +60,7 @@ func TestP6LoadAllConcurrentPreservesOrderAndSkips404Retry(t *testing.T) {
 	cfg.SubTimeoutSec = 5
 	cfg.ExpandProviders = false
 
-	start := time.Now()
 	groups, warnings := ParseSources(cfg)
-	elapsed := time.Since(start)
 
 	if len(groups) != 4 {
 		t.Fatalf("got %d groups, want 4", len(groups))
@@ -56,8 +76,8 @@ func TestP6LoadAllConcurrentPreservesOrderAndSkips404Retry(t *testing.T) {
 	if got := notFoundHits.Load(); got != 1 {
 		t.Fatalf("404 subscription hit %d times, want 1 (no UA or flag=meta retry)", got)
 	}
-	if elapsed >= 320*time.Millisecond {
-		t.Fatalf("subscriptions fetched serially? elapsed=%v (serial sum ~360ms)", elapsed)
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("expected concurrent subscription fetches to overlap, maxInFlight=%d", maxInFlight.Load())
 	}
 }
 
@@ -74,30 +94,50 @@ proxy-providers:
     type: http
     url: https://p2.example.invalid/sub
 `)
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	bothStarted := make(chan struct{}, 1)
 	fetcher := func(u string) ([]byte, error) {
+		cur := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for {
+			prev := maxInFlight.Load()
+			if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if cur >= 2 {
+			select {
+			case bothStarted <- struct{}{}:
+			default:
+			}
+		}
 		switch u {
 		case "https://p0.example.invalid/sub":
-			time.Sleep(120 * time.Millisecond)
+			select {
+			case <-bothStarted:
+			case <-time.After(2 * time.Second):
+			}
 			return []byte("proxies:\n  - {name: P0, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p}\n"), nil
 		case "https://p1.example.invalid/sub":
-			time.Sleep(60 * time.Millisecond)
+			select {
+			case <-bothStarted:
+			case <-time.After(2 * time.Second):
+			}
 			return []byte("proxies:\n  - {name: P1, type: ss, server: 1.1.1.2, port: 443, cipher: aes-128-gcm, password: p}\n"), nil
 		default:
-			time.Sleep(10 * time.Millisecond)
 			return []byte("proxies:\n  - {name: P2, type: ss, server: 1.1.1.3, port: 443, cipher: aes-128-gcm, password: p}\n"), nil
 		}
 	}
-	start := time.Now()
 	entries, err := ParseContentOrderPreserving(mainYAML, "main.yaml", true, fetcher)
-	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("ParseContentOrderPreserving: %v", err)
 	}
 	if len(entries) != 3 || entries[0].Name != "P0" || entries[1].Name != "P1" || entries[2].Name != "P2" {
 		t.Fatalf("unexpected provider entry order: %+v", entries)
 	}
-	if elapsed >= 170*time.Millisecond {
-		t.Fatalf("providers fetched serially? elapsed=%v (serial sum ~190ms)", elapsed)
+	if maxInFlight.Load() < 2 {
+		t.Fatalf("expected concurrent provider fetches to overlap, maxInFlight=%d", maxInFlight.Load())
 	}
 }
 

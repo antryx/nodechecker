@@ -27,6 +27,7 @@ var protocolSchemes = map[string]string{
 	"wireguard":   "wireguard://",
 	"wg":          "wireguard://",
 	"mieru":       "mierus://",
+	"mierus":      "mierus://",
 	"anytls":      "anytls://",
 	"openvpn":     "openvpn://",
 	"snell":       "snell://",
@@ -36,11 +37,13 @@ var protocolSchemes = map[string]string{
 	"trusttunnel": "trusttunnel://",
 }
 
+// sortedProtocolKeys 按长度降序供 guessSchemeByURL 文件名启发式匹配；
+// "http2" 仅用于文件名识别（映射为 "https"），不是分享链接 scheme。
 var sortedProtocolKeys = []string{
 	"shadowsocks", "trusttunnel", "hysteria2", "wireguard", "juicity",
 	"hysteria", "socks5h", "socks4", "socks5", "openvpn", "sudoku",
-	"masque", "vless", "vmess", "trojan", "https", "http2", "tuic5",
-	"mieru", "anytls", "snell", "ssd",
+	"masque", "mierus", "vless", "vmess", "trojan", "https", "http2", "tuic5",
+	"mieru", "anytls", "snell", "socks", "ssd",
 	"http", "tuic", "ssr", "ssh", "hy2", "ss", "wg", "hy",
 }
 
@@ -48,9 +51,6 @@ var sortedProtocolKeys = []string{
 // -validate 校验 inputs.manual_nodes 时用它，保证与解析器共用同一份协议清单，而不是各自维护一个缩写列表。
 func IsKnownLinkScheme(scheme string) bool {
 	scheme = strings.ToLower(strings.TrimSpace(scheme))
-	if scheme == "mierus" { // 与 loader / convert 中的特判保持一致
-		return true
-	}
 	_, ok := protocolSchemes[scheme]
 	return ok
 }

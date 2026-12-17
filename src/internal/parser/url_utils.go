@@ -14,7 +14,7 @@ import (
 //     确实只有 http 的站点请在配置里显式写 http://。
 func EnsureScheme(s string) string {
 	s = strings.TrimSpace(s)
-	if strings.Contains(s, "://") {
+	if idx := strings.Index(s, "://"); idx > 0 && isValidSchemePrefix(s[:idx]) {
 		return s
 	}
 

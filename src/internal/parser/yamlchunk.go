@@ -34,6 +34,18 @@ func looksStructured(data []byte) bool {
 		}
 
 		if first {
+			// Skip YAML document markers/directives so a following compact JSON/flow
+			// object or array is still recognized as structured.
+			if bytes.HasPrefix(line, []byte("%YAML")) || bytes.HasPrefix(line, []byte("%TAG")) {
+				continue
+			}
+			if bytes.HasPrefix(line, []byte("---")) &&
+				(len(line) == 3 || line[3] == ' ' || line[3] == '\t' || line[3] == '\r') {
+				line = bytes.TrimLeft(line[3:], " \t\r")
+				if len(line) == 0 || line[0] == '#' {
+					continue
+				}
+			}
 			first = false
 			if line[0] == '{' || line[0] == '[' {
 				return true

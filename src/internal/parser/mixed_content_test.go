@@ -83,7 +83,7 @@ trojan://pw@198.51.100.9:443#after
 	}
 }
 
-// TestBrokenProxiesBlockFallsBackToLineParsing 块本身损坏时仍要逐行保底，不能整份丢弃。
+// TestBrokenProxiesBlockFallsBackToLineParsing 块本身 YAML 语法损坏时仍要逐行保底，不能整份丢弃。
 func TestBrokenProxiesBlockFallsBackToLineParsing(t *testing.T) {
 	doc := `proxies:
   - name: ok-one
@@ -92,7 +92,8 @@ func TestBrokenProxiesBlockFallsBackToLineParsing(t *testing.T) {
     port: 8388
     cipher: aes-256-gcm
     password: pw1
-  - this line is not a valid proxy map
+  - name: broken-yaml
+    server: [unclosed
 ss://YWVzLTI1Ni1nY206cHc@198.51.100.8:8389#tail-link
 `
 	entries, err := ParseContentOrderPreserving([]byte(doc), "broken-block", false, nil)
@@ -104,12 +105,12 @@ ss://YWVzLTI1Ni1nY206cHc@198.51.100.8:8389#tail-link
 	}
 	var sawTail bool
 	for _, e := range entries {
-		if strings.Contains(e.Name, "tail-link") {
+		if strings.Contains(e.Name, "tail-link") && e.ParseError == "" && e.RawConfig != nil {
 			sawTail = true
 		}
 	}
 	if !sawTail {
-		t.Errorf("tail link dropped when block was malformed; names=%v", namesOf(entries))
+		t.Errorf("tail link dropped when block had invalid YAML syntax; names=%v", namesOf(entries))
 	}
 }
 

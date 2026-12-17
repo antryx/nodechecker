@@ -37,20 +37,17 @@ func TestP8RedirectStripsRefererAndBlocksHTTPSDowngrade(t *testing.T) {
 		t.Fatalf("expected Referer stripped on redirect, got %q", got)
 	}
 
-	// HTTPS -> HTTP downgrade must be rejected.
+	// HTTPS -> HTTP downgrade must be rejected using a trusted TLS client.
 	downgrade := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target.URL+"/plain", http.StatusFound)
 	}))
 	defer downgrade.Close()
 
-	_, err = fetchWithPolicyStatus(downgrade.URL+"/sub", "test-ua", 5, "", false, true, nil)
-	if err == nil {
-		t.Fatal("expected HTTPS->HTTP redirect to fail")
-	}
-	// Note: self-signed cert may fail before redirect check in fetchWithPolicyStatus;
-	// verify the downgrade policy directly via the same client CheckRedirect contract.
-	if !strings.Contains(err.Error(), "HTTPS") && !strings.Contains(err.Error(), "certificate") {
-		t.Fatalf("unexpected error: %v", err)
+	client := downgrade.Client()
+	client.CheckRedirect = checkSubscriptionRedirect
+	_, err = client.Get(downgrade.URL + "/sub")
+	if err == nil || !strings.Contains(err.Error(), "HTTPS 降级") {
+		t.Fatalf("expected HTTPS->HTTP downgrade rejection (not TLS error), got %v", err)
 	}
 
 	// Direct verification of HTTPS -> HTTP downgrade check in CheckRedirect:
