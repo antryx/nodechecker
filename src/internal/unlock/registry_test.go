@@ -59,7 +59,10 @@ func TestActivePlatformIDsAllModeExcludesImplicitRisk(t *testing.T) {
 
 func TestRetainedPlatformCatalog(t *testing.T) {
 	want := map[string]bool{
-		"ip_native": true, "ip_usage": true, "ip_badges": true,
+		"ip_native": true, "ip_usage": true, "ip_subnet": true,
+		"ip_anon": true, "ip_abuse": true, "ip_coverage": true,
+		"ip_pure_score": true, "ip_scam_score": true, "ip_asn": true,
+		"ip_badges":   true,
 		"chatgpt_web": true,
 		"gemini":      true, "claude": true,
 		"netflix": true, "disney": true,

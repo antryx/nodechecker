@@ -69,10 +69,10 @@ func TestMihomoVersionMatchesGoMod(t *testing.T) {
 
 func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
 	cfg := DefaultConfig()
-	if got, want := len(cfg.Unlock.Platforms), 8; got != want {
-		t.Fatalf("默认平台数 = %d，期望启用 8 项媒体、AI 与 IP 情报检测", got)
+	if got, want := len(cfg.Unlock.Platforms), 11; got != want {
+		t.Fatalf("默认平台数 = %d，期望启用 11 项媒体、AI 与正交 IP 情报检测", got)
 	}
-	for _, id := range []string{"ip_native", "ip_usage", "ip_badges"} {
+	for _, id := range []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"} {
 		found := false
 		for _, configured := range cfg.Unlock.Platforms {
 			if configured == id {

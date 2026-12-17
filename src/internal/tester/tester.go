@@ -850,6 +850,7 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		case !hasRep:
 			rep, hasRep = cur, true
 			if trace != nil {
+				trace.LandingIP = cur.LandingIP
 				trace.LandingCountry = curCountry
 				trace.Unlock = curUnlock
 			}
@@ -859,6 +860,7 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 			}
 			rep = cur
 			if trace != nil {
+				trace.LandingIP = cur.LandingIP
 				trace.LandingCountry = curCountry
 				trace.Unlock = curUnlock
 			}
@@ -870,6 +872,9 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 			}
 			mergeLiveRetry(&rep, cur)
 			if trace != nil && sameExit {
+				if trace.LandingIP == "" && cur.LandingIP != "" {
+					trace.LandingIP = cur.LandingIP
+				}
 				if trace.LandingCountry == "" && curCountry != "" && rep.LandingIP == cur.LandingIP {
 					trace.LandingCountry = curCountry
 				}
@@ -1022,7 +1027,7 @@ func mergeLiveRetry(rep *NodeReport, cur NodeReport) {
 
 func isWeakUnlockResult(r unlock.Result) bool {
 	if r.RawValue != "" {
-		return r.RawValue == "-" || r.RawValue == "未知"
+		return r.RawValue == "-" || r.RawValue == "未知" || r.RawValue == "未核全"
 	}
 	return r.Status != unlock.StatusUnlocked && r.Status != unlock.StatusLocked
 }

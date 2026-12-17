@@ -32,25 +32,25 @@ import (
 // 只输出有观测证据支撑的结论：核心归属、接入用途、IP标签。
 // ============================================================================
 
-// CoreAttribution 核心归属（五态互斥）
+// CoreAttribution 核心归属（五态互斥；CDN/公共DNS 统一记「不适用」，避免与接入用途双写）
 const (
-	AttrNative    = "原生 IP"
-	AttrBroadcast = "广播 IP"
-	AttrCDN       = "CDN"
-	AttrPublicDNS = "公共 DNS"
+	AttrNative    = "原生"
+	AttrBroadcast = "广播"
+	AttrNA        = "不适用"
+	AttrBogon     = "Bogon"
 	AttrUnknown   = "未知"
 )
 
-// PrimaryIPType 主要 IP 类型（对齐 CleanIP /ip-types 与 /residential-ip-check；证据不足保留未知，不默认推断机房）
+// PrimaryIPType 主要 IP 类型（对齐 CleanIP/IPFinal 细粒度交集；证据不足保留未知，不默认推断机房）
 const (
-	TypeResidential = "住宅 IP"
-	TypeMobile      = "移动网络 IP"
-	TypeHosting     = "机房 IP"
-	TypeBusiness    = "企业 IP"
-	TypeEducation   = "教育 IP"
-	TypeGovernment  = "政府 IP"
+	TypeResidential = "住宅"
+	TypeMobile      = "移动"
+	TypeHosting     = "机房"
+	TypeBusiness    = "企业"
+	TypeEducation   = "教育"
+	TypeGovernment  = "政府"
 	TypeCDN         = "CDN"
-	TypePublicDNS   = "公共 DNS"
+	TypePublicDNS   = "公共DNS"
 	TypeUnknown     = "未知"
 )
 
@@ -90,10 +90,15 @@ type IPProfile struct {
 	SFSTorExit       bool // StopForumSpam torexit == 1
 	InTorList        bool // 目标 IPv4 命中 Tor Project 官方 bulk exit list
 
-	// CleanIP 标准化输出字段
-	Attribution string   // 原生 IP | 广播 IP | CDN | 公共 DNS | 未知
-	PrimaryType string   // 住宅 IP | 移动网络 IP | 机房 IP | 企业 IP | 教育 IP | 政府 IP | CDN | 公共 DNS | 未知
-	Badges      []string // IP 标签：住宅代理 / 代理商网段 / 非ISP子段 / ISP段托管 / 隐私中继 / Tor / 代理 / 疑似代理 / 滥用举报 / 高欺诈分 / 高危滥用 / Bogon
+	// 正交拆分输出字段（Excel 单列单义，零 "/" 拼接）
+	Attribution   string   // 原生 | 广播 | 不适用 | Bogon | 未知
+	PrimaryType   string   // 住宅 | 移动 | 机房 | 企业 | 教育 | 政府 | CDN | 公共DNS | 未知
+	SubnetFeature string   // 正常 | ISP段托管 | 代理商网段 | 非ISP子段 | 未知
+	AnonLabel     string   // 无 | Tor | 隐私中继 | 住宅代理 | 疑似代理 | 未核全
+	AbuseLabel    string   // 无 | 高危滥用 | 滥用举报 | 单源高分 | 未核全
+	CoverageValid int      // 有效返回的风险源个数
+	CoverageTotal int      // 按协议族动态计算的分母（IPv4 为 5，IPv6 为 3）
+	Badges        []string // 旧版合并列兼容：住宅代理 / 代理商网段 / 非ISP子段 / ISP段托管 / 隐私中继 / Tor / 代理 / 疑似代理 / 滥用举报 / 单源高分 / 高危滥用 / Bogon
 }
 
 type cachedIPProfile struct {
@@ -144,6 +149,48 @@ func init() {
 		ColumnName: "接入用途",
 		Category:   "Risk",
 		Detect:     detectIPUsage,
+	})
+	Register(PlatformDef{
+		ID:         "ip_subnet",
+		ColumnName: "网段特征",
+		Category:   "Risk",
+		Detect:     detectIPSubnet,
+	})
+	Register(PlatformDef{
+		ID:         "ip_anon",
+		ColumnName: "匿名属性",
+		Category:   "Risk",
+		Detect:     detectIPAnon,
+	})
+	Register(PlatformDef{
+		ID:         "ip_abuse",
+		ColumnName: "滥用信号",
+		Category:   "Risk",
+		Detect:     detectIPAbuse,
+	})
+	Register(PlatformDef{
+		ID:         "ip_coverage",
+		ColumnName: "核验覆盖",
+		Category:   "Risk",
+		Detect:     detectIPCoverage,
+	})
+	Register(PlatformDef{
+		ID:         "ip_pure_score",
+		ColumnName: "IPPure分",
+		Category:   "Risk",
+		Detect:     detectIPPureScore,
+	})
+	Register(PlatformDef{
+		ID:         "ip_scam_score",
+		ColumnName: "Scam分",
+		Category:   "Risk",
+		Detect:     detectIPScamScore,
+	})
+	Register(PlatformDef{
+		ID:         "ip_asn",
+		ColumnName: "ASN/机构",
+		Category:   "Risk",
+		Detect:     detectIPASN,
 	})
 	Register(PlatformDef{
 		ID:         "ip_badges",
@@ -275,7 +322,7 @@ var (
 		"akari", "kurun", "ceranetworks", "packethub", "m247", "tzulo", "datapacket",
 		"kamatera", "upcloud", "scaleway", "ionos", "frantech", "buyvm", "spartan host",
 		"equinix", "coresite", "onedata", "hivelocity", "latitude.sh", "velia.net",
-		"ipxo", "cogent", "hurricane electric", "gthost", "greencloud",
+		"ipxo", "cogent", "hurricane electric", "gthost", "greencloud", "datacamp",
 	}
 	// rDNS 反向域名中的典型家宽接入特征（三层证据之反向解析层）
 	rdnsResidentialTokens = []string{
@@ -291,7 +338,7 @@ var (
 	}
 	// 常见代理转租/IP经纪关键词（辅助识别「代理商网段」）
 	resellerKeywords = []string{
-		"ipxo", "proxy", "vpn", "datacamp", "oxylabs", "bright data", "luminati",
+		"ipxo", "proxy", "vpn", "oxylabs", "bright data", "luminati",
 		"smartproxy", "netnut", "soax", "iproyal", "geonode", "packetstream",
 	}
 	nonProfitOrPublicKeywords = []string{
@@ -425,7 +472,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 							// 必须有真实的归属判定依据（登记国 / 广播标记 / CDN / 公共 DNS）才长期留存。
 							// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
 							hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
-								p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS ||
+								isInfraProfile(p) ||
 								publicDNSIPs[p.IP] || cdnASNs[p.ASN] != ""
 							if !hasAnySource || !hasAttrEvidence {
 								// 超时或缺少归属依据的半残画像不长期留存，同出口后续节点在限流窗口恢复后可重新拿到真值。
@@ -1305,11 +1352,15 @@ func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (count
 	return chosen.country, chosen.netname, chosen.descr
 }
 
-// EvaluateCleanIPModel 按照 CleanIP 规则计算核心归属、主要类型与 IP 标签
+// EvaluateCleanIPModel 计算正交多维出口 IP 分类（单列单义，方便 Excel 直接下拉筛选）
 func EvaluateCleanIPModel(p *IPProfile) {
 	if p == nil {
 		return
 	}
+
+	validCov, totalCov, generalCov := riskCoverageCounts(p)
+	p.CoverageValid = validCov
+	p.CoverageTotal = totalCov
 
 	isBogon := checkIsBogon(p.IP)
 	if isBogon {
@@ -1322,29 +1373,39 @@ func EvaluateCleanIPModel(p *IPProfile) {
 
 	// -------------------------------------------------------------------------
 	// 第一步：识别特殊基础设施（公共 DNS 与 CDN）
-	// CleanIP 规则：CDN 与公共 DNS 单列归属，不据登记国差异判原生或广播
+	// 核心归属记「不适用」（Anycast 基础设施不比较登记国），接入用途单列「公共DNS」/「CDN」，消除双写。
 	// -------------------------------------------------------------------------
 	if publicDNSIPs[p.IP] {
-		p.Attribution = AttrPublicDNS
+		p.Attribution = AttrNA
 		p.PrimaryType = TypePublicDNS
+		p.SubnetFeature = "正常"
+		p.AnonLabel = "无"
+		p.AbuseLabel = "无"
 		return
 	}
 
 	isCDN, isPrivacyRelay := checkCDNAndRelay(p, allText)
 	if isCDN {
-		p.Attribution = AttrCDN
+		p.Attribution = AttrNA
 		p.PrimaryType = TypeCDN
+		p.SubnetFeature = "正常"
 		if isPrivacyRelay {
+			p.AnonLabel = "隐私中继"
 			p.Badges = appendUnique(p.Badges, "隐私中继")
+		} else {
+			p.AnonLabel = "无"
 		}
+		p.AbuseLabel = "无"
 		return
 	}
 
 	// -------------------------------------------------------------------------
-	// 第二步：判定核心归属（原生 IP vs 广播 IP vs 未知）
-	// CleanIP 规则：比较 RIR IP段登记国 与 当前定位国；一致为原生，不同为广播，资料缺失保留未知
+	// 第二步：判定核心归属（Bogon / 原生 / 广播 / 未知）
+	// 路由合法性（Bogon）属于归属层，不污染滥用信号列。
 	// -------------------------------------------------------------------------
-	if p.LandingCountry != "" && p.WHOISCountry != "" {
+	if isBogon {
+		p.Attribution = AttrBogon
+	} else if p.LandingCountry != "" && p.WHOISCountry != "" {
 		if strings.EqualFold(p.LandingCountry, p.WHOISCountry) {
 			p.Attribution = AttrNative
 		} else {
@@ -1361,11 +1422,7 @@ func EvaluateCleanIPModel(p *IPProfile) {
 	}
 
 	// -------------------------------------------------------------------------
-	// 第三步：三层证据判定主要 IP 类型（ASN类型 + 网段登记机构 + 逐地址用途与rDNS）
-	// CleanIP 规则：
-	//   - 区分 住宅 IP、移动网络 IP、机房 IP、企业 IP、教育 IP、政府 IP
-	//   - 若 ASN 是运营商 ISP，但实际用途为机房托管（所谓静态ISP代理），按实际用途判「机房 IP」并标「ISP段托管」
-	//   - 若 ASN 是运营商 ISP 且未进机房，但网段登记给第三方非运营商公司，保留「住宅 IP」并标「代理商网段」
+	// 第三步：三层证据判定接入用途 + 网段特征（两者独立成列）
 	// -------------------------------------------------------------------------
 	asnIsCarrier := knownCarrierISPASNs[p.ASN]
 	hasServerRDNS := containsAnyLabelToken(p.ReverseDNS, rdnsServerTokens)
@@ -1377,39 +1434,48 @@ func EvaluateCleanIPModel(p *IPProfile) {
 	switch {
 	case isGov && !p.RawHosting:
 		p.PrimaryType = TypeGovernment
+		p.SubnetFeature = "正常"
 
 	case isEdu && !p.RawHosting:
 		p.PrimaryType = TypeEducation
+		p.SubnetFeature = "正常"
 
 	case p.RawHosting || hasServerRDNS || orgHasHosting:
 		p.PrimaryType = TypeHosting
-		// 检测「运营商网段托管服务器 / 伪静态家宽」分歧（CleanIP /residential-ip-check Q2 & Q5）
+		// 检测「运营商网段托管服务器 / 伪静态家宽」分歧
 		if asnIsCarrier || p.RawRes {
+			p.SubnetFeature = "ISP段托管"
 			p.Badges = appendUnique(p.Badges, "ISP段托管")
+		} else {
+			p.SubnetFeature = "正常"
 		}
 
 	case p.RawMobile:
 		p.PrimaryType = TypeMobile
+		p.SubnetFeature = "正常"
 
 	case p.RawRes || asnIsCarrier || hasResRDNS:
 		p.PrimaryType = TypeResidential
 		// 检测运营商 ASN 下划拨给第三方组织的子网（非营利/学术/公共机构标「非ISP子段」，其余标「代理商网段」）
 		if badge := detectThirdPartySubnetOrg(p); badge != "" {
+			p.SubnetFeature = badge
 			p.Badges = appendUnique(p.Badges, badge)
+		} else {
+			p.SubnetFeature = "正常"
 		}
 
 	case p.HasIPAPI && !p.RawHosting && (p.OrgName != "" || p.ASOrg != ""):
 		p.PrimaryType = TypeBusiness
+		p.SubnetFeature = "正常"
 
 	default:
-		// 缺少任何正面用途证据（如 ip-api 被共享出口 429 限流、仅剩无国家码 WHOIS 或 ipinfo 组织名）时保留未知，
-		// 绝不能把「没查到」默认报成「机房 IP」。
+		// 缺少正面用途证据时保留未知，绝不把「没查到」默认报成「机房」。
 		p.PrimaryType = TypeUnknown
+		p.SubnetFeature = "未知"
 	}
 
 	// -------------------------------------------------------------------------
-	// 第四步：评估匿名出口与风险 IP 标签（不改变主要类型，独立成列展示）
-	// 区分一手/实证信号（Tor 官方表、SFS 举报频次、Scamalytics）与单源推断信号（孤立 ip-api proxy、孤立 ippure 高分）。
+	// 第四步：拆分匿名属性与滥用信号（互不污染：欺诈分绝不推导代理，泛化「代理」不进新匿名列）
 	// -------------------------------------------------------------------------
 	ippureFraud := p.FraudScore
 	scamFraud := -1
@@ -1419,38 +1485,62 @@ func EvaluateCleanIPModel(p *IPProfile) {
 	sfsHit := p.HasStopForumSpam && p.SFSAppears && p.SFSFrequency >= 3
 	sfsHighAbuse := p.HasStopForumSpam && p.SFSAppears && p.SFSFrequency >= 20
 	hasResellerText := containsAnyWordToken(allText, resellerKeywords)
-	hasHighFraud := ippureFraud >= 75 || scamFraud >= 75
+	corroboratedResProxy := hasResellerText || (p.RawProxy && (sfsHit || ippureFraud >= 40 || scamFraud >= 40))
 
 	isTor := p.InTorList || p.SFSTorExit ||
 		strings.Contains(allText, "tor-exit") || strings.Contains(allText, "torproject") ||
 		strings.HasPrefix(p.ReverseDNS, "tor-")
-	if isTor {
+
+	switch {
+	case isTor:
+		p.AnonLabel = "Tor"
 		p.Badges = appendUnique(p.Badges, "Tor")
-	} else if isPrivacyRelay {
+	case isPrivacyRelay:
+		p.AnonLabel = "隐私中继"
 		p.Badges = appendUnique(p.Badges, "隐私中继")
-	} else if p.PrimaryType == TypeResidential || p.PrimaryType == TypeMobile {
-		// 住宅/移动线路：商业代理商词条、高欺诈分或经交叉印证的 ip-api proxy 才判「住宅代理」；
-		// 孤立 ip-api proxy=true（实证跨源附和率仅 ~38%）降级为「疑似代理」。
-		if hasResellerText || hasHighFraud || (p.RawProxy && (sfsHit || ippureFraud >= 40 || scamFraud >= 40)) {
-			p.Badges = appendUnique(p.Badges, "住宅代理")
-		} else if p.RawProxy {
+	case (p.PrimaryType == TypeResidential || p.PrimaryType == TypeMobile) && corroboratedResProxy:
+		p.AnonLabel = "住宅代理"
+		p.Badges = appendUnique(p.Badges, "住宅代理")
+	case p.RawProxy || hasResellerText:
+		p.AnonLabel = "疑似代理"
+		// 旧版 ip_badges 兼容列：交叉印证的 proxy / 明确代理商词条保持「代理」，孤立 ip-api proxy=true 降为「疑似代理」；
+		// 不再单凭 scamalytics>=75 或 ippure>=75 推导「代理」。
+		if hasResellerText || (p.RawProxy && (sfsHit || ippureFraud >= 50 || scamFraud >= 50)) {
+			p.Badges = appendUnique(p.Badges, "代理")
+		} else {
 			p.Badges = appendUnique(p.Badges, "疑似代理")
 		}
-	} else if scamFraud >= 75 || (p.RawProxy && (hasResellerText || sfsHit || ippureFraud >= 50 || scamFraud >= 50)) {
-		p.Badges = appendUnique(p.Badges, "代理")
-	} else if p.RawProxy {
-		p.Badges = appendUnique(p.Badges, "疑似代理")
+	default:
+		if generalCov >= 2 {
+			p.AnonLabel = "无"
+		} else {
+			p.AnonLabel = "未核全"
+		}
 	}
 
-	// 滥用/欺诈等级：Scamalytics >=85、SFS 高频举报（>=20）或经交叉印证的 ippure >=85 才标「高危滥用」；
-	// 单独 3<=freq<20 标「滥用举报」；孤立 ippure >=85（可能含子段回退推断）标「高欺诈分」。
+	// 滥用信号：高频举报（>=20）或两源印证（如高分+次高分 / 高分+SFS 举报）才标「高危滥用」；
+	// 单独 3<=freq<20 标「滥用举报」；仅单一来源高分（>=85）标「单源高分」。
+	corroboratedHighAbuse := sfsHighAbuse ||
+		(ippureFraud >= 75 && scamFraud >= 50) ||
+		(scamFraud >= 75 && ippureFraud >= 50) ||
+		((ippureFraud >= 75 || scamFraud >= 75) && sfsHit)
+
 	switch {
-	case scamFraud >= 85 || sfsHighAbuse || (ippureFraud >= 85 && (scamFraud >= 50 || sfsHit || p.RawProxy)):
+	case corroboratedHighAbuse:
+		p.AbuseLabel = "高危滥用"
 		p.Badges = appendUnique(p.Badges, "高危滥用")
 	case sfsHit:
+		p.AbuseLabel = "滥用举报"
 		p.Badges = appendUnique(p.Badges, "滥用举报")
-	case ippureFraud >= 85:
-		p.Badges = appendUnique(p.Badges, "高欺诈分")
+	case ippureFraud >= 85 || scamFraud >= 85:
+		p.AbuseLabel = "单源高分"
+		p.Badges = appendUnique(p.Badges, "单源高分")
+	default:
+		if generalCov >= 2 {
+			p.AbuseLabel = "无"
+		} else {
+			p.AbuseLabel = "未核全"
+		}
 	}
 }
 
@@ -1687,6 +1777,197 @@ func detectIPUsage(ctx context.Context, env *SharedEnv) Result {
 	return Result{RawValue: prof.PrimaryType}
 }
 
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// riskCoverageCounts 按协议族动态计算风险源覆盖率（IPv4 满分 5，IPv6 不含 ippure 与 torlist 默认满分 3）。
+// general 仅统计通用代理/欺诈/滥用源（不含 torlist），防止单独的 torlist(hit=false) 凑数判成「无」。
+func riskCoverageCounts(p *IPProfile) (valid, total, general int) {
+	isIPv6 := false
+	if addr, err := netip.ParseAddr(strings.TrimSpace(p.IP)); err == nil {
+		isIPv6 = addr.Unmap().Is6()
+	}
+	hasPure := p.FraudScore >= 0
+	hasScam := p.HasScamalytics && p.ScamalyticsScore >= 0 && p.ScamalyticsScore <= 100
+	hasAPI := p.HasIPAPIRisk
+	hasSFS := p.HasStopForumSpam
+	hasTor := p.HasTorList
+	general = boolToInt(hasPure) + boolToInt(hasScam) + boolToInt(hasAPI) + boolToInt(hasSFS)
+	valid = general + boolToInt(hasTor)
+	if isIPv6 {
+		total = 3 + boolToInt(hasPure) + boolToInt(hasTor)
+	} else {
+		total = 5
+	}
+	return valid, total, general
+}
+
+func isInfraProfile(p *IPProfile) bool {
+	return p.PrimaryType == TypeCDN || p.PrimaryType == TypePublicDNS
+}
+
+func profileUnavailable(prof *IPProfile) bool {
+	return prof == nil || prof.Attribution == "" || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0)
+}
+
+func detectIPSubnet(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof != nil && prof.SourceConflict {
+		return Result{RawValue: "未知", Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法确认网段特征"}
+	}
+	if profileUnavailable(prof) {
+		return Result{RawValue: "-", Err: errIPIntelUnavailable}
+	}
+	val := prof.SubnetFeature
+	if val == "" {
+		val = "未知"
+	}
+	return Result{RawValue: val}
+}
+
+func detectIPAnon(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof != nil && prof.SourceConflict {
+		return Result{RawValue: "-", Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法确认匿名属性"}
+	}
+	if profileUnavailable(prof) {
+		return Result{RawValue: "-", Err: errIPIntelUnavailable}
+	}
+	_, ev := riskEvidence(prof)
+	_, _, general := riskCoverageCounts(prof)
+	val := prof.AnonLabel
+	if val == "" {
+		if general >= 2 {
+			val = "无"
+		} else {
+			val = "未核全"
+		}
+	}
+	switch val {
+	case "Tor", "隐私中继", "住宅代理", "疑似代理":
+		if ev == "" {
+			ev = "heuristic"
+		}
+		return Result{RawValue: val, Reason: "anon_signal", Evidence: ev}
+	case "无":
+		if isInfraProfile(prof) {
+			return Result{RawValue: "无", Reason: "infra_exempt", Evidence: "基础设施单列（未叠加代理标签）: " + ev}
+		}
+		return Result{RawValue: "无", Reason: "risk_clear", Evidence: "风险源确认无命中: " + ev}
+	default:
+		reason := "risk_partial"
+		if general == 0 {
+			reason = "risk_source_missing"
+		}
+		msg := fmt.Sprintf("通用风险源不足（%d/2），暂不判「无」", general)
+		if ev != "" {
+			msg += ": " + ev
+		}
+		return Result{RawValue: "未核全", Reason: reason, Evidence: msg}
+	}
+}
+
+func detectIPAbuse(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof != nil && prof.SourceConflict {
+		return Result{RawValue: "-", Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法确认滥用信号"}
+	}
+	if profileUnavailable(prof) {
+		return Result{RawValue: "-", Err: errIPIntelUnavailable}
+	}
+	_, ev := riskEvidence(prof)
+	_, _, general := riskCoverageCounts(prof)
+	val := prof.AbuseLabel
+	if val == "" {
+		if general >= 2 {
+			val = "无"
+		} else {
+			val = "未核全"
+		}
+	}
+	switch val {
+	case "高危滥用", "滥用举报", "单源高分":
+		return Result{RawValue: val, Reason: "abuse_signal", Evidence: ev}
+	case "无":
+		if isInfraProfile(prof) {
+			hasAny := prof.FraudScore >= 0 || (prof.HasScamalytics && prof.ScamalyticsScore >= 0 && prof.ScamalyticsScore <= 100) || prof.HasIPAPIRisk || prof.HasStopForumSpam
+			hasFlagged := prof.FraudScore >= 85 || (prof.HasScamalytics && prof.ScamalyticsScore >= 85) || (prof.HasStopForumSpam && prof.SFSAppears && prof.SFSFrequency >= 3) || prof.RawProxy
+			if hasFlagged || !hasAny {
+				return Result{RawValue: "无", Reason: "infra_exempt", Evidence: "基础设施单列（未叠加滥用标签）: " + ev}
+			}
+		}
+		return Result{RawValue: "无", Reason: "risk_clear", Evidence: "风险源确认无命中: " + ev}
+	default:
+		reason := "risk_partial"
+		if general == 0 {
+			reason = "risk_source_missing"
+		}
+		msg := fmt.Sprintf("通用风险源不足（%d/2），暂不判「无」", general)
+		if ev != "" {
+			msg += ": " + ev
+		}
+		return Result{RawValue: "未核全", Reason: reason, Evidence: msg}
+	}
+}
+
+func detectIPCoverage(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof != nil && prof.SourceConflict {
+		return Result{RawValue: "-", Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法统计覆盖"}
+	}
+	if profileUnavailable(prof) {
+		return Result{RawValue: "-", Err: errIPIntelUnavailable}
+	}
+	valid, total, _ := riskCoverageCounts(prof)
+	_, ev := riskEvidence(prof)
+	return Result{RawValue: fmt.Sprintf("%d/%d源", valid, total), Evidence: ev}
+}
+
+func detectIPPureScore(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" || prof.FraudScore < 0 {
+		return Result{RawValue: "", AllowEmpty: true}
+	}
+	return Result{RawValue: strconv.Itoa(prof.FraudScore), AllowEmpty: true, Evidence: fmt.Sprintf("ippure(fraud=%d)", prof.FraudScore)}
+}
+
+func detectIPScamScore(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" ||
+		!prof.HasScamalytics || prof.ScamalyticsScore < 0 || prof.ScamalyticsScore > 100 {
+		return Result{RawValue: "", AllowEmpty: true}
+	}
+	return Result{RawValue: strconv.Itoa(prof.ScamalyticsScore), AllowEmpty: true, Evidence: fmt.Sprintf("scamalytics(fraud=%d)", prof.ScamalyticsScore)}
+}
+
+func detectIPASN(ctx context.Context, env *SharedEnv) Result {
+	prof := env.getOrFetchIPProfile(ctx)
+	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" {
+		return Result{RawValue: "", AllowEmpty: true}
+	}
+	org := strings.TrimSpace(prof.ASOrg)
+	if org == "" {
+		org = strings.TrimSpace(prof.ISPName)
+	}
+	if org == "" {
+		org = strings.TrimSpace(prof.OrgName)
+	}
+	switch {
+	case prof.ASN > 0 && org != "":
+		return Result{RawValue: fmt.Sprintf("AS%d %s", prof.ASN, org), AllowEmpty: true}
+	case prof.ASN > 0:
+		return Result{RawValue: fmt.Sprintf("AS%d", prof.ASN), AllowEmpty: true}
+	case org != "":
+		return Result{RawValue: org, AllowEmpty: true}
+	default:
+		return Result{RawValue: "", AllowEmpty: true}
+	}
+}
+
 // riskEvidence 返回是否存在正面风险字段或基础设施依据，以及可读的分源证据与计票摘要（供 -debug trace 审计）。
 // 只有通用风险源（ippure / scamalytics / ip-api / stopforumspam）、torlist 命中或基础设施归属才能确认状态；
 // 单独的 torlist(hit=false) 不足以证明「无代理/无滥用」，仍返回 false 保持「-」。
@@ -1734,10 +2015,10 @@ func riskEvidence(p *IPProfile) (bool, string) {
 			flagged++
 		}
 	}
-	isInfra := p.Attribution == AttrCDN || p.Attribution == AttrPublicDNS
-	if p.Attribution == AttrCDN {
+	isInfra := isInfraProfile(p)
+	if p.PrimaryType == TypeCDN {
 		parts = append(parts, "infra(CDN)")
-	} else if p.Attribution == AttrPublicDNS {
+	} else if p.PrimaryType == TypePublicDNS {
 		parts = append(parts, "infra(PublicDNS)")
 	}
 	totalSources := generalSources
@@ -1765,21 +2046,19 @@ func detectIPBadges(ctx context.Context, env *SharedEnv) Result {
 	if prof != nil && prof.SourceConflict {
 		return Result{RawValue: "-", Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法确认归属"}
 	}
-	if prof == nil || prof.Attribution == "" || prof.Attribution == "-" || (prof.IP == "" && prof.ASN == 0) {
+	if profileUnavailable(prof) {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
 	hasEv, ev := riskEvidence(prof)
 	if len(prof.Badges) == 0 {
 		if !hasEv {
-			// 风险字段全部缺失/失败/限流（或仅有 torlist(hit=false)）时输出「-」（未确认），不得把「没查到」报成「无」；
-			// 不返回伪 DeadlineExceeded，避免 detectWithRetry 对已达上限的共享出口做无谓重试。
 			msg := "无可用风险字段（ippure fraudScore / scamalytics / ip-api proxy / stopforumspam / torlist 缺失）"
 			if ev != "" {
 				msg += ": " + ev
 			}
 			return Result{RawValue: "-", Reason: "risk_source_missing", Evidence: msg}
 		}
-		isInfra := prof.Attribution == AttrCDN || prof.Attribution == AttrPublicDNS
+		isInfra := isInfraProfile(prof)
 		hasAnyRiskSignal := prof.FraudScore >= 0 ||
 			(prof.HasScamalytics && prof.ScamalyticsScore >= 0 && prof.ScamalyticsScore <= 100) ||
 			prof.HasIPAPIRisk || prof.HasStopForumSpam

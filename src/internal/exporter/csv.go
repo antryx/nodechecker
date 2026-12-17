@@ -79,7 +79,7 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		}
 	}
 
-	// 风险/归属类（核心归属、接入用途、IP标签）固定排在「地区」右侧，
+	// 风险/归属类（核心归属、接入用途、网段特征、匿名属性、滥用信号、核验覆盖等）固定排在「地区」右侧，
 	// 其余媒体解锁列保持配置顺序（Go 的 init 按文件名执行，注册顺序不等于用户意图顺序）
 	var riskPlatforms, mediaPlatforms []unlock.PlatformDef
 	seenPID := make(map[string]struct{}, len(cfg.Unlock.Platforms))
@@ -152,7 +152,11 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			// 注意：只有 !Alive 才代表「没测」。地区识别失败但节点存活时，解锁结果是真跑出来的，
 			// 这里若一并填 -，等于把已经拿到的结论丢掉（此前就存在 formatRegion(rep.Region)=="-" 的额外条件）。
 			if !rep.Alive {
-				row = append(row, "-")
+				if p.ID == "ip_pure_score" || p.ID == "ip_scam_score" || p.ID == "ip_asn" {
+					row = append(row, "")
+				} else {
+					row = append(row, "-")
+				}
 				continue
 			}
 			res, exists := rep.Unlocks[p.ID]

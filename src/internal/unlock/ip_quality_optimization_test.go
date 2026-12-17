@@ -74,8 +74,8 @@ func TestScamalyticsSeparatedFromIPPure(t *testing.T) {
 			t.Fatalf("expected both scores preserved, got %+v", p)
 		}
 		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
-		if res.RawValue != "高欺诈分" {
-			t.Fatalf("solo IPPure 92 contradicted by Scamalytics 0 should be 高欺诈分, got %+v", res)
+		if res.RawValue != "单源高分" {
+			t.Fatalf("solo IPPure 92 contradicted by Scamalytics 0 should be 单源高分, got %+v", res)
 		}
 		if !strings.Contains(res.Evidence, "ippure(fraud=92)") || !strings.Contains(res.Evidence, "scamalytics(fraud=0)") || !strings.Contains(res.Evidence, "sources=2, flagged=1") {
 			t.Fatalf("unexpected evidence: %q", res.Evidence)
@@ -120,12 +120,12 @@ func TestRiskBadgeCorroborationAndAbuseSemantics(t *testing.T) {
 			wantEvSub: "sources=3, flagged=1",
 		},
 		{
-			name: "solo_ippure_92_labeled_high_fraud_score",
+			name: "solo_ippure_92_labeled_single_source_high_score",
 			prof: IPProfile{
 				IP: "203.0.113.50", LandingCountry: "US", WHOISCountry: "US",
 				HasIPPure: true, HasIPAPI: true, HasWHOIS: true, RawHosting: true, FraudScore: 92,
 			},
-			wantBadge: "高欺诈分",
+			wantBadge: "单源高分",
 			wantEvSub: "ippure(fraud=92)",
 		},
 		{
@@ -139,13 +139,13 @@ func TestRiskBadgeCorroborationAndAbuseSemantics(t *testing.T) {
 			wantEvSub: "stopforumspam(appears=true,freq=5)",
 		},
 		{
-			name: "solo_scamalytics_90_labeled_proxy_and_high_abuse",
+			name: "solo_scamalytics_90_no_proxy_labeled_single_source_high_score",
 			prof: IPProfile{
 				IP: "203.0.113.52", LandingCountry: "US", WHOISCountry: "US",
 				HasWHOIS: true, HasIPAPI: true, RawHosting: true, FraudScore: -1,
 				HasScamalytics: true, ScamalyticsScore: 90,
 			},
-			wantBadge: "代理/高危滥用",
+			wantBadge: "单源高分",
 			wantEvSub: "scamalytics(fraud=90)",
 		},
 		{
@@ -380,4 +380,157 @@ func TestStopForumSpamAndTorExitListFetching(t *testing.T) {
 			t.Fatalf("expected infra_exempt with sfs evidence, got %+v", res)
 		}
 	})
+}
+
+func TestOrthogonalIPColumnsAndAuditOutputs(t *testing.T) {
+	cases := []struct {
+		name     string
+		prof     IPProfile
+		wantAttr string
+		wantType string
+		wantSub  string
+		wantAnon string
+		wantAbu  string
+		wantCov  string
+		wantPure string
+		wantScam string
+		wantASN  string
+	}{
+		{
+			name: "clean_ipv4_full_5_of_5",
+			prof: IPProfile{
+				IP: "111.252.182.128", LandingCountry: "TW", WHOISCountry: "TW",
+				ASN: 3462, ASOrg: "Chunghwa Telecom", ISPName: "Chunghwa Telecom", OrgName: "Chunghwa Telecom",
+				HasIPPure: true, FraudScore: 0,
+				HasScamalytics: true, ScamalyticsScore: 0,
+				HasIPAPI: true, HasIPAPIRisk: true, RawRes: true,
+				HasStopForumSpam: true, SFSAppears: false, SFSFrequency: 0,
+				HasTorList: true, InTorList: false,
+			},
+			wantAttr: "原生", wantType: "住宅", wantSub: "正常",
+			wantAnon: "无", wantAbu: "无", wantCov: "5/5源",
+			wantPure: "0", wantScam: "0", wantASN: "AS3462 Chunghwa Telecom",
+		},
+		{
+			name: "datacamp_limited_classified_as_hosting_not_unknown_or_reseller",
+			prof: IPProfile{
+				IP: "185.100.1.2", LandingCountry: "JP", WHOISCountry: "CZ",
+				ASN: 212238, ASOrg: "Datacamp Limited", ISPName: "Datacamp Limited", OrgName: "Datacamp Limited",
+				HasIPInfo: true, FraudScore: -1,
+			},
+			wantAttr: "广播", wantType: "机房", wantSub: "正常",
+			wantAnon: "未核全", wantAbu: "未核全", wantCov: "0/5源",
+			wantPure: "", wantScam: "", wantASN: "AS212238 Datacamp Limited",
+		},
+		{
+			name: "bogon_in_core_attribution_not_abuse",
+			prof: IPProfile{
+				IP: "10.0.0.5", LandingCountry: "US", WHOISCountry: "US", FraudScore: -1,
+			},
+			wantAttr: "Bogon", wantType: "未知", wantSub: "未知",
+			wantAnon: "未核全", wantAbu: "未核全", wantCov: "0/5源",
+		},
+		{
+			name: "cdn_warp_sets_na_and_privacy_relay",
+			prof: IPProfile{
+				IP: "104.28.15.2", LandingCountry: "SG", WHOISCountry: "US",
+				ASN: 13335, ASOrg: "Cloudflare, Inc.", OrgName: "Cloudflare WARP", FraudScore: -1,
+			},
+			wantAttr: "不适用", wantType: "CDN", wantSub: "正常",
+			wantAnon: "隐私中继", wantAbu: "无", wantCov: "0/5源",
+			wantASN: "AS13335 Cloudflare, Inc.",
+		},
+		{
+			name: "public_dns_sets_na_and_exempt",
+			prof: IPProfile{
+				IP: "8.8.8.8", LandingCountry: "JP", WHOISCountry: "US",
+				ASN: 15169, ASOrg: "Google LLC", FraudScore: -1,
+			},
+			wantAttr: "不适用", wantType: "公共DNS", wantSub: "正常",
+			wantAnon: "无", wantAbu: "无", wantCov: "0/5源",
+			wantASN: "AS15169 Google LLC",
+		},
+		{
+			name: "ipv4_torlist_miss_plus_one_general_stays_partial",
+			prof: IPProfile{
+				IP: "198.51.100.10", LandingCountry: "US", WHOISCountry: "US",
+				HasIPAPI: true, RawHosting: true, FraudScore: -1,
+				HasScamalytics: true, ScamalyticsScore: 0,
+				HasTorList: true, InTorList: false,
+			},
+			wantAttr: "原生", wantType: "机房", wantSub: "正常",
+			wantAnon: "未核全", wantAbu: "未核全", wantCov: "2/5源",
+			wantPure: "", wantScam: "0",
+		},
+		{
+			name: "ipv6_dynamic_denominator_3_two_general_clears",
+			prof: IPProfile{
+				IP: "2001:db8::1", LandingCountry: "DE", WHOISCountry: "DE",
+				HasIPAPI: true, RawHosting: true, FraudScore: -1,
+				HasScamalytics: true, ScamalyticsScore: 0,
+				HasStopForumSpam: true, SFSAppears: false, SFSFrequency: 0,
+			},
+			wantAttr: "原生", wantType: "机房", wantSub: "正常",
+			wantAnon: "无", wantAbu: "无", wantCov: "2/3源",
+			wantPure: "", wantScam: "0",
+		},
+		{
+			name: "ipv6_single_general_stays_partial",
+			prof: IPProfile{
+				IP: "2001:db8::2", LandingCountry: "DE", WHOISCountry: "DE",
+				HasIPAPI: true, RawHosting: true, FraudScore: -1,
+				HasScamalytics: true, ScamalyticsScore: 0,
+			},
+			wantAttr: "原生", wantType: "机房", wantSub: "正常",
+			wantAnon: "未核全", wantAbu: "未核全", wantCov: "1/3源",
+			wantPure: "", wantScam: "0",
+		},
+		{
+			name: "solo_scamalytics_90_only_single_source_high_score",
+			prof: IPProfile{
+				IP: "203.0.113.52", LandingCountry: "US", WHOISCountry: "US",
+				HasIPAPI: true, RawHosting: true, FraudScore: -1,
+				HasScamalytics: true, ScamalyticsScore: 90,
+			},
+			wantAttr: "原生", wantType: "机房", wantSub: "正常",
+			wantAnon: "未核全", wantAbu: "单源高分", wantCov: "1/5源",
+			wantPure: "", wantScam: "90",
+		},
+		{
+			name: "corroborated_scores_do_not_pollute_anonymity",
+			prof: IPProfile{
+				IP: "203.0.113.55", LandingCountry: "US", WHOISCountry: "US",
+				HasIPPure: true, FraudScore: 80,
+				HasScamalytics: true, ScamalyticsScore: 55,
+				HasIPAPI: true, RawHosting: true,
+			},
+			wantAttr: "原生", wantType: "机房", wantSub: "正常",
+			wantAnon: "无", wantAbu: "高危滥用", wantCov: "2/5源",
+			wantPure: "80", wantScam: "55",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.prof
+			EvaluateCleanIPModel(&p)
+			env := &SharedEnv{ipProfileData: &p}
+			ctx := context.Background()
+			check := func(col string, fn Detector, want string) {
+				got := fn(ctx, env).FormatCellWithRegion("√", "×", false)
+				if got != want {
+					t.Errorf("%s = %q, want %q", col, got, want)
+				}
+			}
+			check("核心归属", detectIPNative, tc.wantAttr)
+			check("接入用途", detectIPUsage, tc.wantType)
+			check("网段特征", detectIPSubnet, tc.wantSub)
+			check("匿名属性", detectIPAnon, tc.wantAnon)
+			check("滥用信号", detectIPAbuse, tc.wantAbu)
+			check("核验覆盖", detectIPCoverage, tc.wantCov)
+			check("IPPure分", detectIPPureScore, tc.wantPure)
+			check("Scam分", detectIPScamScore, tc.wantScam)
+			check("ASN/机构", detectIPASN, tc.wantASN)
+		})
+	}
 }
