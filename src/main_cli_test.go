@@ -31,6 +31,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 		subs:        []string{" https://cli.example/one, ,https://cli.example/two ", "https://cli.example/three?token=a,b"},
 		output:      "cli.csv",
 		concurrent:  24,
+		nodeTimeout: -1,
 		noSpeed:     true,
 		noUnlock:    true,
 		noPreflight: true,
@@ -70,7 +71,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 	cfg = config.DefaultConfig()
 	cfg.Unlock.Enabled = false
 	cfg.Unlock.Platforms = []string{"netflix", "disney"}
-	applyCLIOverrides(cfg, cliOverrides{platforms: " Netflix ,, gemini "})
+	applyCLIOverrides(cfg, cliOverrides{platforms: " Netflix ,, gemini ", nodeTimeout: -1})
 	if !cfg.Unlock.Enabled {
 		t.Errorf("-platforms should enable unlock: %+v", cfg.Unlock)
 	}
@@ -80,10 +81,13 @@ func TestApplyCLIOverrides(t *testing.T) {
 	if !cfg.Network.Preflight {
 		t.Error("preflight should stay enabled when -no-preflight is not given")
 	}
+	if cfg.Network.NodeTimeoutSec != config.DefaultConfig().Network.NodeTimeoutSec {
+		t.Errorf("nodeTimeout=-1 should keep default budget, got %d", cfg.Network.NodeTimeoutSec)
+	}
 
 	// -no-unlock 仍然优先于 -platforms：平台列表被覆盖，但解锁检测保持关闭。
 	cfg = config.DefaultConfig()
-	applyCLIOverrides(cfg, cliOverrides{platforms: "netflix", noUnlock: true})
+	applyCLIOverrides(cfg, cliOverrides{platforms: "netflix", noUnlock: true, nodeTimeout: -1})
 	if cfg.Unlock.Enabled {
 		t.Error("-no-unlock should take precedence over -platforms")
 	}

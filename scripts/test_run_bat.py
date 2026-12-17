@@ -19,14 +19,13 @@ class RunBatSafetyTest(unittest.TestCase):
     def test_disable_delayed_expansion_by_default_and_balanced(self):
         self.assertIn("setlocal EnableExtensions DisableDelayedExpansion", self.lines)
         enable_count = sum(1 for ln in self.lines if ln.strip().lower() == "setlocal enabledelayedexpansion")
-        end_count = sum(1 for ln in self.lines if ln.strip().lower() == "endlocal")
-        # Each temporary EnableDelayedExpansion scope must be matched by endlocal
-        # (the run_error branch exits its scope explicitly before goto).
-        self.assertEqual(end_count, enable_count + 1)
+        end_count = sum(1 for ln in self.lines if re.search(r"(?i)(?:^|&|\bdo\s+)\s*endlocal\b", ln))
+        # Each temporary EnableDelayedExpansion scope must be matched 1:1 by endlocal.
+        self.assertEqual(end_count, enable_count)
 
     def test_no_unquoted_positional_or_args_expansions(self):
         bad_echo = re.compile(r"(?i)^\s*echo\b.*%(?:~[a-z]*\d|ARGS%|CFG%)")
-        bad_nested_set = re.compile(r'(?i)^\s*set\s+"ARGS=.*%~f1')
+        bad_nested_set = re.compile(r'(?i)^\s*set\s+"(?:CMD_)?ARGS=.*%~[a-z]*\d')
         for lineno, line in enumerate(self.lines, 1):
             self.assertIsNone(bad_echo.search(line), f"run.bat:{lineno} unescaped echo: {line}")
             self.assertIsNone(bad_nested_set.search(line), f"run.bat:{lineno} broken quote in set ARGS: {line}")

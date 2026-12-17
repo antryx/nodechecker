@@ -135,9 +135,18 @@ func computeSpeedPipeCap(cfg *config.Config) int {
 	speedConcurrent := max(cfg.Network.SpeedConcurrent, 1)
 	probeWorkers := baseConcurrent
 	if baseConcurrent >= 4 {
-		probeWorkers = min(baseConcurrent*3, 36)
+		// 先限幅再乘，避免超大 concurrent 导致有符号整数回绕为负数。
+		probeWorkers = min(baseConcurrent, 12) * 3
 	}
-	pipeCap := baseConcurrent + max(speedConcurrent*2, 4)
+	// 超过 probeWorkers 上限的管道容量不会再收紧限制，直接短路避免加法/乘法回绕。
+	if baseConcurrent >= probeWorkers {
+		return 0
+	}
+	speedRoom := max(min(speedConcurrent, probeWorkers)*2, 4)
+	if speedRoom >= probeWorkers-baseConcurrent {
+		return 0
+	}
+	pipeCap := baseConcurrent + speedRoom
 	if probeWorkers > pipeCap {
 		return pipeCap
 	}
@@ -161,8 +170,8 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 	probeWorkers := baseConcurrent
 	if baseConcurrent >= 4 {
 		// 冷启动探活阶段允许更高并发（默认 12 → 36），避免大量死节点占满并发位拖慢存活节点；
-		// 通过探活后的 RTT 采样 / 落地识别 / 解锁阶段仍严格受 heavySem（cap=concurrent）限制。
-		probeWorkers = min(baseConcurrent*3, 36)
+		// 先限幅再乘，防止极大 concurrent 整数回绕为负数导致 workerCount <= 0。
+		probeWorkers = min(baseConcurrent, 12) * 3
 	}
 	workerCount := min(probeWorkers, len(groups))
 	jobCh := make(chan int, len(groups))
@@ -430,7 +439,15 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		return deadReportKind(entry, err.Error(), "parse"), "", nil
 	}
 	defer pClient.Close()
-	budget := newNodeBudget(time.Duration(r.cfg.Network.NodeTimeoutSec) * time.Second)
+	var budgetTotal time.Duration
+	if r.cfg.Network.NodeTimeoutSec > 0 {
+		if r.cfg.Network.NodeTimeoutSec > config.MaxNodeTimeoutSec {
+			budgetTotal = time.Duration(config.MaxNodeTimeoutSec) * time.Second
+		} else {
+			budgetTotal = time.Duration(r.cfg.Network.NodeTimeoutSec) * time.Second
+		}
+	}
+	budget := newNodeBudget(budgetTotal)
 
 	rep = NodeReport{
 		Index:    entry.Index,
@@ -478,13 +495,13 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			rep.ErrorMsg = "单节点总预算耗尽（node_timeout_sec），延迟探测未完成"
 			rep.FailureKind = "budget"
 		}
-		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
-			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
-			return rep, attemptCountry, attemptUnlock
-		}
 		if (rep.Alive || rep.FailureKind == "budget") && budget.exhausted() {
 			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
 			budget.markTruncated(&rep, "延迟采样", tr, coldStart)
+			return rep, attemptCountry, attemptUnlock
+		}
+		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
+			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
 			return rep, attemptCountry, attemptUnlock
 		}
 	}

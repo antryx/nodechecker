@@ -137,13 +137,15 @@ func main() {
 		if path == "" {
 			path = cfgPath
 		}
+		var effectiveCfg *config.Config
 		errCount := printValidation(validate.ConfigWith(path, func(cfg *config.Config) {
 			applyCLIOverrides(cfg, overrides)
 			redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
+			effectiveCfg = cfg
 		}))
 		failedSubs := 0
 		if validateOnline {
-			failedSubs = probeSubscriptionsOnline(path, overrides)
+			failedSubs = probeSubscriptionsOnline(effectiveCfg)
 		} else {
 			fmt.Println("[提示] 本次只做静态检查，没有拉取订阅内容；加 -online 可实测订阅是否可用。")
 		}
@@ -170,6 +172,10 @@ func main() {
 	}
 
 	applyCLIOverrides(cfg, overrides)
+	if cfg.Network.NodeTimeoutSec > config.MaxNodeTimeoutSec {
+		fmt.Fprintf(os.Stderr, "[错误] network.node_timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒，0 表示不限制）\n", cfg.Network.NodeTimeoutSec, config.MaxNodeTimeoutSec)
+		os.Exit(1)
+	}
 	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 
 	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常
@@ -210,17 +216,20 @@ func main() {
 	}
 
 	// 每个来源独立保存节点日志；启动阶段 panic 和总览仍保存在运行目录。
-	sourceSinks := make([]*debuglog.Sink, len(groups))
-	for i, g := range groups {
-		indices := make([]int, 0, len(g.Entries))
-		for _, entry := range g.Entries {
-			indices = append(indices, entry.Index)
+	var sourceSinks []*debuglog.Sink
+	if sink.Enabled() {
+		sourceSinks = make([]*debuglog.Sink, len(groups))
+		for i, g := range groups {
+			indices := make([]int, 0, len(g.Entries))
+			for _, entry := range g.Entries {
+				indices = append(indices, entry.Index)
+			}
+			child, err := sink.AddSource(sourceLogName(g), indices)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[警告] 创建来源日志目录失败，改存运行目录: %v\n", err)
+			}
+			sourceSinks[i] = child
 		}
-		child, err := sink.AddSource(sourceLogName(g), indices)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "[警告] 创建来源日志目录失败，改存运行目录: %v\n", err)
-		}
-		sourceSinks[i] = child
 	}
 
 	var entries []parser.NodeEntry
@@ -240,6 +249,12 @@ func main() {
 	}
 
 	activePlatforms := unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.Platforms)
+	resolvedPlatforms := make(map[string]struct{}, len(activePlatforms))
+	for _, pid := range activePlatforms {
+		if def, ok := unlock.GetPlatform(pid); ok {
+			resolvedPlatforms[def.ID] = struct{}{}
+		}
+	}
 	fmt.Printf("[就绪] 共载入 %d 个节点（严格 1:1 模式：不去重、不丢弃，原样输出 %d 行）\n", len(entries), len(entries))
 	if len(groups) > 1 {
 		for i, g := range groups {
@@ -258,17 +273,22 @@ func main() {
 		cfg.Network.SpeedConcurrent,
 		cfg.Latency.PingCount,
 		cfg.SpeedTest.DownloadMB,
-		len(activePlatforms),
+		len(resolvedPlatforms),
 		nodeBudgetText(cfg.Network.NodeTimeoutSec),
 	)
 	features := make([]string, 0, 3)
 	if cfg.Advanced.Retry.Enabled {
-		features = append(features, fmt.Sprintf("失败重测(%d次)", max(cfg.Advanced.Retry.MaxAttempts, 1)))
+		maxAttempts := max(cfg.Advanced.Retry.MaxAttempts, 1)
+		if maxAttempts > 1 {
+			features = append(features, fmt.Sprintf("失败重测(最多%d次尝试/含首次)", maxAttempts))
+		} else {
+			features = append(features, "失败重测(仅1次尝试)")
+		}
 	}
 	if cfg.Advanced.CrashLog.Enabled {
 		features = append(features, "崩溃日志")
 	}
-	if cfg.Advanced.ProgressBar.Enabled && !noProgress {
+	if cfg.Advanced.ProgressBar.Enabled {
 		features = append(features, "实时进度条")
 	}
 	if debugMode {
@@ -303,18 +323,21 @@ func main() {
 		}
 	}
 
-	bar := progressbar.New(os.Stdout, len(entries), cfg.Advanced.ProgressBar.Enabled && !noProgress, cfg.Advanced.ProgressBar.UseColor && !noColor)
+	bar := progressbar.New(os.Stdout, len(entries), cfg.Advanced.ProgressBar.Enabled, cfg.Advanced.ProgressBar.UseColor)
 	bar.Start()
 	defer bar.Abort()
 
 	var printMu sync.Mutex
-	reports := runner.RunAll(ctx, entries, func(done, total int, rep tester.NodeReport) {
+	printedDone := 0
+	reports := runner.RunAll(ctx, entries, func(_, total int, rep tester.NodeReport) {
 		printMu.Lock()
 		defer printMu.Unlock()
+		printedDone++
+		done := printedDone
 
 		bar.Update(rep.Alive, rep.Retried, redact.Text(rep.Name))
 		// 进度条开启时，逐节点日志保持紧凑（详情看 CSV / 日志文件），避免刷屏把进度条顶走
-		compact := cfg.Advanced.ProgressBar.Enabled && !noProgress
+		compact := cfg.Advanced.ProgressBar.Enabled
 
 		retryMark := ""
 		if rep.Retried {
@@ -359,7 +382,8 @@ func main() {
 		}
 	})
 	bar.Finish()
-	printRunSummary(reports, time.Since(runStart))
+	wasCancelled := ctx.Err() != nil
+	printRunSummaryWithOptions(reports, time.Since(runStart), cfg.SpeedTest.Enabled)
 
 	// 大量失败节点时集中落盘一份明细，方便反馈与自查
 	if sink.Enabled() && cfg.Advanced.CrashLog.CaptureNodeError {
@@ -402,6 +426,10 @@ func main() {
 	}
 	exporter.PrintSplitSummary(splitRes)
 	closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+	if wasCancelled {
+		fmt.Fprintln(os.Stderr, "\n[已中止] 收到中断信号，已保存已完成的结果与日志，但整轮检测未完成。")
+		os.Exit(1)
+	}
 }
 
 // printTraceSelfCheck 在 -debug 运行结束前自检节点链路：每个被测节点都应该恰好留下一份。
@@ -469,7 +497,7 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 			continue
 		}
 		csvPath := ""
-		if splitRes != nil && i < len(splitRes.Files) {
+		if splitRes != nil && i < len(splitRes.Files) && splitRes.Files[i].Err == nil && splitRes.Files[i].Rows > 0 {
 			csvPath = redact.Text(splitRes.Files[i].Path)
 		}
 		summary := debuglog.Summary{Total: len(groups[i].Entries), CSVPath: csvPath}
@@ -529,10 +557,14 @@ func deadReasonBucket(r tester.NodeReport) string {
 }
 
 func printRunSummary(reports []tester.NodeReport, elapsed time.Duration) {
+	printRunSummaryWithOptions(reports, elapsed, true)
+}
+
+func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Duration, speedEnabled bool) {
 	if len(reports) == 0 {
 		return
 	}
-	alive, bwPos, zeroAlive, retried, truncated := 0, 0, 0, 0, 0
+	alive, bwPos, zeroAlive, retried, truncated, cancelled := 0, 0, 0, 0, 0, 0
 	deadBuckets := make(map[string]int)
 	for _, r := range reports {
 		if r.Retried {
@@ -550,10 +582,21 @@ func printRunSummary(reports []tester.NodeReport, elapsed time.Duration) {
 			}
 			continue
 		}
-		deadBuckets[deadReasonBucket(r)]++
+		if r.FailureKind == "cancelled" {
+			cancelled++
+		} else {
+			deadBuckets[deadReasonBucket(r)]++
+		}
 	}
-	dead := len(reports) - alive
-	fmt.Printf("[汇总] 共 %d 行：存活 %d（带宽>0 %d，零带宽 %d）、不可达 %d、重测 %d", len(reports), alive, bwPos, zeroAlive, dead, retried)
+	dead := len(reports) - alive - cancelled
+	if speedEnabled {
+		fmt.Printf("[汇总] 共 %d 行：存活 %d（带宽>0 %d，零带宽 %d）、不可达 %d、重测 %d", len(reports), alive, bwPos, zeroAlive, dead, retried)
+	} else {
+		fmt.Printf("[汇总] 共 %d 行：存活 %d（未测速）、不可达 %d、重测 %d", len(reports), alive, dead, retried)
+	}
+	if cancelled > 0 {
+		fmt.Printf("、已取消 %d", cancelled)
+	}
 	if truncated > 0 {
 		fmt.Printf("、预算截断 %d", truncated)
 	}
@@ -815,23 +858,38 @@ func looksLikeURLStart(s string) bool {
 
 // probeSubscriptionsOnline 实拉每个订阅，报告 HTTP 状态、体积与可解析节点数（-validate -online）。
 // 与运行时共用 parser 的拉取策略（超时/前置代理/UA/内网防护），所以结论就是运行时能看到的结果。
-func probeSubscriptionsOnline(cfgPath string, overrides cliOverrides) int {
-	cfg, err := config.Load(cfgPath)
-	if err != nil {
-		fmt.Printf("\n[在线校验] 配置加载失败，跳过在线校验: %v\n", err)
+func probeSubscriptionsOnline(cfg *config.Config) int {
+	if cfg == nil {
+		fmt.Println("\n[在线校验] 配置加载失败，跳过在线校验。")
 		return 1
 	}
-	cfg.Normalize()
-	applyCLIOverrides(cfg, overrides)
-	subs := cfg.Inputs.Subscriptions
+	subs := make([]string, 0, len(cfg.Inputs.Subscriptions))
+	for _, raw := range cfg.Inputs.Subscriptions {
+		if u := strings.TrimSpace(raw); u != "" {
+			subs = append(subs, u)
+		}
+	}
 	if len(subs) == 0 {
-		fmt.Println("\n[在线校验] 配置里没有任何订阅链接，跳过。")
+		fmt.Println("\n[在线校验] 配置里没有任何有效订阅链接，跳过。")
 		return 0
 	}
-	fmt.Printf("\n[在线校验] 实拉 %d 个订阅（每个超时 %d 秒）…\n", len(subs), cfg.Inputs.SubTimeoutSec)
+	fmt.Printf("\n[在线校验] 实拉 %d 个订阅（单次请求超时 %d 秒）…\n", len(subs), cfg.Inputs.SubTimeoutSec)
+	results := make([]parser.ProbeResult, len(subs))
+	sem := make(chan struct{}, min(4, len(subs)))
+	var wg sync.WaitGroup
+	for i, u := range subs {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(idx int, subURL string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			results[idx] = parser.ProbeSubscription(subURL, cfg.Inputs)
+		}(i, u)
+	}
+	wg.Wait()
 	failed := 0
 	for i, u := range subs {
-		res := parser.ProbeSubscription(u, cfg.Inputs)
+		res := results[i]
 		if res.Err != nil {
 			failed++
 			fmt.Printf("  %d) ✗ %s\n     HTTP %d | %d 字节 | %s\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, redact.Text(res.Err.Error()))

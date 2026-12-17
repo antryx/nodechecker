@@ -6,9 +6,11 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -113,7 +115,7 @@ type SpeedTestConfig struct {
 	Enabled             bool     `yaml:"enabled"`                // 是否启用下载带宽测速
 	DownloadURL         string   `yaml:"download_url"`           // 主测速文件地址
 	FallbackURLs        []string `yaml:"fallback_urls"`          // 主测速地址不可达时的备用测速 CDN
-	DownloadMB          int      `yaml:"download_mb"`            // 单节点最大测速下载流量上限（MB，防刷爆流量）
+	DownloadMB          int      `yaml:"download_mb"`            // 每次尝试单个测速地址的响应体预算（MB，换源和重测另计）
 	TimeoutSec          int      `yaml:"timeout_sec"`            // 单节点测速超时时间（秒）
 	Streams             int      `yaml:"streams"`                // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
 	TotalSpeedLimitMBps float64  `yaml:"total_speed_limit_mbps"` // 全局总带宽限速（MB/s，0 表示不限速）
@@ -248,6 +250,9 @@ func DefaultConfig() *Config {
 	}
 }
 
+// MaxNodeTimeoutSec 是 time.Duration(n) * time.Second 在 64 位下不溢出的最大正秒数。
+const MaxNodeTimeoutSec = int(math.MaxInt64 / int64(time.Second))
+
 // Load 从 YAML 文件读取配置并合并默认值
 func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
@@ -258,8 +263,18 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取配置文件 %s 失败: %w", path, err)
 	}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	cfg, err = LoadBytes(data)
+	if err != nil {
 		return nil, fmt.Errorf("解析配置文件 %s 失败: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// LoadBytes 从已读取的 YAML 字节解析配置并合并默认值（供校验器复用同一次读盘结果）。
+func LoadBytes(data []byte) (*Config, error) {
+	cfg := DefaultConfig()
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return nil, err
 	}
 	cfg.Normalize()
 	return cfg, nil
@@ -283,11 +298,15 @@ func (c *Config) Normalize() {
 	if strings.TrimSpace(c.Inputs.SubUserAgent) == "" {
 		c.Inputs.SubUserAgent = DefaultSubUserAgent
 	}
-	if strings.TrimSpace(c.Latency.ProbeURL) == "" {
+	if trimmed := strings.TrimSpace(c.Latency.ProbeURL); trimmed == "" {
 		c.Latency.ProbeURL = "https://cp.cloudflare.com/generate_204"
+	} else {
+		c.Latency.ProbeURL = trimmed
 	}
-	if strings.TrimSpace(c.Latency.FallbackProbeURL) == "" {
+	if trimmed := strings.TrimSpace(c.Latency.FallbackProbeURL); trimmed == "" {
 		c.Latency.FallbackProbeURL = "https://www.gstatic.com/generate_204"
+	} else {
+		c.Latency.FallbackProbeURL = trimmed
 	}
 	if c.Latency.PingCount <= 0 {
 		c.Latency.PingCount = 30
@@ -368,9 +387,6 @@ func CleanSplitSubdir(raw string) (string, error) {
 		return "", fmt.Errorf("不能使用绝对路径")
 	}
 	trimmed := strings.TrimRight(d, `/\`)
-	if trimmed == "" {
-		return "", fmt.Errorf("不能使用根目录")
-	}
 	norm := strings.ReplaceAll(trimmed, `\`, "/")
 	parts := strings.Split(norm, "/")
 	cleaned := make([]string, 0, len(parts))

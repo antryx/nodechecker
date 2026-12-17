@@ -335,8 +335,10 @@ func isNonRetryableSubError(err error) bool {
 	return false
 }
 
-// maxSubscriptionBytes 限制远程订阅与本地节点文件的最大读取字节数，防止异常大文件耗尽内存。
-const maxSubscriptionBytes = 64 * 1024 * 1024
+// MaxSubscriptionBytes 限制远程订阅与本地节点文件的最大读取字节数，防止异常大文件耗尽内存。
+const MaxSubscriptionBytes = 64 * 1024 * 1024
+
+const maxSubscriptionBytes = MaxSubscriptionBytes
 
 func readLocalFileLimited(path string, maxBytes int64) ([]byte, error) {
 	f, err := os.Open(path)

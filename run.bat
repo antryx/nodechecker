@@ -42,11 +42,6 @@ goto collect_args
 
 :check_cfg
 if not exist "%CFG%" goto missing_cfg
-echo [1/2] 正在检查配置文件...
-"%EXE%" -validate -c "%CFG%"
-if errorlevel 1 goto validation_error
-
-echo [2/2] 开始检测...
 setlocal EnableDelayedExpansion
 set "CMD_ARGS="
 if !ARG_COUNT! gtr 0 (
@@ -54,13 +49,21 @@ if !ARG_COUNT! gtr 0 (
         set "CMD_ARGS=!CMD_ARGS! -f "!ARG_%%I!""
     )
 )
-"!EXE!" -c "!CFG!"!CMD_ARGS!
-set "RUN_RC=!ERRORLEVEL!"
-if not "!RUN_RC!"=="0" (
-    endlocal
-    goto run_error
+set "OUTCOME=ok"
+echo [1/2] 正在检查配置文件...
+"!EXE!" -validate -c "!CFG!"!CMD_ARGS!
+set "VAL_RC=!ERRORLEVEL!"
+if not "!VAL_RC!"=="0" (
+    set "OUTCOME=validation_error"
+) else (
+    echo [2/2] 开始检测...
+    "!EXE!" -c "!CFG!"!CMD_ARGS!
+    set "RUN_RC=!ERRORLEVEL!"
+    if not "!RUN_RC!"=="0" set "OUTCOME=run_error"
 )
-endlocal
+for /f "tokens=*" %%P in ("!OUTCOME!") do endlocal & set "OUTCOME=%%P"
+if "%OUTCOME%"=="validation_error" goto validation_error
+if "%OUTCOME%"=="run_error" goto run_error
 
 echo 检测完成。请查看程序上方输出的结果路径。
 if exist "output\" echo 默认结果文件夹为 output；自定义路径以配置和程序输出为准。

@@ -88,9 +88,6 @@ jobs:
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o ../node-checker-linux-amd64 . 2>&1 | tee ../build.log
           ls -lh ../node-checker-linux-amd64
 
-      - name: Validate config
-        run: ./node-checker-linux-amd64 -validate -c config.yaml
-
       - name: Run node checker
         shell: bash -eo pipefail {0}
         env:
@@ -108,8 +105,8 @@ jobs:
             EXTRA+=(-no-speed)
             echo "本次已关闭下载带宽测速（-no-speed）；仍会进行延迟和解锁请求。"
           fi
-          if [ "$DIAGNOSTICS" = "true" ]; then EXTRA+=(-debug); fi
-          if [ "$KEEP_MIHOMO_LOGS" = "true" ]; then
+          if [ "$DIAGNOSTICS" = "true" ] && [ "$KEEP_MIHOMO_LOGS" = "true" ]; then
+            EXTRA+=(-debug)
             CFG_FILE="$RUNNER_TEMP/config.debug.yaml"
             python3 - "$CFG_FILE" <<'PY'
           import pathlib, re, sys
@@ -120,7 +117,12 @@ jobs:
           pathlib.Path(sys.argv[1]).write_text(out, encoding="utf-8")
           PY
             echo "已启用临时配置：debug_keep_mihomo_logs=true, debug_log_max_per_node=1000"
+          elif [ "$DIAGNOSTICS" = "true" ]; then
+            # 仅启用逐节点诊断日志，不强制打开 Mihomo 内核日志（保持 config.yaml 中 debug_keep_mihomo_logs=false）。
+            EXTRA+=(-crash-log)
+            echo "已启用逐节点诊断（-crash-log），保持 debug_keep_mihomo_logs=false。"
           fi
+          ./node-checker-linux-amd64 -validate -u "$EFFECTIVE_SUB_URL" -c "$CFG_FILE" -o output/result.csv -no-progress -no-color "${EXTRA[@]}"
           ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c "$CFG_FILE" -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
           echo "--- output 目录 ---"
           ls -R output || true
@@ -134,7 +136,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 - <<'PY'
-          import collections, glob, json, os, pathlib, re
+          import collections, csv, glob, io, json, os, pathlib, re
 
           MAX = 55_000
           # GitHub Issue 正文硬上限 65536 字符：单文件截断之外还保留全局预算，防止多文件拼接顶爆 gh issue create。
@@ -160,6 +162,9 @@ jobs:
                   return None
               return data
 
+          trace_paths = sorted(glob.glob("crash-logs/*/node-traces/*.json"))
+          loaded_traces = [(tp, load_trace(tp)) for tp in trace_paths]
+          valid_traces = [d for _, d in loaded_traces if d is not None]
           files = sorted(glob.glob("output/**/*.csv", recursive=True))
           if not files:
               parts += ["### 结果", "", "未生成 CSV。", ""]
@@ -177,10 +182,7 @@ jobs:
           # Only aggregate predefined diagnostic categories; never publish raw
           # traces, node names, endpoints, or arbitrary error strings here.
           groups = collections.Counter()
-          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = load_trace(trace)
-              if data is None:
-                  continue
+          for data in valid_traces:
               for item in data.get("unlock", []):
                   platform = item.get("platform", "")
                   if platform != "chatgpt_web":
@@ -191,7 +193,7 @@ jobs:
                       "missing_country", "invalid_response", "challenge_or_forbidden", "challenge",
                       "rate_limited", "http_error", "request_error", "timeout", "insufficient_evidence",
                       "session_ok", "session_timeout", "session_request_error", "session_unverified",
-                      "session_foreign_redirect", "document_only",
+                      "session_foreign_redirect", "document_only", "truncated",
                   }
                   reason = item.get("reason", "")
                   if reason not in allowed_reasons:
@@ -231,10 +233,7 @@ jobs:
           nf_token_re = re.compile(r"^(\d{8})=([a-z0-9_]+)\.([a-z0-9]+)\.([a-z0-9]+)$")
           nf_titles = collections.Counter()
           nf_rows = collections.Counter()
-          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = load_trace(trace)
-              if data is None:
-                  continue
+          for data in valid_traces:
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -280,13 +279,10 @@ jobs:
 
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
           focus = {"claude", "gemini", "disney"}
-          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "ip_blocked", "forbidden_location", "client_auth_error", "coming_soon", "disney_session_ok", "disney_web_anomaly", "api_region_blocked", "api_region_allowed", "api_region_or_ip_blocked", "api_unexpected", "api_forbidden_ambiguous", "bootstrap_region_allowed", "bootstrap_region_blocked", "web_hard_blocked", "web_region_blocked"}
+          allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "ip_blocked", "forbidden_location", "client_auth_error", "coming_soon", "disney_session_ok", "disney_web_anomaly", "api_region_blocked", "api_region_allowed", "api_region_or_ip_blocked", "api_unexpected", "api_forbidden_ambiguous", "bootstrap_region_allowed", "bootstrap_region_blocked", "web_hard_blocked", "web_region_blocked", "truncated"}
           allowed_outcomes = {"unlocked", "observed", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
-          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = load_trace(trace)
-              if data is None:
-                  continue
+          for data in valid_traces:
               for item in data.get("unlock", []):
                   platform = item.get("platform", "")
                   if platform not in focus:
@@ -316,10 +312,7 @@ jobs:
           gem_cross_re = re.compile(r"^cross:land=([A-Z]{2}|-)\.gpol=([A-Z]{2}|ambig|err|-)\.d(\d)\.cf=([A-Z]{2}|-)$")
           greg = collections.Counter()
           gstruct = collections.Counter()
-          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = load_trace(trace)
-              if data is None:
-                  continue
+          for data in valid_traces:
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -393,10 +386,7 @@ jobs:
           )
           dsn_rows = collections.Counter()
           dsn_struct = collections.Counter()
-          for trace in glob.glob("crash-logs/*/node-traces/*.json"):
-              data = load_trace(trace)
-              if data is None:
-                  continue
+          for data in valid_traces:
               landing = data.get("landing_country") or "-"
               if not re.fullmatch(r"[A-Z]{2}|-", landing):
                   landing = "-"
@@ -487,9 +477,20 @@ jobs:
                       ("auth", ("auth", "407", "密码", "认证")),
                       ("refused_or_reset", ("refused", "reset", "提前关闭", "broken pipe")),
                   ]
-                  for fp in failed_files:
+                  root_failed = [p for p in failed_files if p.parent.name.startswith("运行_")]
+                  target_failed = root_failed if root_failed else failed_files
+                  seen_failed_ids = set()
+                  for fp in target_failed:
                       for ln in fp.read_text(encoding="utf-8", errors="replace").splitlines():
-                          if not ln.strip():
+                          stripped = ln.strip()
+                          if not stripped:
+                              continue
+                          mid = re.match(r"^\[(\d+)\]", stripped)
+                          if mid:
+                              if mid.group(1) in seen_failed_ids:
+                                  continue
+                              seen_failed_ids.add(mid.group(1))
+                          elif not root_failed:
                               continue
                           fail_total += 1
                           low = ln.lower()
@@ -497,7 +498,6 @@ jobs:
                           fail_cats[matched] += 1
                   audit_lines.append(f"failed_lines={fail_total} " + " ".join(f"{k}:{v}" for k, v in sorted(fail_cats.items())))
 
-          trace_paths = sorted(glob.glob("crash-logs/*/node-traces/*.json"))
           if trace_paths:
               total_bytes = sum(pathlib.Path(tp).stat().st_size for tp in trace_paths)
               bad_traces = 0
@@ -531,8 +531,7 @@ jobs:
                   "ip_pure_score", "ip_scam_score", "ip_asn",
                   "chatgpt_web", "gemini", "claude", "netflix", "disney",
               }
-              for tp in trace_paths:
-                  data = load_trace(tp)
+              for tp, data in loaded_traces:
                   if data is None:
                       bad_traces += 1
                       continue
@@ -557,6 +556,8 @@ jobs:
                               key = "retry"
                           elif "复用" in sname:
                               key = "reuse"
+                          elif "连通性确认" in sname:
+                              key = "connect"
                           elif "延迟" in sname or "ttfb" in sl:
                               key = "latency"
                           elif "落地" in sname or "归属" in sname:
@@ -637,9 +638,9 @@ jobs:
           for fp in files:
               raw_b = pathlib.Path(fp).read_bytes()
               bom = raw_b.startswith(b"\xef\xbb\xbf")
-              lines_c = raw_b.decode("utf-8-sig", errors="replace").splitlines()
-              ncols = len(lines_c[0].split(",")) if lines_c else 0
-              csv_audit.append(f"{pathlib.Path(fp).name}: rows={max(len(lines_c)-1,0)} cols={ncols} bom={bom}")
+              recs = list(csv.reader(io.StringIO(raw_b.decode("utf-8-sig", errors="replace"))))
+              ncols = len(recs[0]) if recs else 0
+              csv_audit.append(f"{pathlib.Path(fp).name}: rows={max(len(recs)-1,0)} cols={ncols} bom={bom}")
           if csv_audit:
               audit_lines.append("csv: " + "; ".join(csv_audit))
 
@@ -681,7 +682,7 @@ jobs:
           PY
           # 结果 Issue 只是最新一期的快照：先成功建出新 issue，再关闭上一期。
           # 反过来做的话，一旦 create 失败（正文超限、限流），旧结果已被关掉 → 本期结果彻底消失。
-          OLD_ISSUES=$(gh issue list --state open --search "Node Checker 结果 in:title" --json number --jq '.[].number' || true)
+          OLD_ISSUES=$(gh issue list --state open --search "Node Checker 结果 in:title" --json number,title,author --jq '.[] | select(.author.login == "app/github-actions" and (.title | test("^Node Checker 结果 [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC$"))) | .number' || true)
           if gh issue create \
             --title "Node Checker 结果 $(date -u '+%Y-%m-%d %H:%M UTC')" \
             --body-file issue-body.md; then

@@ -149,12 +149,36 @@ class RemoteTimeoutTest(unittest.TestCase):
     def test_wait_run_enforces_custom_timeout(self):
         resp = mock.Mock(returncode=0, stdout=json.dumps({"status": "in_progress", "conclusion": ""}))
         with mock.patch.object(remote, "gh", return_value=resp), \
-             mock.patch.object(remote.time, "time", side_effect=[0, 1, 121]), \
+             mock.patch.object(remote.time, "monotonic", side_effect=[0, 1, 2, 121]), \
              mock.patch.object(remote.time, "sleep"), \
              contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit) as exc:
                 remote.wait_run(99, timeout_sec=120)
         self.assertIn(">2m", str(exc.exception))
+
+    def test_wait_run_handles_subprocess_timeout(self):
+        with mock.patch.object(remote, "gh", side_effect=remote.subprocess.TimeoutExpired("gh", 120)), \
+             mock.patch.object(remote.time, "monotonic", return_value=0), \
+             contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exc:
+                remote.wait_run(99, timeout_sec=120)
+        self.assertIn(">2m", str(exc.exception))
+
+    def test_parse_artifact_lines_handles_spaces_and_empty(self):
+        items = remote.parse_artifact_lines("ARTIFACT my dir/a.txt 5 aGVsbG8=\nARTIFACT empty.txt 0 \n")
+        self.assertEqual(items, [("my dir/a.txt", "5", "aGVsbG8="), ("empty.txt", "0", "")])
+        with self.assertRaises(SystemExit):
+            remote.validate_artifact_requests(["./config.yaml"])
+        with self.assertRaises(SystemExit):
+            remote.validate_artifact_requests(["a,b.txt"])
+
+    def test_main_rejects_empty_fuzz_and_bench_args(self):
+        for mode in ("fuzz", "bench"):
+            with self.subTest(mode=mode), \
+                 mock.patch.object(sys, "argv", ["remote.py", mode]), \
+                 self.assertRaises(SystemExit) as exc:
+                remote.main()
+            self.assertIn("缺少命令参数", str(exc.exception))
 
     def test_main_passes_timeout_min_to_wait_run(self):
         response = mock.Mock(returncode=0, stdout="[]", stderr="")
