@@ -47,16 +47,11 @@ type Result struct {
 	Err          error
 }
 
-// FormatCell 将检测结果格式化为表格/CSV 单元格字符串（如 "√"、"×"、"√(无会员)"），不带地区。
-func (r Result) FormatCell(unlockedSym, lockedSym string) string {
-	return r.FormatCellWithRegion(unlockedSym, lockedSym, false)
-}
-
 // FormatCellWithRegion 在 showRegion 为 true 时，对「解锁且地区来自平台访问者证据」的结果
 // 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(无会员) DE"）。
 // "地区支持"、"风控未验证" 与 "仅自制" 不作为 CSV 单元格备注输出。
 // × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
-func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion bool) string {
+func (r Result) FormatCellWithRegion(showRegion bool) string {
 	if r.RawValue != "" || r.AllowEmpty {
 		return r.RawValue
 	}
@@ -64,10 +59,10 @@ func (r Result) FormatCellWithRegion(unlockedSym, lockedSym string, showRegion b
 		return "-" // 请求失败不是明确锁区
 	}
 	if r.Status != StatusUnlocked {
-		return lockedSym
+		return "×"
 	}
 	var sb strings.Builder
-	sb.WriteString(unlockedSym)
+	sb.WriteString("√")
 	note := r.Note
 	if note == "地区支持" || note == "风控未验证" || note == "仅自制" {
 		note = ""
@@ -287,33 +282,12 @@ func MediaPlatformIDs() []string {
 
 // ActivePlatformIDs 返回实际生效的平台 ID 列表，是 -validate 摘要、启动参数行与 CSV 列的统一口径：
 //   - enabled 为 false 时没有任何检测项；
-//   - 未全开时原样返回用户列表（未知/重复项由 -validate 提示、运行时跳过）；
-//   - 全开（enable_all_platforms / -all-platforms）只包含「媒体/AI」项，Risk 类（IP 归属）必须显式列出；
-//     显式列出的项按原顺序追加在全开项之后，已在全开项中的不重复。
-func ActivePlatformIDs(enabled, enableAll bool, platforms []string) []string {
+//   - enabled 为 true 时原样返回用户列表（未知/重复项由 -validate 提示、运行时跳过）。
+func ActivePlatformIDs(enabled bool, platforms []string) []string {
 	if !enabled {
 		return nil
 	}
-	if !enableAll {
-		return platforms
-	}
-	ids := MediaPlatformIDs()
-	seen := make(map[string]struct{}, len(ids)+len(platforms))
-	for _, id := range ids {
-		seen[id] = struct{}{}
-	}
-	for _, id := range platforms {
-		key := id
-		if def, ok := GetPlatform(id); ok {
-			key = def.ID
-		}
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		ids = append(ids, id)
-	}
-	return ids
+	return platforms
 }
 
 // AllPlatformDefs 返回所有内置平台详情（用于 -list-platforms 展示）
@@ -340,8 +314,6 @@ func normalizePlatformAlias(id string) string {
 		return "ip_native"
 	case "usage":
 		return "ip_usage"
-	case "badge", "badges", "ip_badge":
-		return "ip_badges"
 	case "subnet", "ip_subnet_feature":
 		return "ip_subnet"
 	case "anon", "anonymity":
@@ -896,16 +868,8 @@ func sizeBucket(n int) string {
 	}
 }
 
-func fmtLocked() Result {
-	return Result{Status: StatusLocked}
-}
-
 func fmtErr(err error) Result {
 	return Result{Status: StatusError, Err: err}
-}
-
-func fmtErrReason(reason string, err error) Result {
-	return Result{Status: StatusError, Reason: reason, Err: err}
 }
 
 // goSafe 启动一个带 recover 的子 goroutine。

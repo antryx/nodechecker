@@ -40,9 +40,9 @@ func TestScamalyticsSeparatedFromIPPure(t *testing.T) {
 		if p.FraudScore != -1 || !p.HasScamalytics || p.ScamalyticsScore != 0 {
 			t.Fatalf("expected IPPure FraudScore=-1 and ScamalyticsScore=0, got %+v", p)
 		}
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
-		if res.RawValue != "无" || res.Reason != "risk_clear" {
-			t.Fatalf("expected risk_clear, got %+v", res)
+		res := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: p})
+		if res.RawValue != "未核全" || res.Reason != "risk_partial" {
+			t.Fatalf("expected 未核全 / risk_partial, got %+v", res)
 		}
 		if strings.Contains(res.Evidence, "ippure(") || !strings.Contains(res.Evidence, "scamalytics(fraud=0)") || !strings.Contains(res.Evidence, "sources=1, flagged=0") {
 			t.Fatalf("unexpected evidence: %q", res.Evidence)
@@ -76,7 +76,7 @@ func TestScamalyticsSeparatedFromIPPure(t *testing.T) {
 		if p.FraudScore != 92 || !p.HasScamalytics || p.ScamalyticsScore != 0 {
 			t.Fatalf("expected both scores preserved, got %+v", p)
 		}
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
+		res := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: p})
 		if res.RawValue != "单源高分" {
 			t.Fatalf("solo IPPure 92 contradicted by Scamalytics 0 should be 单源高分, got %+v", res)
 		}
@@ -181,7 +181,7 @@ func TestRiskBadgeCorroborationAndAbuseSemantics(t *testing.T) {
 				IP: "198.51.100.200", LandingCountry: "US", WHOISCountry: "US",
 				HasWHOIS: true, FraudScore: -1, HasTorList: true, InTorList: false,
 			},
-			wantBadge: "-",
+			wantBadge: "未核全",
 			wantEvSub: "torlist(hit=false)",
 		},
 	}
@@ -190,15 +190,27 @@ func TestRiskBadgeCorroborationAndAbuseSemantics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := tc.prof
 			EvaluateCleanIPModel(&p)
-			res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: &p})
-			if res.RawValue != tc.wantBadge {
-				t.Fatalf("badge = %q, want %q (evidence=%q, reason=%q)", res.RawValue, tc.wantBadge, res.Evidence, res.Reason)
+			var gotVal, gotReason, gotEv string
+			switch tc.wantBadge {
+			case "Tor/高危滥用":
+				anon := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: &p})
+				abuse := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: &p})
+				gotVal, gotReason, gotEv = anon.RawValue+"/"+abuse.RawValue, anon.Reason, abuse.Evidence
+			case "疑似代理", "未核全":
+				res := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: &p})
+				gotVal, gotReason, gotEv = res.RawValue, res.Reason, res.Evidence
+			default:
+				res := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: &p})
+				gotVal, gotReason, gotEv = res.RawValue, res.Reason, res.Evidence
 			}
-			if !strings.Contains(res.Evidence, tc.wantEvSub) {
-				t.Fatalf("evidence %q missing %q", res.Evidence, tc.wantEvSub)
+			if gotVal != tc.wantBadge {
+				t.Fatalf("orthogonal label = %q, want %q (evidence=%q, reason=%q)", gotVal, tc.wantBadge, gotEv, gotReason)
 			}
-			if tc.wantBadge == "-" && res.Reason != "risk_source_missing" {
-				t.Fatalf("expected risk_source_missing, got %+v", res)
+			if !strings.Contains(gotEv, tc.wantEvSub) {
+				t.Fatalf("evidence %q missing %q", gotEv, tc.wantEvSub)
+			}
+			if tc.wantBadge == "未核全" && gotReason != "risk_source_missing" {
+				t.Fatalf("expected risk_source_missing, got %q (%q)", gotReason, gotEv)
 			}
 		})
 	}
@@ -366,9 +378,10 @@ func TestStopForumSpamAndTorExitListFetching(t *testing.T) {
 		if !p.HasScamalytics || !p.HasStopForumSpam || !p.HasTorList || !p.InTorList || p.FraudScore != 92 || p.ScamalyticsScore != 0 {
 			t.Fatalf("expected all followup sources populated, got %+v", p)
 		}
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
-		if res.RawValue != "Tor/高危滥用" {
-			t.Fatalf("unexpected badges: %+v", res)
+		anon := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: p})
+		abuse := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: p})
+		if anon.RawValue != "Tor" || abuse.RawValue != "高危滥用" {
+			t.Fatalf("unexpected orthogonal risk labels: anon=%+v abuse=%+v", anon, abuse)
 		}
 	})
 
@@ -378,7 +391,7 @@ func TestStopForumSpamAndTorExitListFetching(t *testing.T) {
 			HasStopForumSpam: true, SFSAppears: true, SFSFrequency: 12,
 		}
 		EvaluateCleanIPModel(p)
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
+		res := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: p})
 		if res.RawValue != "无" || res.Reason != "infra_exempt" || !strings.Contains(res.Evidence, "stopforumspam(appears=true,freq=12)") {
 			t.Fatalf("expected infra_exempt with sfs evidence, got %+v", res)
 		}
@@ -520,7 +533,7 @@ func TestOrthogonalIPColumnsAndAuditOutputs(t *testing.T) {
 			env := &SharedEnv{ipProfileData: &p}
 			ctx := context.Background()
 			check := func(col string, fn func(context.Context, *SharedEnv) Result, want string) {
-				got := fn(ctx, env).FormatCellWithRegion("√", "×", false)
+				got := fn(ctx, env).FormatCellWithRegion(false)
 				if got != want {
 					t.Errorf("%s = %q, want %q", col, got, want)
 				}

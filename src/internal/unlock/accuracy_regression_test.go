@@ -361,8 +361,8 @@ func TestAccuracyClaudeAPIFallbackAndRegionProvenance(t *testing.T) {
 				tr.DialContext = redirectToLocalServer(srv)
 				defer tr.CloseIdleConnections()
 				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr})
-				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.FormatCellWithRegion("√", "×", true) != tc.wantCell {
-					t.Fatalf("got %+v cell=%q; want status=%v reason=%q cell=%q", got, got.FormatCellWithRegion("√", "×", true), tc.wantStatus, tc.wantReason, tc.wantCell)
+				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.FormatCellWithRegion(true) != tc.wantCell {
+					t.Fatalf("got %+v cell=%q; want status=%v reason=%q cell=%q", got, got.FormatCellWithRegion(true), tc.wantStatus, tc.wantReason, tc.wantCell)
 				}
 			})
 		}
@@ -405,8 +405,8 @@ func TestAccuracyClaudeAPIFallbackAndRegionProvenance(t *testing.T) {
 				tr.DialContext = redirectToLocalServer(srv)
 				defer tr.CloseIdleConnections()
 				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "IT"})
-				if got.Status != StatusUnlocked || got.Region != tc.wantCC || got.RegionSource != tc.wantSrc || got.FormatCellWithRegion("√", "×", true) != tc.cell {
-					t.Fatalf("got %+v cell=%q", got, got.FormatCellWithRegion("√", "×", true))
+				if got.Status != StatusUnlocked || got.Region != tc.wantCC || got.RegionSource != tc.wantSrc || got.FormatCellWithRegion(true) != tc.cell {
+					t.Fatalf("got %+v cell=%q", got, got.FormatCellWithRegion(true))
 				}
 			})
 		}
@@ -545,9 +545,9 @@ func TestAccuracyClaudeAPIFallbackAndRegionProvenance(t *testing.T) {
 				tr.DialContext = redirectToLocalServer(srv)
 				defer tr.CloseIdleConnections()
 				got := detectClaude(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "US"})
-				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.Region != tc.wantRegion || got.RegionSource != tc.wantSrc || got.FormatCellWithRegion("√", "×", true) != tc.wantCell {
+				if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.Region != tc.wantRegion || got.RegionSource != tc.wantSrc || got.FormatCellWithRegion(true) != tc.wantCell {
 					t.Fatalf("got %+v cell=%q; want status=%v reason=%q region=%q src=%q cell=%q",
-						got, got.FormatCellWithRegion("√", "×", true), tc.wantStatus, tc.wantReason, tc.wantRegion, tc.wantSrc, tc.wantCell)
+						got, got.FormatCellWithRegion(true), tc.wantStatus, tc.wantReason, tc.wantRegion, tc.wantSrc, tc.wantCell)
 				}
 			})
 		}

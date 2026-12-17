@@ -95,10 +95,10 @@ func TestProviderPolicyVsExplicitSubscription(t *testing.T) {
 	if got, e := fetchWithPolicyStatus(srv.URL, "test", 2, "", false, false, nil); e != nil || string(got) != "hello" {
 		t.Fatalf("explicit local blocked: %q %v", got, e)
 	}
-	if _, e := fetchProvider(srv.URL, config.InputsConfig{SubTimeoutSec: 2}); e == nil {
+	if _, e := fetchProviderWithContext(context.Background(), srv.URL, config.InputsConfig{SubTimeoutSec: 2}); e == nil {
 		t.Fatal("local provider allowed")
 	}
-	if _, e := fetchProvider("https://example.com/", config.InputsConfig{SubProxy: srv.URL}); e == nil {
+	if _, e := fetchProviderWithContext(context.Background(), "https://example.com/", config.InputsConfig{SubProxy: srv.URL}); e == nil {
 		t.Fatal("unverifiable upstream proxy allowed")
 	}
 	if _, e := fetchWithPolicyStatus("file:///etc/passwd", "test", 2, "", false, false, nil); e == nil {

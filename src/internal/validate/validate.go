@@ -409,14 +409,9 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		res.add(LevelInfo, "unlock.enabled", "已关闭解锁检测，CSV 中不会有任何流媒体/AI 列", "除非只关心带宽，否则建议开启")
 		return
 	}
-	if u.EnableAllPlatforms && len(u.Platforms) > 0 {
-		res.add(LevelInfo, "unlock.enable_all_platforms", "已开启全部媒体平台；unlock.platforms 仍用于补充 IP 归属等项目",
-			"若只想测其中几项，把 enable_all_platforms 改回 false")
+	if len(u.Platforms) == 0 {
+		res.add(LevelError, "unlock.platforms", "未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看全部可用 ID）")
 	}
-	if !u.EnableAllPlatforms && len(u.Platforms) == 0 {
-		res.add(LevelError, "unlock.platforms", "既未开启全平台模式，也未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看全部可用 ID）")
-	}
-	// 显式列出的 ID 无论是否全开都逐项检查：全开模式下 IP 归属类只能靠这里显式列出，拼错会静默少列。
 	seen := map[string]int{}
 	for i, pid := range u.Platforms {
 		field := quotedIndexField("unlock.platforms", i)
@@ -436,7 +431,7 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		} else {
 			seen[def.ID] = i
 		}
-		if def.Category == unlock.CategoryRisk && !u.EnableAllPlatforms {
+		if def.Category == unlock.CategoryRisk {
 			res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
 		}
 	}
@@ -506,12 +501,6 @@ func checkOutput(res *Result, cfg *config.Config) {
 	if !o.UTF8BOM {
 		res.add(LevelWarn, "output.utf8_bom", "已关闭 UTF-8 BOM，Windows 下用 Excel 双击打开很可能中文乱码", "保持 utf8_bom: true")
 	}
-	if o.UnlockedSymbol == o.LockedSymbol {
-		res.add(LevelError, "output.unlocked_symbol", "解锁与锁定的符号相同，报表将无法区分", "保持默认 √ 与 ×")
-	}
-	if (o.UnlockedSymbol != "√" && o.UnlockedSymbol != "✓") || (o.LockedSymbol != "×" && o.LockedSymbol != "✗") {
-		res.add(LevelInfo, "output.unlocked_symbol", "使用了自定义解锁符号", "Windows 老版本 Excel 对部分符号支持不佳，√ / × 最稳妥")
-	}
 }
 
 func checkAdvanced(res *Result, cfg *config.Config) {
@@ -562,11 +551,10 @@ func checkCloudflareEnv(res *Result) {
 // suggestPlatform 为拼错的平台 ID 给出最接近的正确 ID
 func suggestPlatform(input string) string {
 	lower := strings.ToLower(strings.TrimSpace(input))
-	// 常见别名纠正
+	// 常见简称纠正（其余别名已由 unlock.GetPlatform 规范化识别）
 	aliases := map[string]string{
-		"chatgpt": "chatgpt_web", "gpt": "chatgpt_web", "openai": "chatgpt_web",
-		"disneyplus": "disney", "disney+": "disney",
-		"ip": "ip_usage", "ip_type": "ip_usage", "ipcategory": "ip_usage",
+		"gpt": "chatgpt_web",
+		"ip":  "ip_usage", "ipcategory": "ip_usage",
 	}
 	if v, ok := aliases[lower]; ok {
 		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看全部 ID 与列名）", v)
@@ -593,11 +581,11 @@ func quotedIndexField(prefix string, i int) string {
 	return fmt.Sprintf("%s[%q]", prefix, strconv.Itoa(i))
 }
 
-// activePlatformCount 与运行时（tester.ActivePlatformIDs / 启动参数行 / CSV 列）使用同一口径：
-// 全开只含媒体/AI 项，Risk 类需显式列出；这里额外只统计能解析到内置检测器的 ID，避免拼错的 ID 计入「实际生效」。
+// activePlatformCount 与运行时（unlock.ActivePlatformIDs / 启动参数行 / CSV 列）使用同一口径，
+// 并只统计能解析到内置检测器的 ID，避免拼错的 ID 计入「实际生效」。
 func activePlatformCount(cfg *config.Config) int {
 	seen := make(map[string]struct{})
-	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.EnableAllPlatforms, cfg.Unlock.Platforms) {
+	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.Platforms) {
 		if def, ok := unlock.GetPlatform(pid); ok {
 			seen[def.ID] = struct{}{}
 		}

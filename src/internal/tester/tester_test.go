@@ -473,7 +473,8 @@ func TestSpeedRequiresResponseBody(t *testing.T) {
 				return &countConn{Conn: conn, n: &pc.BytesRead}, nil
 			}}
 			defer pc.Transport.CloseIdleConnections()
-			got, ok := (&Runner{}).tryDownloadStreams(context.Background(), pc, srv.URL, 1024*1024, 1, 5*time.Second)
+			res := (&Runner{}).tryDownloadStreamsDetailed(context.Background(), pc, srv.URL, 1024*1024, 1, 5*time.Second, 0)
+			got, ok := res.mbps, res.ok
 			if ok != tc.want || (got > 0) != tc.want {
 				t.Fatalf("speed=%v ok=%v want=%v raw=%d", got, ok, tc.want, pc.BytesRead.Load())
 			}
@@ -565,7 +566,7 @@ func TestMergeUnlockResultsBackfillsWeakEntries(t *testing.T) {
 		"netflix":     {Status: unlock.StatusUnlocked, Region: "US"},
 		"claude":      {Status: unlock.StatusError, Reason: "challenge"},
 		"ip_native":   {RawValue: "未知"},
-		"ip_badges":   {RawValue: "-"},
+		"ip_anon":     {RawValue: "未核全"},
 		"chatgpt_web": {Status: unlock.StatusLocked},
 	}
 	// 强结论不覆盖；弱结论/缺失项按 src 强结论回填；仍弱的项不写入
@@ -573,14 +574,14 @@ func TestMergeUnlockResultsBackfillsWeakEntries(t *testing.T) {
 		"netflix":   {Status: unlock.StatusLocked},
 		"claude":    {Status: unlock.StatusUnlocked, Region: "US"},
 		"ip_native": {RawValue: "原生"},
-		"ip_badges": {RawValue: "无"},
+		"ip_anon":   {RawValue: "无"},
 		"disney":    {Status: unlock.StatusError},
 	}
 	mergeUnlockResults(dst, src)
 	if dst["netflix"].Status != unlock.StatusUnlocked {
 		t.Fatalf("strong result overwritten: %+v", dst["netflix"])
 	}
-	if dst["claude"].Status != unlock.StatusUnlocked || dst["ip_native"].RawValue != "原生" || dst["ip_badges"].RawValue != "无" {
+	if dst["claude"].Status != unlock.StatusUnlocked || dst["ip_native"].RawValue != "原生" || dst["ip_anon"].RawValue != "无" {
 		t.Fatalf("expected weak/missing entries to backfill: %+v", dst)
 	}
 	if _, ok := dst["disney"]; ok {

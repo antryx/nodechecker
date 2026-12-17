@@ -25,7 +25,7 @@
 | `unlock` | 流媒体 / AI 解锁与 IP 归属检测器及其注册表 |
 | `exporter` | CSV 导出、按来源拆分、CSV 注入防护 |
 | `validate` | `-validate`：不发网络请求的静态配置检查 |
-| `debuglog` | `crash-logs/` 诊断日志；`ISSUE_TEMPLATE.md` 通过 `go:embed` 嵌入并复制到每次运行的日志目录，正文与 `.github/ISSUE_TEMPLATE/bug_report.md`（去掉 front matter）保持一致，由测试守护 |
+| `debuglog` | `crash-logs/` 诊断日志（`env.txt`、异常节点明细与 `index.md` 摘要） |
 | `redact` | 诊断文本脱敏（订阅链接、凭据等） |
 | `progressbar` | Windows / Linux / macOS 通用的单行进度条 |
 | `kernellog` | 采集 mihomo 内核日志流 |

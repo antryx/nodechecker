@@ -235,7 +235,7 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			if cat := got.UncertainCategory(); cat != tc.wantCategory {
 				t.Fatalf("UncertainCategory=%q, want %q (%+v)", cat, tc.wantCategory, got)
 			}
-			cell := got.FormatCell("√", "×")
+			cell := got.FormatCellWithRegion(false)
 			switch {
 			case tc.wantStatus == StatusLocked && cell != "×":
 				t.Fatalf("locked cell=%q", cell)
@@ -490,7 +490,7 @@ func TestChatGPTSessionTimeoutReturnsError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
 	defer cancel()
 	got := detectChatGPTWeb(ctx, env)
-	if got.Status != StatusError || got.Reason != "session_timeout" || got.UncertainCategory() != "超时" || got.FormatCellWithRegion("√", "×", true) != "-" {
-		t.Fatalf("session timeout must return StatusError '-': %+v cat=%q cell=%q", got, got.UncertainCategory(), got.FormatCellWithRegion("√", "×", true))
+	if got.Status != StatusError || got.Reason != "session_timeout" || got.UncertainCategory() != "超时" || got.FormatCellWithRegion(true) != "-" {
+		t.Fatalf("session timeout must return StatusError '-': %+v cat=%q cell=%q", got, got.UncertainCategory(), got.FormatCellWithRegion(true))
 	}
 }

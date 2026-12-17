@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -75,7 +74,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 				ASN: 136907, ASOrg: "Huawei Cloud", OrgName: "Huawei Cloud",
 				HasIPPure: true, HasIPAPI: true, HasWHOIS: true, RawHosting: true, RawProxy: true, FraudScore: 60,
 			},
-			wantCard: "广播 · 机房 [代理]",
+			wantCard: "广播 · 机房 [疑似代理]",
 		},
 		{
 			name: "Cloudflare WARP CDN Edge (Single-column CDN + Privacy Relay, not Broadcast)",
@@ -107,7 +106,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 	for _, tc := range cases {
 		p := tc.prof
 		EvaluateCleanIPModel(&p)
-		// IP类型 列已移除，改为分别校验核心归属 / 接入用途 / IP标签
+		// IP类型 / IP标签 列已移除，改为按正交列拼回旧格式供既有断言比对
 		card := cleanIPCard(&p)
 		if card != tc.wantCard {
 			t.Errorf("[%s] card: got %q, want %q", tc.name, card, tc.wantCard)
@@ -118,7 +117,7 @@ func TestCleanIPModelClassification(t *testing.T) {
 	}
 }
 
-// cleanIPCard 仅测试用：把三个独立列（核心归属 / 接入用途 / IP标签）拼回旧「IP类型」格式，
+// cleanIPCard 仅测试用：把正交列（核心归属 / 接入用途 / 网段特征 / 匿名属性 / 滥用信号）拼回旧「IP类型」格式，
 // 便于沿用原有的期望值断言，不改变生产代码。
 func cleanIPCard(p *IPProfile) string {
 	var core string
@@ -133,8 +132,18 @@ func cleanIPCard(p *IPProfile) string {
 		}
 		core = attr + " · " + p.PrimaryType
 	}
-	if len(p.Badges) > 0 {
-		return core + " [" + strings.Join(p.Badges, "/") + "]"
+	var tags []string
+	if p.SubnetFeature != "" && p.SubnetFeature != "正常" && p.SubnetFeature != "未知" {
+		tags = append(tags, p.SubnetFeature)
+	}
+	if p.AnonLabel != "" && p.AnonLabel != "无" && p.AnonLabel != "未核全" {
+		tags = append(tags, p.AnonLabel)
+	}
+	if p.AbuseLabel != "" && p.AbuseLabel != "无" && p.AbuseLabel != "未核全" {
+		tags = append(tags, p.AbuseLabel)
+	}
+	if len(tags) > 0 {
+		return core + " [" + strings.Join(tags, "/") + "]"
 	}
 	return core
 }
@@ -294,7 +303,7 @@ func TestSourceIPMatch(t *testing.T) {
 func TestCloudflareAloneIsNotRelay(t *testing.T) {
 	p := &IPProfile{IP: "104.28.0.1", ASN: 13335, ASOrg: "Cloudflare Inc", HasIPPure: true, FraudScore: -1}
 	EvaluateCleanIPModel(p)
-	if p.Attribution != AttrNA || p.PrimaryType != TypeCDN || slices.Contains(p.Badges, "隐私中继") {
+	if p.Attribution != AttrNA || p.PrimaryType != TypeCDN || p.AnonLabel == "隐私中继" {
 		t.Fatalf("%+v", p)
 	}
 }
@@ -450,18 +459,18 @@ func TestM3MissingUsageEvidenceIsUnknownNotHosting(t *testing.T) {
 	if p.PrimaryType != TypeUnknown {
 		t.Errorf("PrimaryType = %q, want %q (must not default to 机房 IP)", p.PrimaryType, TypeUnknown)
 	}
-	if r := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p}); r.RawValue != "-" || r.Err != nil {
-		t.Errorf("badges without any risk source = %+v, want RawValue '-' and nil Err", r)
+	if r := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: p}); r.RawValue != "未核全" || r.Reason != "risk_source_missing" || r.Err != nil {
+		t.Errorf("anon without any risk source = %+v, want RawValue 未核全 / risk_source_missing and nil Err", r)
 	}
 	if r := detectIPUsage(context.Background(), &SharedEnv{ipProfileData: p}); r.RawValue != TypeUnknown || r.Err != nil {
 		t.Errorf("usage without positive evidence = %+v, want RawValue %q and nil Err", r, TypeUnknown)
 	}
 
-	// 有正面风险源（ippure fraudScore=0）时才允许输出「无」
+	// 单一风险源（ippure fraudScore=0）不足 2/2 通用风险源，新正交模型标「未核全」并记录 ippure(fraud=0) 证据
 	p2 := &IPProfile{IP: "202.50.253.42", LandingCountry: "JP", WHOISCountry: "JP", HasWHOIS: true, HasIPPure: true, FraudScore: 0}
 	EvaluateCleanIPModel(p2)
-	if r := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p2}); r.RawValue != "无" {
-		t.Errorf("badges with fraudScore=0 = %+v, want 无", r)
+	if r := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: p2}); r.RawValue != "未核全" || !strings.Contains(r.Evidence, "ippure(fraud=0)") {
+		t.Errorf("anon with solo fraudScore=0 = %+v, want 未核全 with ippure(fraud=0)", r)
 	}
 }
 

@@ -39,9 +39,9 @@ func TestP8RiskEvidenceMissingFieldsStayDash(t *testing.T) {
 		if p.HasIPAPIRisk {
 			t.Fatalf("expected HasIPAPIRisk false when proxy field omitted, got %+v", p)
 		}
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
-		if res.RawValue != "-" || res.Reason != "risk_source_missing" || res.Evidence == "" {
-			t.Fatalf("expected '-' with risk_source_missing, got %+v", res)
+		res := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: p})
+		if res.RawValue != "未核全" || res.Reason != "risk_source_missing" || res.Evidence == "" {
+			t.Fatalf("expected 未核全 with risk_source_missing, got %+v", res)
 		}
 	})
 
@@ -65,18 +65,18 @@ func TestP8RiskEvidenceMissingFieldsStayDash(t *testing.T) {
 		if !p.HasIPAPIRisk || !p.RawHosting || p.RawProxy {
 			t.Fatalf("unexpected ip-api risk flags: %+v", p)
 		}
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
-		if res.RawValue != "无" || res.Reason != "risk_clear" || !strings.Contains(res.Evidence, "ip-api(proxy=false)") {
-			t.Fatalf("expected 无 with ip-api(proxy=false) evidence, got %+v", res)
+		res := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: p})
+		if res.RawValue != "未核全" || res.Reason != "risk_partial" || !strings.Contains(res.Evidence, "ip-api(proxy=false)") {
+			t.Fatalf("expected 未核全 with ip-api(proxy=false) evidence, got %+v", res)
 		}
 	})
 
 	t.Run("ippure_fraud_zero_records_evidence", func(t *testing.T) {
 		p := &IPProfile{IP: "198.51.100.83", LandingCountry: "US", WHOISCountry: "US", HasWHOIS: true, HasIPPure: true, FraudScore: 0}
 		EvaluateCleanIPModel(p)
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
-		if res.RawValue != "无" || !strings.Contains(res.Evidence, "ippure(fraud=0)") {
-			t.Fatalf("expected 无 with ippure(fraud=0) evidence, got %+v", res)
+		res := detectIPAnon(context.Background(), &SharedEnv{ipProfileData: p})
+		if res.RawValue != "未核全" || !strings.Contains(res.Evidence, "ippure(fraud=0)") {
+			t.Fatalf("expected 未核全 with ippure(fraud=0) evidence, got %+v", res)
 		}
 	})
 
@@ -124,7 +124,7 @@ func TestP8RiskEvidenceMissingFieldsStayDash(t *testing.T) {
 			HasIPPure: true, FraudScore: 89, HasIPAPI: true, HasIPAPIRisk: true, RawProxy: true,
 		}
 		EvaluateCleanIPModel(p)
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
+		res := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: p})
 		if res.RawValue != "无" || res.Reason != "infra_exempt" ||
 			!strings.Contains(res.Evidence, "基础设施单列") ||
 			!strings.Contains(res.Evidence, "ippure(fraud=89)") ||
@@ -139,7 +139,7 @@ func TestP8RiskEvidenceMissingFieldsStayDash(t *testing.T) {
 			HasIPPure: true, FraudScore: -1,
 		}
 		EvaluateCleanIPModel(p)
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
+		res := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: p})
 		if res.RawValue != "无" || res.Reason != "infra_exempt" || !strings.Contains(res.Evidence, "infra(CDN)") {
 			t.Fatalf("expected infra_exempt for bare CDN, got %+v", res)
 		}
@@ -151,7 +151,7 @@ func TestP8RiskEvidenceMissingFieldsStayDash(t *testing.T) {
 			HasIPPure: true, FraudScore: 0, HasIPAPI: true, HasIPAPIRisk: true, RawProxy: false,
 		}
 		EvaluateCleanIPModel(p)
-		res := detectIPBadges(context.Background(), &SharedEnv{ipProfileData: p})
+		res := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: p})
 		if res.RawValue != "无" || res.Reason != "risk_clear" || !strings.Contains(res.Evidence, "风险源确认无命中") {
 			t.Fatalf("expected risk_clear for clean CDN, got %+v", res)
 		}

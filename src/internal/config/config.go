@@ -123,12 +123,11 @@ type SpeedTestConfig struct {
 
 // UnlockConfig 媒体与 AI 解锁检测配置
 type UnlockConfig struct {
-	Enabled            bool     `yaml:"enabled"`              // 是否启用媒体/AI解锁检测
-	EnableAllPlatforms bool     `yaml:"enable_all_platforms"` // 是否一键开启内置全部检测平台（数量随版本增长，可用 -list-platforms 查看当前清单）
-	Concurrent         int      `yaml:"concurrent"`           // 单个节点内部同时并发检测的平台数
-	TimeoutSec         int      `yaml:"timeout_sec"`          // 单个平台检测超时时间（秒）
-	Retries            int      `yaml:"retries"`              // 网络瞬时抖动重试次数
-	Platforms          []string `yaml:"platforms"`            // 按顺序启用并输出到 CSV 的平台 ID 列表
+	Enabled    bool     `yaml:"enabled"`     // 是否启用媒体/AI解锁检测
+	Concurrent int      `yaml:"concurrent"`  // 单个节点内部同时并发检测的平台数
+	TimeoutSec int      `yaml:"timeout_sec"` // 单个平台检测超时时间（秒）
+	Retries    int      `yaml:"retries"`     // 网络瞬时抖动重试次数
+	Platforms  []string `yaml:"platforms"`   // 按顺序启用并输出到 CSV 的平台 ID 列表
 	// IPApiURL IP 情报端点（ip-api.com 协议兼容）。免费版 ip-api.com 仅支持明文 HTTP（HTTPS 需付费 Pro），
 	// 介意中间人可见/篡改时，可设为 "off" 关闭，或改为 HTTPS 付费端点/兼容镜像。
 	// 端点返回的 JSON 必须包含 status/countryCode/isp/org/as/reverse/mobile/proxy/hosting/query 字段。
@@ -146,8 +145,6 @@ type OutputConfig struct {
 	IncludeTypeColumn   bool   `yaml:"include_type_column"`   // 是否输出“类型”列（如 vless, anytls, hysteria2, ss）
 	IncludeServerColumn bool   `yaml:"include_server_column"` // 是否输出“入口地址”列（server:port）
 	IncludeIPColumn     bool   `yaml:"include_ip_column"`     // 是否输出“落地IP”列
-	UnlockedSymbol      string `yaml:"unlocked_symbol"`       // 解锁成功前缀符号（默认 "√"）
-	LockedSymbol        string `yaml:"locked_symbol"`         // 未解锁/不可用符号（默认 "×"）
 	ShowUnlockRegion    bool   `yaml:"show_unlock_region"`    // 解锁成功时附平台访问者证据支持的 ISO-2 地区（如 "√ US"；无独立来源时不附）
 
 	// SplitSubdir 拆分导出时的子目录名（为空表示与报表同目录）
@@ -203,11 +200,10 @@ func DefaultConfig() *Config {
 			SkipIfDead:          true,
 		},
 		Unlock: UnlockConfig{
-			Enabled:            true,
-			EnableAllPlatforms: false,
-			Concurrent:         8,
-			TimeoutSec:         10,
-			Retries:            2,
+			Enabled:    true,
+			Concurrent: 8,
+			TimeoutSec: 10,
+			Retries:    2,
 			Platforms: []string{
 				"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
 				"chatgpt_web",
@@ -246,8 +242,6 @@ func DefaultConfig() *Config {
 			IncludeTypeColumn:   true,
 			IncludeServerColumn: false,
 			IncludeIPColumn:     false,
-			UnlockedSymbol:      "√",
-			LockedSymbol:        "×",
 			ShowUnlockRegion:    true,
 			SplitSubdir:         "",
 		},
@@ -352,12 +346,6 @@ func (c *Config) Normalize() {
 	}
 	if c.Advanced.DebugLogMaxPerNode <= 0 {
 		c.Advanced.DebugLogMaxPerNode = 200
-	}
-	if c.Output.UnlockedSymbol == "" {
-		c.Output.UnlockedSymbol = "√"
-	}
-	if c.Output.LockedSymbol == "" {
-		c.Output.LockedSymbol = "×"
 	}
 }
 

@@ -18,7 +18,6 @@ func TestAuditUnknownRegionAndP95Export(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.UTF8BOM = false
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.Platforms = []string{"netflix"}
 	p := filepath.Join(t.TempDir(), "x.csv")
 	reports := []tester.NodeReport{{Index: 1, Name: "unknown", Alive: true, Region: "-", P95Ms: 14, P95Samples: 1, Unlocks: map[string]unlock.Result{"netflix": {Status: unlock.StatusUnlocked}}}, {Index: 2, Name: "known", Alive: true, Region: "US", P95Ms: 40, P95Samples: 20, Unlocks: map[string]unlock.Result{"netflix": {Status: unlock.StatusUnlocked}}}}
@@ -66,7 +65,7 @@ func TestAuditPartialFailureAndInputProtection(t *testing.T) {
 	}
 
 }
-func TestAuditFailedSourceWarnsOldCSV(t *testing.T) {
+func TestAuditFailedSourceLeavesOldCSVUntouched(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(dir, "out.csv")
@@ -74,7 +73,7 @@ func TestAuditFailedSourceWarnsOldCSV(t *testing.T) {
 	os.WriteFile(old, []byte("historic"), 0600)
 	groups := []parser.SourceGroup{{Kind: "subscription", Source: "https://example.com/secret", Alias: "old", Err: "offline"}}
 	res, err := WriteSplitBySource(cfg, groups, nil)
-	if err == nil || !strings.Contains(res.Files[0].Skipped, "旧 CSV") {
+	if err == nil || res.Files[0].Skipped != "解析失败: offline" {
 		t.Fatalf("%+v %v", res, err)
 	}
 	data, _ := os.ReadFile(old)

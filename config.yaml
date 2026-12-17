@@ -138,13 +138,11 @@ speedtest:
   skip_if_dead: true
 
 # ------------------------------------------------------------------------------
-# 5. 流媒体、AI 解锁与 IP 情报检测配置（默认启用 8 项检测器）
+# 5. 流媒体、AI 解锁与 IP 情报检测配置（默认启用 11 项检测器）
 # 可运行 `node-checker -list-platforms` 查看完整内置平台清单
 # ------------------------------------------------------------------------------
 unlock:
   enabled: true
-  # 设为 true 可一键开启全部媒体/AI 检测项；IP 情报项由 platforms 中的显式 ID 控制
-  enable_all_platforms: false
   # 单个节点内部同时并发请求的平台数
   concurrent: 8
   # 单平台请求超时时间（秒）
@@ -173,7 +171,6 @@ unlock:
     # - "ip_pure_score" # IPPure分：0~100 纯数字（IPv6 不覆盖）
     # - "ip_scam_score" # Scam分：0~100 纯数字
     # - "ip_asn"        # ASN/机构：如 AS20473 Vultr
-    # （旧版合并列 "ip_badges" 仍保留注册以兼容既有配置）
 
     # --- AI 平台 ---
     - "chatgpt_web"       # ChatGPT网页：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；会话探测未通过但首页文档壳可达仍为 √；两源国家冲突为 -；网页被403/验证/限流为 -(风控)；会话与首页均超时/报错/外跳为 -
@@ -247,9 +244,6 @@ output:
 
   # 提示：csv_file / -o 中支持 {time} 时间戳与 {source} 来源占位符，
   #       例如 "reports/{source}_{time}.csv" 会为每个来源各生成一份按时间戳命名的报表
-  # 解锁成功与失败符号
-  unlocked_symbol: "√"
-  locked_symbol: "×"
   # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"）。
   # 仅展示 ChatGPT 网页 / Claude（bootstrap statsig 或 trace） / Gemini / Netflix / Disney+ 等响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
   # 设为 false 可恢复只输出 √ / √(备注) / × / -。

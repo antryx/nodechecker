@@ -37,9 +37,9 @@ inputs:
 
 ## 结果与文件名
 
-默认启用 8 项检测：5 项媒体/AI 解锁检测，以及 `ip_native`、`ip_usage`、`ip_badges` 三项 IP 情报。默认 CSV 为 14 列；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
+默认启用 11 项检测：6 项正交 IP 情报（`ip_native`、`ip_usage`、`ip_subnet`、`ip_anon`、`ip_abuse`、`ip_coverage`）与 5 项媒体/AI 解锁检测（`chatgpt_web`、`gemini`、`claude`、`netflix`、`disney`），另有 3 项默认注释的可选审计列（`ip_pure_score`、`ip_scam_score`、`ip_asn`）。默认 CSV 为 17 列（含 `协议` 列）；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
 
-三项 IP 情报始终独立输出。如果已知落地 IP，只采用报告该 IP 的自查来源；若落地 IP 未知且多个有效自查来源报告不同 IP，不按响应速度或多数票选取：核心归属、接入用途显示“未知”，IP 标签显示 `-`（未确认），诊断原因为 `ip_source_conflict`。仅一个来源成功时仍可使用该来源，无法保证它与其他服务访问所用出口相同；超时或失败的来源不构成冲突。
+6 项 IP 情报始终独立输出。如果已知落地 IP，只采用报告该 IP 的自查来源；若落地 IP 未知且多个有效自查来源报告不同 IP，不按响应速度或多数票选取：`核心归属`、`接入用途`、`网段特征` 显示“未知”，`匿名属性`、`滥用信号`、`核验覆盖` 显示 `-`（未确认），诊断原因为 `ip_source_conflict`。仅一个来源成功时仍可使用该来源，无法保证它与其他服务访问所用出口相同；超时或失败的来源不构成冲突。
 
 `output.show_unlock_region` 默认 `true`：解锁成功且地区来自平台自身访问者证据时，在符号与括号备注后附严格两位国家码，例如 `√ CH`、`√ US`、`√(网页异常) IT`。注意 `地区支持`、`风控未验证`、`仅自制` 三个备注按设计不写进 CSV（Netflix 的「仅自制」在 CSV 里就是纯 `√ IT`），因此带括号的备注实际只会出现 `网页异常`（覆盖 ChatGPT 网页、Claude 的 `bootstrap statsig` / `claude.ai` trace、Gemini 精确 ISO-3 转 ISO-2、Netflix 页面请求国家/同源地区 URL，以及 Disney+ BAM 匿名设备会话自报国家（须同次签发匿名授权，`disney_bam_session` 及 `+pub`/`+web` 组合））。`×`、`-`、`核心归属` 等直接取值列不变；无独立访问者地区来源或未注明来源的结果（包括旧版 `anthropic_api` 落地国回退）保持纯 `√` / `√(备注)`，`UK`、`XX`、`AN` 等非严格代码不展示，也不改变解锁判定。设为 `false` 可恢复只输出符号与备注。以上结论均不验证账号登录、订阅状态或实际播放。
 
@@ -74,7 +74,7 @@ inputs:
 - `-version` 打印程序及内置 Mihomo 内核版本
 - `-validate -online` 会在静态校验之后额外实拉每个订阅，按正常运行的 URL 处理、UA 和 flag=meta 回退策略拉取，报告最后一次尝试的 HTTP 状态码、体积与可解析节点数（不加 `-online` 时完全不联网，空订阅或死链也可能显示「通过」）
 - `-platforms a,b` 只启用指定的解锁检测平台 ID（覆盖 `unlock.platforms`）；`-list-platforms` 可查看全部 ID
-- 若同时指定 `-all-platforms` 或 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
+- 若同时指定 `-platforms` 和 `-no-unlock`，以 `-no-unlock` 为准。要修改延迟采样或其他选项，可查看 `config.yaml` 的注释。部分订阅可能限制请求或随时变化；失败结果不代表其他网络环境一定无法使用。
 
 ## 从源码编译
 
@@ -99,7 +99,7 @@ Linux/macOS：
 sha256sum -c node-checker-windows.zip.sha256
 ```
 
-维护者可通过 GitHub Actions 的 **Node Checker Run** 手动构建发布 ZIP。留空 `release_tag` 时，ZIP 和校验文件只作为 Actions artifact 保存；指定已有版本标签（如 `v1.5.0`）时，工作流会校验哈希并将两者上传到该 Release。生成文件不会提交回仓库。
+维护者可通过 GitHub Actions 的 **Node Checker Run** 手动构建发布 ZIP。留空 `release_tag` 时，ZIP 和校验文件只作为 Actions artifact 保存；指定已有版本标签（如 `v1.18.0`）时，工作流会校验哈希并将两者上传到该 Release。生成文件不会提交回仓库。
 
 ## 维护者须知
 
@@ -115,6 +115,6 @@ sha256sum -c node-checker-windows.zip.sha256
 
 ## 隐私与流量提示
 
-检测时会访问第三方服务，出口 IP 会暴露给相应服务。IP 情报检测默认开启，导出 6 个正交主列（`核心归属`、`接入用途`、`网段特征`、`匿名属性`、`滥用信号`、`核验覆盖`，另提供可选审计列 `ip_pure_score`/`ip_scam_score`/`ip_asn` 及向后兼容的旧合并列 `ip_badges`）；会并发查询 ip-api.com 免费 HTTP 接口（未加密，可能被链路观察或篡改）与 ipinfo.io 免费 HTTPS 接口（加密、无需 key、约 5 万次/月），并按需查询 ippure、RIPEstat WHOIS、scamalytics.com、api.stopforumspam.org 以及 Tor Project 官方出口列表（仅覆盖 IPv4，进程内缓存）。已知落地 IP 时，默认 `ip-api.com` / `pro.ip-api.com`（`/json/<ip>`）、`ipinfo.io`（`/<ip>/json`）以及含 `{ip}` 占位符的模板会直接按目标 IP 查询，以避免多 IP SNAT 出口池或双栈漂移导致的响应丢弃；自定义域名保持原地址。结果受情报源覆盖与准确性限制，不应作为高可信安全判断；`核验覆盖` 按协议族动态计算（IPv4 满分 `5/5源`，IPv6 不含 ippure 与 torlist 满分 `3/3源`），通用风险源少于 2 个且无命中时 `匿名属性`/`滥用信号` 显示 `未核全`；欺诈分不再推导代理标签，仅区分多源印证/实证信号（`高危滥用`、`滥用举报`、`Tor`、`住宅代理`）与单源提示（`单源高分`、`疑似代理`），非营利/学术/公共机构子网标记为中性的 `非ISP子段`。介意明文 HTTP 时可将 `unlock.ip_api_url` 设为 `off`，或换成兼容的 HTTPS 服务（ip-api Pro 需付费）；`unlock.ip_https_url: off` 只关闭 HTTPS 伴生源。RIPEstat WHOIS 与仅在并发源未返回 ASN 时兜底触发的 RIPEstat `prefix-overview`，在生产节点代理查询失败时可能从运行本机直接查询，将被测出口 IP 发给 RIPEstat；该直连不使用系统代理环境变量。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。
+检测时会访问第三方服务，出口 IP 会暴露给相应服务。IP 情报检测默认开启，导出 6 个正交主列（`核心归属`、`接入用途`、`网段特征`、`匿名属性`、`滥用信号`、`核验覆盖`，另提供可选审计列 `ip_pure_score`/`ip_scam_score`/`ip_asn`）；会并发查询 ip-api.com 免费 HTTP 接口（未加密，可能被链路观察或篡改）与 ipinfo.io 免费 HTTPS 接口（加密、无需 key、约 5 万次/月），并按需查询 ippure、RIPEstat WHOIS、scamalytics.com、api.stopforumspam.org 以及 Tor Project 官方出口列表（仅覆盖 IPv4，进程内缓存）。已知落地 IP 时，默认 `ip-api.com` / `pro.ip-api.com`（`/json/<ip>`）、`ipinfo.io`（`/<ip>/json`）以及含 `{ip}` 占位符的模板会直接按目标 IP 查询，以避免多 IP SNAT 出口池或双栈漂移导致的响应丢弃；自定义域名保持原地址。结果受情报源覆盖与准确性限制，不应作为高可信安全判断；`核验覆盖` 按协议族动态计算（IPv4 满分 `5/5源`，IPv6 不含 ippure 与 torlist 满分 `3/3源`），通用风险源少于 2 个且无命中时 `匿名属性`/`滥用信号` 显示 `未核全`；欺诈分不再推导代理标签，仅区分多源印证/实证信号（`高危滥用`、`滥用举报`、`Tor`、`住宅代理`）与单源提示（`单源高分`、`疑似代理`），非营利/学术/公共机构子网标记为中性的 `非ISP子段`。介意明文 HTTP 时可将 `unlock.ip_api_url` 设为 `off`，或换成兼容的 HTTPS 服务（ip-api Pro 需付费）；`unlock.ip_https_url: off` 只关闭 HTTPS 伴生源。RIPEstat WHOIS 与仅在并发源未返回 ASN 时兜底触发的 RIPEstat `prefix-overview`，在生产节点代理查询失败时可能从运行本机直接查询，将被测出口 IP 发给 RIPEstat；该直连不使用系统代理环境变量。节点测速产生实际流量；`download_mb` 限制的是每轮各并发流读取的响应体总量，并非网络总字节硬上限：协议开销、缓冲、失败后的备用地址和重试都会增加实际流量。订阅链接可能包含访问凭据，请勿分享配置或诊断日志；旧 Git 历史里的凭据不会因删除当前文件而消失。
 
 GitHub Actions 的 Node Checker Run 默认不将结果发布为 Issue；仅确认可公开时才勾选 `publish_results`。勾选后 CSV 和控制台摘要会写入 Issue，在公开仓库中任何人可见；关闭 Issue 也不会删除其内容。无论是否发布 Issue，工作流日志和结果 artifact 仍可能包含节点名称与检测结果，启用 `diagnostics` 时还会上传可能包含入口地址、落地 IP 或 SNI 的诊断 artifact（保留 3 天）；结果 artifact 保留 14 天。仓库读者可能访问这些资料，请勿在公开仓库中使用私人订阅，触发参数也不可用于保密。

@@ -30,12 +30,6 @@ on:
         type: boolean
         default: false
 
-      compare_preflight:
-        description: "对同一订阅依次运行预检开启和关闭（耗时与流量约为两倍）"
-        required: false
-        type: boolean
-        default: false
-
       build_package:
         description: "构建 Windows 发布包（无需订阅；只上传 Actions artifact，不提交到仓库）"
         required: false
@@ -43,7 +37,7 @@ on:
         default: false
 
       release_tag:
-        description: "可选：将刚生成的 ZIP 和校验文件附加到已有 Release，例如 v1.5.0"
+        description: "可选：将刚生成的 ZIP 和校验文件附加到已有 Release，例如 v1.18.0"
         required: false
         type: string
 
@@ -98,7 +92,6 @@ jobs:
           INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
           DIAGNOSTICS: ${{ inputs.diagnostics }}
           NO_SPEED: ${{ inputs.no_speed }}
-          COMPARE_PREFLIGHT: ${{ inputs.compare_preflight }}
         run: |
           # 手动填写的参数优先于 Secret：触发者显式给出的链接才是本次要测的。
           EFFECTIVE_SUB_URL="${INPUT_SUBSCRIPTION_URL:-$SUBSCRIPTION_URL}"
@@ -108,17 +101,7 @@ jobs:
             echo "本次已关闭下载带宽测速（-no-speed）；仍会进行延迟和解锁请求。"
           fi
           if [ "$DIAGNOSTICS" = "true" ]; then EXTRA+=(-debug); fi
-          if [ "$COMPARE_PREFLIGHT" = "true" ]; then
-            for mode in on off; do
-              MODE_EXTRA=()
-              if [ "$mode" = "off" ]; then MODE_EXTRA+=(-no-preflight); fi
-              start=$SECONDS
-              ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o "output/$mode/result.csv" -no-progress -no-color "${EXTRA[@]}" "${MODE_EXTRA[@]}" 2>&1 | tee "checker-$mode.log"
-              echo "$mode elapsed_seconds=$((SECONDS-start))" | tee -a comparison-timing.txt
-            done
-          else
-            ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
-          fi
+          ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c config.yaml -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
           echo "--- output 目录 ---"
           ls -R output || true
 
@@ -134,8 +117,7 @@ jobs:
           import collections, glob, json, os, pathlib, re
 
           MAX = 55_000
-          # GitHub Issue 正文硬上限 65536 字符：单文件截断之外还必须做全局预算，
-          # 否则 compare_preflight 的两套 CSV（每套最多 55k）一定把 gh issue create 顶爆。
+          # GitHub Issue 正文硬上限 65536 字符：单文件截断之外还保留全局预算，防止多文件拼接顶爆 gh issue create。
           TOTAL_BUDGET = 60_000
           parts = [f"运行：{os.environ['RUN_URL']}", ""]
 
@@ -442,9 +424,6 @@ jobs:
               parts += [f"{' '.join(k)}: {c}" for k, c in sorted(dsn_struct.items())]
               parts += ["```", ""]
 
-          timing = pathlib.Path("comparison-timing.txt")
-          if timing.exists():
-              parts += ["### 比较耗时", "", "```text", timing.read_text().strip(), "```", ""]
           for log in sorted(pathlib.Path(".").glob("checker*.log")):
               lines = log.read_text(errors="replace").splitlines()
               preflight = [line for line in lines if "[预检]" in line]
@@ -485,7 +464,6 @@ jobs:
           path: |
             output/
             checker*.log
-            comparison-timing.txt
           if-no-files-found: warn
           retention-days: 14
 
@@ -579,7 +557,7 @@ jobs:
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Expected a version tag such as v1.5.0."
+            echo "::error::Expected a version tag such as v1.18.0."
             exit 1
           fi
           TAG_OBJ_TYPE="$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.type')"

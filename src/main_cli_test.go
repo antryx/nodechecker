@@ -18,7 +18,6 @@ func TestApplyCLIOverrides(t *testing.T) {
 	cfg.Network.Concurrent = 6
 	cfg.SpeedTest.Enabled = true
 	cfg.Unlock.Enabled = false
-	cfg.Unlock.EnableAllPlatforms = false
 	cfg.Unlock.Platforms = []string{"netflix", "disney"}
 	cfg.Advanced.Retry.Enabled = true
 
@@ -28,19 +27,18 @@ func TestApplyCLIOverrides(t *testing.T) {
 	}
 
 	applyCLIOverrides(cfg, cliOverrides{
-		files:        []string{"extra-a.yaml, extra-b.yaml", commaPath},
-		subs:         []string{" https://cli.example/one, ,https://cli.example/two ", "https://cli.example/three?token=a,b"},
-		output:       "cli.csv",
-		concurrent:   24,
-		noSpeed:      true,
-		allPlatforms: true,
-		noUnlock:     true, // Explicit skip remains higher priority than -all-platforms.
-		noPreflight:  true,
-		noRetry:      true,
-		crashLog:     true,
-		debug:        true,
-		noProgress:   true,
-		noColor:      true,
+		files:       []string{"extra-a.yaml, extra-b.yaml", commaPath},
+		subs:        []string{" https://cli.example/one, ,https://cli.example/two ", "https://cli.example/three?token=a,b"},
+		output:      "cli.csv",
+		concurrent:  24,
+		noSpeed:     true,
+		noUnlock:    true,
+		noPreflight: true,
+		noRetry:     true,
+		crashLog:    true,
+		debug:       true,
+		noProgress:  true,
+		noColor:     true,
 	})
 
 	if want := []string{"from-config.yaml", "extra-a.yaml", "extra-b.yaml", commaPath}; !reflect.DeepEqual(cfg.Inputs.LocalFiles, want) {
@@ -56,10 +54,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 		t.Error("-no-speed should disable speed testing")
 	}
 	if cfg.Unlock.Enabled {
-		t.Error("-no-unlock should take precedence over -all-platforms")
-	}
-	if !cfg.Unlock.EnableAllPlatforms {
-		t.Error("-all-platforms should set EnableAllPlatforms even when -no-unlock disables unlocking")
+		t.Error("-no-unlock should disable unlocking")
 	}
 	if cfg.Network.Preflight {
 		t.Error("-no-preflight should disable the server preflight")
@@ -71,14 +66,13 @@ func TestApplyCLIOverrides(t *testing.T) {
 		t.Errorf("progress overrides not applied: %+v", cfg.Advanced.ProgressBar)
 	}
 
-	// -platforms：覆盖 platforms 列表、取消全开，并隐式启用解锁检测。
+	// -platforms：覆盖 platforms 列表并隐式启用解锁检测。
 	cfg = config.DefaultConfig()
 	cfg.Unlock.Enabled = false
-	cfg.Unlock.EnableAllPlatforms = true
 	cfg.Unlock.Platforms = []string{"netflix", "disney"}
 	applyCLIOverrides(cfg, cliOverrides{platforms: " Netflix ,, gemini "})
-	if !cfg.Unlock.Enabled || cfg.Unlock.EnableAllPlatforms {
-		t.Errorf("-platforms should enable unlock and clear enable_all_platforms: %+v", cfg.Unlock)
+	if !cfg.Unlock.Enabled {
+		t.Errorf("-platforms should enable unlock: %+v", cfg.Unlock)
 	}
 	if want := []string{"Netflix", "gemini"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms = %#v, want %#v", cfg.Unlock.Platforms, want)

@@ -1,7 +1,6 @@
 package validate
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -9,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/antryx/nodechecker/internal/config"
-	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 func writeTemp(t *testing.T, content string) string {
@@ -58,8 +56,6 @@ unlock:
 output:
   csv_file: "result.csv"
   utf8_bom: true
-  unlocked_symbol: "√"
-  locked_symbol: "×"
 advanced:
   retry:
     enabled: true
@@ -114,8 +110,6 @@ unlock:
 output:
   csv_file: "res:ult*.csv"
   utf8_bom: false
-  unlocked_symbol: "√"
-  locked_symbol: "√"
 advanced:
   retry:
     enabled: true
@@ -149,7 +143,6 @@ advanced:
 		{`unlock.platforms["3"]`, LevelWarn},  // netflix 重复
 		{"output.csv_file", LevelError},       // 非法字符
 		{"output.utf8_bom", LevelWarn},
-		{"output.unlocked_symbol", LevelError}, // 两符号相同
 		{"advanced.retry.enabled", LevelWarn},
 		{"advanced.crash_log.dir", LevelError}, // Windows 非法字符
 		{"advanced.debug_log_max_per_node", LevelWarn},
@@ -323,12 +316,9 @@ advanced:
   retry:
     enabled: true
     max_attempts: 5
-output:
-  unlocked_symbol: "yes"
-  locked_symbol: "×"
 `)
 	r := Config(p)
-	space, ping, retry, symbol := 0, 0, 0, 0
+	space, ping, retry := 0, 0, 0
 	for _, i := range r.Issues {
 		if strings.Contains(i.Problem, "订阅链接包含空格") {
 			space++
@@ -345,31 +335,27 @@ output:
 				t.Fatal("incorrect clamp warning")
 			}
 		}
-		if strings.Contains(i.Problem, "自定义解锁符号") {
-			symbol++
-		}
 	}
-	if space != 1 || ping != 1 || retry != 1 || symbol != 1 {
-		t.Fatalf("space=%d ping=%d retry=%d symbol=%d", space, ping, retry, symbol)
+	if space != 1 || ping != 1 || retry != 1 {
+		t.Fatalf("space=%d ping=%d retry=%d", space, ping, retry)
 	}
 }
 
-// 全开模式：媒体/AI 全部生效 + 显式列出的 Risk 项；显式列表里拼错/重复的 ID 同样要报出，且拼错的不计入「实际生效」。
-func TestValidateAllPlatformsCountsMediaPlusExplicitRiskOnly(t *testing.T) {
+// 显式列表里拼错/重复的 ID 同样要报出，且拼错的不计入「实际生效」。
+func TestValidateActivePlatformsDeduplicatesAndRejectsUnknown(t *testing.T) {
 	path := writeTemp(t, `
 inputs:
   manual_nodes:
     - "vless://uuid@example.com:443?security=tls&sni=example.com#US美国01"
 unlock:
   enabled: true
-  enable_all_platforms: true
   platforms:
     - "ip_native"
     - "ip_native"
     - "ip_natve"
 `)
 	res := Config(path)
-	want := fmt.Sprintf("解锁检测：开启（实际生效 %d 项）", len(unlock.MediaPlatformIDs())+1)
+	want := "解锁检测：开启（实际生效 1 项）"
 	var found bool
 	for _, line := range res.Summary {
 		if strings.HasPrefix(line, "解锁检测：") {
@@ -383,10 +369,10 @@ unlock:
 		t.Fatalf("summary 缺少解锁检测统计: %#v", res.Summary)
 	}
 	if is := findIssue(res.Issues, `unlock.platforms["2"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Problem, "ip_natve") {
-		t.Fatalf("全开模式下拼错的显式平台 ID 也应报错，got %+v", res.Issues)
+		t.Fatalf("拼错的平台 ID 应报错，got %+v", res.Issues)
 	}
 	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is == nil || is.Level != LevelWarn || !strings.Contains(is.Problem, "重复") {
-		t.Fatalf("全开模式下重复的显式平台 ID 也应告警，got %+v", res.Issues)
+		t.Fatalf("重复的平台 ID 应告警，got %+v", res.Issues)
 	}
 }
 
