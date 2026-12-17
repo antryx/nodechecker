@@ -92,11 +92,11 @@ type IPProfile struct {
 	InTorList         bool // 目标 IPv4 命中 Tor Project 官方 bulk exit list
 
 	// 正交拆分输出字段（Excel 单列单义，零 "/" 拼接）
-	Attribution   string   // 原生 | 广播 | 不适用 | Bogon | 未知
-	PrimaryType   string   // 住宅 | 移动 | 机房 | 企业 | 教育 | 政府 | CDN | 公共DNS | 未知
-	SubnetFeature string   // 正常 | ISP段托管 | 代理商网段 | 非ISP子段 | 未知
-	AnonLabel     string   // 无 | Tor | 隐私中继 | 住宅代理 | 疑似代理 | 未核全
-	AbuseLabel    string   // 无 | 高危滥用 | 滥用举报 | 单源高分 | 未核全
+	Attribution   string // 原生 | 广播 | 不适用 | Bogon | 未知
+	PrimaryType   string // 住宅 | 移动 | 机房 | 企业 | 教育 | 政府 | CDN | 公共DNS | 未知
+	SubnetFeature string // 正常 | ISP段托管 | 代理商网段 | 非ISP子段 | 未知
+	AnonLabel     string // 无 | Tor | 隐私中继 | 住宅代理 | 疑似代理 | 未核全
+	AbuseLabel    string // 无 | 高危滥用 | 滥用举报 | 单源高分 | 未核全
 	CoverageValid int    // 有效返回的风险源个数
 	CoverageTotal int    // 按协议族动态计算的分母（IPv4 为 5，IPv6 为 3）
 }

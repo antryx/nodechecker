@@ -112,11 +112,11 @@ func main() {
 
 	resolvedCfgPath := resolveConfigPath(cfgPath)
 	overrides := cliOverrides{
-		files:        cliFiles,
-		subs:         cliSubs,
-		output:       cliOut,
-		concurrent:   cliConcurrent,
-		nodeTimeout:  cliNodeTimeout,
+		files:       cliFiles,
+		subs:        cliSubs,
+		output:      cliOut,
+		concurrent:  cliConcurrent,
+		nodeTimeout: cliNodeTimeout,
 		noSpeed:     noSpeed,
 		noUnlock:    noUnlock,
 		noRetry:     noRetry,
@@ -124,8 +124,8 @@ func main() {
 		noPreflight: noPreflight,
 		platforms:   cliPlatforms,
 		debug:       debugMode,
-		noProgress:   noProgress,
-		noColor:      noColor,
+		noProgress:  noProgress,
+		noColor:     noColor,
 	}
 
 	// 即使配置文件无法加载，也要先登记命令行订阅中的凭据用于错误脱敏。
