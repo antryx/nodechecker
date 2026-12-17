@@ -20,7 +20,7 @@ func safeYAMLUnmarshal(data []byte, out any) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Debug("YAML 解析库内部 panic，已降级为解析失败", "panic", recovered)
-			err = &yamlPanicError{recovered: recovered}
+			err = &yamlPanicError{}
 		}
 	}()
 	return yaml.Unmarshal(data, out)
@@ -28,9 +28,7 @@ func safeYAMLUnmarshal(data []byte, out any) (err error) {
 
 // yamlPanicError 表示「解析库自身崩了」而不是「内容不是合法 YAML」。
 // 单独成型便于上层区分：前者应跳过该段，后者可以继续尝试行级解析。
-type yamlPanicError struct {
-	recovered any
-}
+type yamlPanicError struct{}
 
 func (e *yamlPanicError) Error() string {
 	return "YAML 解析器内部异常（已跳过该段）"

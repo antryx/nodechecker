@@ -109,10 +109,6 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		return res
 	}
 	text := string(raw)
-	if strings.ContainsRune(text, '\t') {
-		res.add(LevelWarn, "config", "文件中存在制表符（Tab）缩进",
-			"YAML 规范禁止用 Tab 缩进，请把 Tab 全部替换为 2 个空格，否则可能出现「解析到一半字段丢失」的诡异问题")
-	}
 	if strings.Contains(text, "\u00a0") {
 		res.add(LevelWarn, "config", "文件中存在不换行空格（NBSP，常见于从网页/微信复制的内容）",
 			"请重新输入该处内容，NBSP 会让 YAML 解析出的值带上隐藏字符，导致 URL 或平台 ID 匹配失败")
@@ -127,13 +123,16 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		if strings.Contains(msg, "field") && strings.Contains(msg, "not found") {
 			res.add(LevelError, "config", fmt.Sprintf("存在未知或拼写错误的配置项: %s", msg),
 				"对照 config.yaml 注释检查字段名（大小写与下划线都必须一致），或删除该字段使用默认值")
+		} else if strings.Contains(strings.ToLower(msg), "tab") {
+			res.add(LevelError, "config", fmt.Sprintf("YAML 缩进含制表符（Tab）导致解析失败: %s", msg),
+				"YAML 规范禁止用 Tab 缩进，请仅把对应缩进位置的 Tab 替换为 2 个空格")
 		} else {
 			res.add(LevelError, "config", fmt.Sprintf("YAML 语法解析失败: %s", msg),
 				"常见原因：缩进层级不一致、冒号后缺少空格、值里含未加引号的 # 或 :、中文引号。可用在线 YAML 校验器辅助排查")
 		}
 	}
 
-	cfg, loadErr := config.Load(path)
+	cfg, loadErr := config.LoadBytes(raw)
 	if loadErr != nil {
 		res.add(LevelError, "config", fmt.Sprintf("加载配置失败: %v", loadErr), "先修复上面的 YAML 语法/字段问题")
 		return res
@@ -162,7 +161,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		fmt.Sprintf("节点来源：订阅 %d 个 / 本地文件 %d 个 / 手动粘贴 %d 条",
 			len(cfg.Inputs.Subscriptions), len(cfg.Inputs.LocalFiles), len(cfg.Inputs.ManualNodes)),
 		fmt.Sprintf("解锁检测：%s（实际生效 %d 项）", onOff(cfg.Unlock.Enabled), activePlatformCount(cfg)),
-		fmt.Sprintf("带宽测速：%s（单节点上限 %d MB）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
+		fmt.Sprintf("带宽测速：%s（每次尝试单地址预算 %d MB，换源与重测另计）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
 		fmt.Sprintf("失败自动重测：%s（最多 %d 次尝试）", onOff(cfg.Advanced.Retry.Enabled), max(cfg.Advanced.Retry.MaxAttempts, 1)),
 		fmt.Sprintf("崩溃日志：%s（目录 %s）", onOff(cfg.Advanced.CrashLog.Enabled), cfg.Advanced.CrashLog.Dir),
 		"导出模式：始终按来源拆分为独立 CSV",
@@ -208,6 +207,14 @@ func checkInputs(res *Result, cfg *config.Config) {
 	}
 
 	seen := map[string]int{}
+	providedSources := 0
+	usableSources := 0
+	for _, raw := range in.ManualNodes {
+		if strings.TrimSpace(raw) != "" {
+			providedSources++
+			usableSources++
+		}
+	}
 	for i, raw := range in.Subscriptions {
 		u := strings.TrimSpace(raw)
 		field := fmt.Sprintf("inputs.subscriptions[%d]", i)
@@ -231,12 +238,15 @@ func checkInputs(res *Result, cfg *config.Config) {
 		if !validURLAuthority(parsed) {
 			res.add(LevelError, field, "订阅链接的域名或端口无效（内容已隐藏）", "检查域名与端口（1–65535）")
 		}
+		providedSources++
 		if parsed.Scheme != "http" && parsed.Scheme != "https" {
-			res.add(LevelWarn, field, fmt.Sprintf("订阅链接使用了非常规协议 %q", parsed.Scheme), "机场订阅一般为 https，请确认没有被改坏")
+			res.add(LevelWarn, field, fmt.Sprintf("订阅链接使用了不支持的协议 %q（本来源将被跳过）", parsed.Scheme), "运行时仅支持 http:// 或 https:// 订阅，请确认链接协议")
+		} else {
+			usableSources++
 		}
 		if n, dup := seen[u]; dup {
-			res.add(LevelWarn, field, fmt.Sprintf("与第 %d 个订阅完全相同（会重复拉取并重复测两遍，输出行数也会翻倍）", n+1),
-				"1:1 模式下程序不会去重，若确是笔误请删除；若确实要测两遍请忽略本条")
+			res.add(LevelWarn, field, fmt.Sprintf("与第 %d 个订阅完全相同（会重复拉取并保留来源行；相同节点配置可复用同一次检测）", n+1),
+				"1:1 模式下程序保留全部来源行；若确是笔误请删除")
 		} else {
 			seen[u] = i
 		}
@@ -267,10 +277,20 @@ func checkInputs(res *Result, cfg *config.Config) {
 		if info.Size() == 0 {
 			res.add(LevelWarn, field, fmt.Sprintf("文件为空: %s", p), "确认导出节点文件时没有失败")
 		}
-		if info.Size() > 32*1024*1024 {
-			res.add(LevelWarn, field, fmt.Sprintf("文件体积较大（%.1f MB），解析可能较慢", float64(info.Size())/(1024*1024)),
-				"若只是测试，建议先用少量节点验证流程")
+		providedSources++
+		if info.Size() > parser.MaxSubscriptionBytes {
+			res.add(LevelWarn, field, fmt.Sprintf("文件超过 %d MiB 读取上限（%.1f MB），本来源将被跳过", parser.MaxSubscriptionBytes>>20, float64(info.Size())/(1024*1024)),
+				"请拆分文件或过滤无效节点后再测")
+		} else {
+			usableSources++
+			if info.Size() > 32*1024*1024 {
+				res.add(LevelWarn, field, fmt.Sprintf("文件体积较大（%.1f MB），解析可能较慢", float64(info.Size())/(1024*1024)),
+					"若只是测试，建议先用少量节点验证流程")
+			}
 		}
+	}
+	if providedSources > 0 && usableSources == 0 {
+		res.add(LevelError, "inputs", "所有已提供的节点来源均确定不可读取（不支持的协议或超过读取上限）", "请至少保留一个合法的 HTTP(S) 订阅、未超限本地文件或手动节点")
 	}
 
 	for i, raw := range in.ManualNodes {
@@ -283,7 +303,8 @@ func checkInputs(res *Result, cfg *config.Config) {
 		// 与解析器共用同一份协议清单（通过 parser.IsKnownLinkScheme 查询），避免这里漏掉新协议而误报警告。
 		scheme, _, hasScheme := strings.Cut(s, "://")
 		ok := hasScheme && parser.IsKnownLinkScheme(scheme)
-		if !ok && !strings.Contains(s, "=") {
+		isFlowObj := strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}")
+		if !ok && !strings.Contains(s, "=") && !isFlowObj {
 			res.add(LevelWarn, field, fmt.Sprintf("无法识别的节点写法: %s", truncateRunes(s, 40)),
 				"应为分享链接（如 vless:// / ss:// / hysteria2://）或 Surge/Surfboard 的 `名字 = 协议, 地址, 端口, ...` 行")
 		}
@@ -313,13 +334,19 @@ func checkNetwork(res *Result, cfg *config.Config) {
 	if n.Concurrent <= 2 {
 		res.add(LevelInfo, "network.concurrent", fmt.Sprintf("节点并发数偏小（%d）", n.Concurrent), "节点多时测速会非常慢，建议 8~16")
 	}
-	if n.SpeedConcurrent > n.Concurrent {
-		res.add(LevelWarn, "network.speed_concurrent", fmt.Sprintf("测速并发（%d）大于节点并发（%d），实际会被节点并发限制", n.SpeedConcurrent, n.Concurrent),
-			"把 speed_concurrent 设为不超过 concurrent 的值")
+	if cfg.SpeedTest.Enabled {
+		if n.SpeedConcurrent > n.Concurrent {
+			res.add(LevelWarn, "network.speed_concurrent", fmt.Sprintf("测速并发（%d）大于节点并发（%d），多节点并行下载会分摊带宽", n.SpeedConcurrent, n.Concurrent),
+				"把 speed_concurrent 设为 2~4 通常更稳定")
+		}
+		if n.SpeedConcurrent >= 8 {
+			res.add(LevelWarn, "network.speed_concurrent", fmt.Sprintf("同时测速节点过多（%d）", n.SpeedConcurrent),
+				"多个节点同时下载会平分你的宽带，导致每个节点的带宽都被低估，建议 2~4")
+		}
 	}
-	if n.SpeedConcurrent >= 8 {
-		res.add(LevelWarn, "network.speed_concurrent", fmt.Sprintf("同时测速节点过多（%d）", n.SpeedConcurrent),
-			"多个节点同时下载会平分你的宽带，导致每个节点的带宽都被低估，建议 2~4")
+	if n.NodeTimeoutSec > config.MaxNodeTimeoutSec {
+		res.add(LevelError, "network.node_timeout_sec", fmt.Sprintf("单节点总预算超出 64 位时长上限（%d 秒）", n.NodeTimeoutSec),
+			fmt.Sprintf("请设为 0（不限时）或不超过 %d 秒（推荐 120~180）", config.MaxNodeTimeoutSec))
 	}
 	if n.NodeTimeoutSec > 0 && n.NodeTimeoutSec < 60 {
 		res.add(LevelWarn, "network.node_timeout_sec", fmt.Sprintf("单节点总预算过短（%d 秒）", n.NodeTimeoutSec),
@@ -340,12 +367,14 @@ func checkLatency(res *Result, cfg *config.Config) {
 	if !l.Enabled {
 		res.add(LevelInfo, "latency.enabled", "已关闭延迟检测，TTFB / P95 将无法反映真实情况", "除非只需解锁结果，否则建议开启")
 	}
-	if l.PingCount > 100 {
-		res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数过多（%d）", l.PingCount), "30~50 次已足够，再多只增加耗时")
-	}
-	if l.PingCount < 20 {
-		res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数偏少（%d）", l.PingCount),
-			"P95 需要至少 20 个样本才有统计意义（n<20 时 P95 几乎等于最大值，每次运行结果会大幅跳动）；建议设 30")
+	if l.Enabled {
+		if l.PingCount > 100 {
+			res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数过多（%d）", l.PingCount), "30~50 次已足够，再多只增加耗时")
+		}
+		if l.PingCount < 20 {
+			res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数偏少（%d）", l.PingCount),
+				"有效样本不足 20 个时不会显示 P95（导出为 -）；建议设 30")
+		}
 	}
 	if l.TimeoutMS < 1000 {
 		res.add(LevelWarn, "latency.timeout_ms", fmt.Sprintf("单次探测超时过短（%d ms）", l.TimeoutMS), "跨境节点冷启动常需 2~5 秒，建议 3000~5000")
@@ -353,8 +382,11 @@ func checkLatency(res *Result, cfg *config.Config) {
 	if l.TimeoutMS > 15000 {
 		res.add(LevelWarn, "latency.timeout_ms", fmt.Sprintf("单次探测超时过长（%d ms）", l.TimeoutMS), "死节点会长时间占用并发槽位，建议不超过 8000")
 	}
-	if !validHTTPURL(l.ProbeURL) || !validHTTPURL(l.FallbackProbeURL) {
-		res.add(LevelError, "latency.probe_url", "探测地址必须以 http:// 或 https:// 开头", "推荐 https://cp.cloudflare.com/generate_204")
+	if !validHTTPURL(l.ProbeURL) {
+		res.add(LevelError, "latency.probe_url", "主探测地址必须以 http:// 或 https:// 开头", "推荐 https://cp.cloudflare.com/generate_204")
+	}
+	if !validHTTPURL(l.FallbackProbeURL) {
+		res.add(LevelError, "latency.fallback_probe_url", "备用探测地址必须以 http:// 或 https:// 开头", "推荐 https://www.gstatic.com/generate_204")
 	}
 	if strings.Contains(l.ProbeURL, "gstatic") || strings.Contains(strings.ToLower(l.ProbeURL), "google") {
 		res.add(LevelInfo, "latency.probe_url", "使用 Google 探测地址在国内部分网络下会额外增加延迟",
@@ -368,20 +400,30 @@ func checkSpeed(res *Result, cfg *config.Config) {
 		res.add(LevelInfo, "speedtest.enabled", "已关闭带宽测速，CSV 中「带宽」列将全部为 0.00", "试试 -no-speed 更快，但报表会失去带宽信息")
 		return
 	}
-	if s.DownloadMB > 200 {
-		res.add(LevelWarn, "speedtest.download_mb", fmt.Sprintf("单节点测速上限过大（%d MB）", s.DownloadMB),
-			"200 个节点 × 100 MB = 20 GB 流量，很容易把机场套餐烧完，建议 10~30")
+	if s.DownloadMB > config.MaxSpeedDownloadMB {
+		res.add(LevelError, "speedtest.download_mb", fmt.Sprintf("单次测速响应体预算超出 64 位字节上限（%d MB）", s.DownloadMB),
+			fmt.Sprintf("请设为 1~%d（推荐 10~30）", config.MaxSpeedDownloadMB))
+	} else if s.DownloadMB > 200 {
+		res.add(LevelWarn, "speedtest.download_mb", fmt.Sprintf("单次测速响应体预算过大（%d MB，换源和重测另计）", s.DownloadMB),
+			"节点较多且开启重测/换源时会成倍消耗套餐流量，建议 10~30")
 	}
 	if s.DownloadMB < 5 {
-		res.add(LevelInfo, "speedtest.download_mb", fmt.Sprintf("单节点测速上限较小（%d MB）", s.DownloadMB), "样本太小会让测速结果抖动，建议 10~30")
+		res.add(LevelInfo, "speedtest.download_mb", fmt.Sprintf("单次测速响应体预算较小（%d MB）", s.DownloadMB), "样本太小会让测速结果抖动，建议 10~30")
 	}
-	if s.TimeoutSec > 60 {
+	if s.TimeoutSec > config.MaxSpeedTimeoutSec {
+		res.add(LevelError, "speedtest.timeout_sec", fmt.Sprintf("单节点测速超时超出 64 位时长上限（%d 秒）", s.TimeoutSec),
+			fmt.Sprintf("请设为 1~%d（推荐 8~15）", config.MaxSpeedTimeoutSec))
+	} else if s.TimeoutSec > 60 {
 		res.add(LevelWarn, "speedtest.timeout_sec", fmt.Sprintf("单节点测速超时过长（%d 秒）", s.TimeoutSec), "建议 8~15 秒，配合 download_mb 共同控制流量与耗时")
 	}
-	if s.Streams > 4 {
+	if s.Streams > config.MaxSpeedStreams {
+		res.add(LevelError, "speedtest.streams", fmt.Sprintf("单节点并发流数超出安全上限（%d）", s.Streams),
+			fmt.Sprintf("请设为 1~%d（多流通常 2~4 已足够）", config.MaxSpeedStreams))
+	} else if s.Streams > 4 {
 		res.add(LevelWarn, "speedtest.streams", fmt.Sprintf("单节点并发流数过大（%d）", s.Streams), "多流会争抢同一节点带宽，2~4 已足够")
 	}
 	urls := append([]string{s.DownloadURL}, s.FallbackURLs...)
+	nonEmptyURLs := 0
 	for i, u := range urls {
 		field := "speedtest.download_url"
 		if i > 0 {
@@ -389,14 +431,15 @@ func checkSpeed(res *Result, cfg *config.Config) {
 		}
 		u = strings.TrimSpace(u)
 		if u == "" {
-			if i == 0 {
-				res.add(LevelError, field, "主测速地址为空", "填写一个可下载的大文件地址，或直接使用默认的 speed.cloudflare.com")
-			}
 			continue
 		}
+		nonEmptyURLs++
 		if !validHTTPURL(u) {
 			res.add(LevelError, field, "测速地址不是有效的 HTTP(S) URL（内容已隐藏）", "检查协议、域名和端口")
 		}
+	}
+	if nonEmptyURLs == 0 {
+		res.add(LevelError, "speedtest.download_url", "主测速地址与备用测速地址均为空", "填写至少一个可下载的 HTTP(S) 测速地址，或直接使用默认的 speed.cloudflare.com")
 	}
 	if s.TotalSpeedLimitMBps > 0 {
 		res.add(LevelInfo, "speedtest.total_speed_limit_mbps", fmt.Sprintf("已开启全局限速（%.1f MB/s）", s.TotalSpeedLimitMBps),
@@ -468,11 +511,16 @@ func checkOutput(res *Result, cfg *config.Config) {
 	if of := strings.TrimSpace(o.CSVFile); of == "" {
 		res.add(LevelError, field, "输出文件名为空", "填写如 result.csv 或 result_{time}.csv")
 	} else {
-		samplePath := strings.ReplaceAll(strings.ReplaceAll(of, "{time}", "x"), "{source}", "x")
-		dir := filepath.Dir(samplePath)
-		if dir != "." && dir != "" {
-			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-				res.add(LevelWarn, field, fmt.Sprintf("输出目录 %s 不存在（程序会自动创建）", dir), "若希望改写请在 config.yaml 里调整路径")
+		staticDir := filepath.Dir(of)
+		if staticDir != "." && staticDir != "" && !strings.Contains(staticDir, "{time}") && !strings.Contains(staticDir, "{source}") {
+			if info, err := os.Stat(staticDir); err != nil {
+				if os.IsNotExist(err) {
+					res.add(LevelWarn, field, fmt.Sprintf("输出目录 %s 不存在（程序会自动创建）", staticDir), "若希望改写请在 config.yaml 里调整路径")
+				} else {
+					res.add(LevelWarn, field, fmt.Sprintf("无法访问输出目录 %s: %v", staticDir, err), "请检查目录权限或路径")
+				}
+			} else if !info.IsDir() {
+				res.add(LevelError, field, fmt.Sprintf("输出目录路径 %s 已存在且不是目录", staticDir), "请删除同名文件或改用其他目录")
 			}
 		}
 		if hasInvalidWindowsPathChars(of) {
@@ -524,7 +572,11 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 		if dir == "" {
 			res.add(LevelWarn, "advanced.crash_log.dir", "日志目录为空（程序会回退到默认目录 crash-logs）", "建议显式写 crash-logs 或绝对路径")
 		} else if hasInvalidWindowsPathChars(dir) {
-			res.add(LevelError, "advanced.crash_log.dir", fmt.Sprintf("日志目录包含非法字符: %s", dir), "Windows 路径不能包含控制字符、* ? \" < > | 或盘符之外的 :")
+			level := LevelError
+			if runtime.GOOS != "windows" && !strings.ContainsRune(dir, 0) && !strings.ContainsAny(dir, `*?"<>|`) {
+				level = LevelWarn
+			}
+			res.add(level, "advanced.crash_log.dir", fmt.Sprintf("日志目录包含 Windows 非法字符: %s", dir), "Windows 路径不能包含控制字符、* ? \" < > | 或盘符之外的 :")
 		} else {
 			if info, err := os.Stat(dir); err == nil && !info.IsDir() {
 				res.add(LevelError, "advanced.crash_log.dir", "日志路径已存在且不是目录", "请选择一个目录")

@@ -79,6 +79,16 @@ jobs:
           } > "$RUNNER_TEMP/ci-feedback.md"
           gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
 
+  python-tests:
+    if: ${{ !inputs.extra_command }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test scripts and workflows
+        run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
   test:
     needs: compile
     if: ${{ !inputs.extra_command }}
@@ -101,9 +111,6 @@ jobs:
           cache: true
           cache-dependency-path: src/go.sum
 
-      - name: Test remote helper
-        run: python3 -m unittest discover -s ../scripts -p 'test_*.py' -v
-
       - name: Verify modules
         run: go mod verify 2>&1 | tee "$RUNNER_TEMP/ci-modverify.txt"
 
@@ -116,14 +123,6 @@ jobs:
             gofmt -d "${files[@]}" | tee -a "$RUNNER_TEMP/ci-format.txt"
             exit 1
           fi
-
-      - name: Run vet
-        if: ${{ !cancelled() }}
-        run: go vet ./... 2>&1 | tee "$RUNNER_TEMP/ci-vet.txt"
-
-      - name: Build all packages
-        if: ${{ !cancelled() }}
-        run: go build ./... 2>&1 | tee "$RUNNER_TEMP/ci-build.txt"
 
       - name: Build Windows executable
         if: ${{ !cancelled() }}
@@ -158,12 +157,15 @@ jobs:
               printf '\n```\n'
             done
           } > "$RUNNER_TEMP/ci-feedback.md"
-          # 上一次的失败 Issue 已有结论（成功跑过或已修复），先关掉再开新的，
-          # 避免每次失败都累积一条永远 OPEN 的记录。
-          for old in $(gh issue list --state open --search "Go CI failure in:title" --json number --jq '.[].number'); do
-            gh issue close "$old" --comment "后续 CI 运行已重新执行（当前失败见新 Issue），此条归档。" || true
-          done
-          gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"
+          # 先创建新失败 Issue，成功后仅归档机器人创建的精确匹配旧记录，避免误关人工 Issue。
+          OLD_ISSUES="$(gh issue list --state open --search "Go CI failure in:title" --json number,title,author --jq '.[] | select(.author.login == "app/github-actions" and (.title | test("^Go CI failure [0-9]+$"))) | .number' || true)"
+          if gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"; then
+            for old in $OLD_ISSUES; do
+              gh issue close "$old" --comment "后续 CI 运行已重新执行（当前失败见新 Issue），此条归档。" || true
+            done
+          else
+            echo "::warning::Go CI failure Issue 创建失败；未关闭旧记录。"
+          fi
 
   windows-exporter:
     if: ${{ !inputs.extra_command }}
@@ -227,14 +229,31 @@ jobs:
 
       - name: Collect artifacts
         if: ${{ always() && inputs.artifact_paths != '' }}
+        working-directory: .
         env:
           PATHS: ${{ inputs.artifact_paths }}
         run: |
           : > "$RUNNER_TEMP/artifacts.txt"
+          : > "$RUNNER_TEMP/artifacts-err.txt"
+          MAX_B64_CHARS=60000
+          USED_CHARS=0
           IFS=',' read -ra LIST <<< "$PATHS"
           for p in "${LIST[@]}"; do
-            [ -f "$p" ] || continue
-            printf 'ARTIFACT %s %s %s\n' "$p" "$(stat -c%s "$p")" "$(base64 -w0 < "$p")" >> "$RUNNER_TEMP/artifacts.txt"
+            if [ ! -f "$p" ]; then
+              echo "::error::Requested artifact not found at repo root: $p"
+              echo "ARTIFACT_ERROR missing: $p" >> "$RUNNER_TEMP/artifacts-err.txt"
+              exit 1
+            fi
+            SZ="$(stat -c%s "$p")"
+            ENC_LEN=$(( ((SZ + 2) / 3) * 4 ))
+            LINE_LEN=$(( ${#p} + ${#SZ} + ENC_LEN + 12 ))
+            USED_CHARS=$(( USED_CHARS + LINE_LEN ))
+            if [ "$USED_CHARS" -gt "$MAX_B64_CHARS" ]; then
+              echo "::error::Artifacts exceed Issue body budget ($USED_CHARS > $MAX_B64_CHARS chars): $p"
+              echo "ARTIFACT_ERROR budget_exceeded: $p ($USED_CHARS > $MAX_B64_CHARS chars)" >> "$RUNNER_TEMP/artifacts-err.txt"
+              exit 1
+            fi
+            printf 'ARTIFACT %s %s %s\n' "$p" "$SZ" "$(base64 -w0 < "$p")" >> "$RUNNER_TEMP/artifacts.txt"
           done
 
       - name: Publish result to issue
@@ -255,7 +274,18 @@ jobs:
             printf '```console\n'
             tail -c 50000 "$RUNNER_TEMP/out.txt" 2>/dev/null
             printf '\n```\n'
-            [ -s "$RUNNER_TEMP/artifacts.txt" ] && cat "$RUNNER_TEMP/artifacts.txt"
+            if [ -s "$RUNNER_TEMP/artifacts-err.txt" ]; then
+              cat "$RUNNER_TEMP/artifacts-err.txt"
+            elif [ -s "$RUNNER_TEMP/artifacts.txt" ]; then
+              BODY_USED=$(wc -c < "$RUNNER_TEMP/out.txt" 2>/dev/null || echo 0)
+              if [ "$BODY_USED" -gt 50000 ]; then BODY_USED=50000; fi
+              ART_BYTES=$(wc -c < "$RUNNER_TEMP/artifacts.txt")
+              if [ $(( BODY_USED + ART_BYTES + 512 )) -gt 65000 ]; then
+                echo "ARTIFACT_ERROR total_body_budget_exceeded"
+              else
+                cat "$RUNNER_TEMP/artifacts.txt"
+              fi
+            fi
             true
           } > "$RUNNER_TEMP/body.md"
           gh issue create --title "REMOTE_EXEC_RESULT $RUN_ID" --body-file "$RUNNER_TEMP/body.md"

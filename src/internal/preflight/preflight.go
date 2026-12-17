@@ -13,8 +13,8 @@ package preflight
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
 	"net"
 	"net/netip"
 	"slices"
@@ -26,6 +26,7 @@ import (
 
 	"github.com/metacubex/mihomo/component/resolver"
 
+	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/parser"
 )
 
@@ -61,14 +62,14 @@ type Result struct {
 	NoAnswer []string
 	// Skipped 无需预检的节点数。
 	Skipped int
-	// ResolvedIPs 采样到的 IP 总数（按域名累计，已按 enable_ipv6 过滤）。
-	ResolvedIPs int
 	// Probes 实际发起的 TCP 探测数。
 	Probes int
 	// TimedOut 整体预算耗尽或被取消，剩余域名未处理。
 	TimedOut bool
-	// ElapsedMS 预检总耗时（毫秒）。
-	ElapsedMS float64
+
+	// untrustedHints 在仅配置 DoH/DoT（无明文 IP DNS）时置 true：
+	// 预检仅依赖系统 DNS，与 Mihomo 解析来源不一致，不应抑制 tester 的备用探测。
+	untrustedHints bool
 }
 
 // Hints 供 tester 复用的域名预检结论（均为小写去尾点域名）。
@@ -80,6 +81,9 @@ type Hints struct {
 
 // Hints 返回可传给 tester 的归一化预检提示集合。
 func (r Result) Hints() Hints {
+	if r.untrustedHints {
+		return Hints{}
+	}
 	h := Hints{}
 	if len(r.NoAnswer) > 0 {
 		h.NoAnswer = make(map[string]bool, len(r.NoAnswer))
@@ -115,7 +119,7 @@ func (r Result) Summary() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "服务器域名 %d 个 → 锁定可达 IP %d 个", r.Hosts, r.Pinned)
+	fmt.Fprintf(&b, "服务器域名 %d 个 → 已锁定域名 %d 个", r.Hosts, r.Pinned)
 	if n := r.Hosts - r.Pinned; n > 0 {
 		fmt.Fprintf(&b, "，未锁定 %d 个", n)
 	}
@@ -144,6 +148,10 @@ func joinLimited(items []string, max int) string {
 // Run 执行预检并把可达 IP 钉进 Mihomo 全局 hosts。
 // 必须在 Mihomo 全局解析器初始化之后、任何节点拨号之前调用。
 func Run(ctx context.Context, entries []parser.NodeEntry, opt Options) Result {
+	if len(opt.DNSServers) == 0 {
+		// 与 proxyclient.SetupMihomo 的默认上游 DNS 保持一致，避免仅按系统 DNS 钉住域名。
+		opt.DNSServers = config.DefaultDNSServers()
+	}
 	lookup := systemLookup
 	if !opt.EnableIPv6 {
 		lookup = systemLookupIPv4
@@ -203,11 +211,12 @@ type hostTarget struct {
 }
 
 func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lookupFunc, dial dialFunc) Result {
-	start := time.Now()
 	targets, skipped := collectTargets(entries)
-	res := Result{Skipped: skipped}
+	res := Result{
+		Skipped:        skipped,
+		untrustedHints: hasOnlyNonPlainDNS(opt.DNSServers),
+	}
 	if len(targets) == 0 {
-		res.ElapsedMS = msSince(start)
 		return res
 	}
 	res.Hosts = len(targets)
@@ -232,17 +241,17 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 				if ctx.Err() != nil {
 					return
 				}
-				ips := sampleIPs(ctx, t.host, opt.DNSServers, opt.EnableIPv6, lookup)
+				ips, allErrored := sampleIPsDetailed(ctx, t.host, opt.DNSServers, opt.EnableIPv6, lookup)
 				if ctx.Err() != nil {
 					continue
 				}
-				mu.Lock()
-				res.ResolvedIPs += len(ips)
-				mu.Unlock()
 				if len(ips) == 0 {
-					mu.Lock()
-					res.NoAnswer = append(res.NoAnswer, t.host)
-					mu.Unlock()
+					// 全部查询因超时/网络失败而报错时，不能当作明确的「DNS 无结果」提示。
+					if !allErrored {
+						mu.Lock()
+						res.NoAnswer = append(res.NoAnswer, t.host)
+						mu.Unlock()
+					}
 					continue
 				}
 				alive, probes, anyReachable := probeHost(ctx, t.ports, ips, dial, probeSem)
@@ -278,24 +287,34 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 	sort.Strings(res.Unreachable)
 	sort.Strings(res.NoCommon)
 	sort.Strings(res.NoAnswer)
-	res.ElapsedMS = msSince(start)
 	return res
+}
+
+func hasOnlyNonPlainDNS(dnsServers []string) bool {
+	if len(dnsServers) == 0 {
+		return false
+	}
+	for _, s := range dnsServers {
+		if _, ok := plainDNSAddr(s); ok {
+			return false
+		}
+	}
+	return true
 }
 
 // collectTargets 按服务器域名（不区分大小写）归并需要预检的目标及其端口。
 // UDP 类协议、server 为 IP 字面量、含通配符、缺少端口或端口非数字的节点直接跳过。
 func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
-	// hosts 按域名全局生效；只要 UDP 节点使用某域名，就不能用 TCP
-	// 探测结果限制它的解析，即使另有 TCP 节点也使用这个域名。
+	// hosts 按域名全局生效；只要 UDP 节点（含无单一 port 或 WireGuard peers）使用某域名，
+	// 就不能用 TCP 探测结果限制它的解析，即使另有 TCP 节点也使用这个域名。
 	udpHosts := make(map[string]bool)
 	for _, e := range entries {
 		if e.ParseError == "" && e.RawConfig != nil && IsUDPType(e.Type) {
-			if host, _, ok := serverHostPort(e.RawConfig); ok {
-				udpHosts[strings.ToLower(host)] = true
-			}
+			collectUDPHosts(e.RawConfig, udpHosts)
 		}
 	}
 	byKey := make(map[string]*hostTarget)
+	portSets := make(map[string]map[string]bool)
 	var order []string
 	skipped := 0
 	for _, e := range entries {
@@ -317,9 +336,11 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 		if !ok {
 			t = &hostTarget{host: host}
 			byKey[key] = t
+			portSets[key] = make(map[string]bool)
 			order = append(order, key)
 		}
-		if !slices.Contains(t.ports, port) {
+		if !portSets[key][port] {
+			portSets[key][port] = true
 			t.ports = append(t.ports, port)
 		}
 	}
@@ -328,6 +349,50 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 		targets = append(targets, *byKey[key])
 	}
 	return targets, skipped
+}
+
+func collectUDPHosts(raw map[string]any, dst map[string]bool) {
+	if h := normalizeDomainOnly(scalarString(raw["server"])); h != "" {
+		dst[h] = true
+	}
+	switch peers := raw["peers"].(type) {
+	case []any:
+		for _, item := range peers {
+			if m, ok := item.(map[string]any); ok {
+				if h := normalizeDomainOnly(scalarString(m["server"])); h != "" {
+					dst[h] = true
+				}
+			}
+		}
+	case []map[string]any:
+		for _, m := range peers {
+			if h := normalizeDomainOnly(scalarString(m["server"])); h != "" {
+				dst[h] = true
+			}
+		}
+	}
+}
+
+func normalizeDomainOnly(host string) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimSpace(strings.Trim(host, "[]")), ".")
+	if host == "" || strings.ContainsAny(host, "*+") {
+		return ""
+	}
+	lower := strings.ToLower(host)
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return ""
+	}
+	if _, err := netip.ParseAddr(host); err == nil || net.ParseIP(host) != nil {
+		return ""
+	}
+	return lower
 }
 
 // serverHostPort 从标准化节点配置里取出服务器域名与端口。
@@ -385,6 +450,23 @@ const dnsGraceWindow = 250 * time.Millisecond // 首个 DNS 返回结果后等�
 // sampleIPs 并行向系统解析器与配置的上游 DNS 采样 host 的全部地址（去重、IPv4 优先）。
 // 首个上游返回有效 IP 后只再等待 dnsGraceWindow 以便汇合快解析器，避免被单区超时 DNS 拖满 3s。
 func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6 bool, lookup lookupFunc) []netip.Addr {
+	ips, _ := sampleIPsDetailed(ctx, host, dnsServers, enableIPv6, lookup)
+	return ips
+}
+
+func isNoSuchHostErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsNotFound
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "no such host")
+}
+
+// sampleIPsDetailed 返回去重后的采样 IP，以及 allErrored（所有查询均因非 NXDOMAIN 错误失败且未拿到任何地址）。
+func sampleIPsDetailed(ctx context.Context, host string, dnsServers []string, enableIPv6 bool, lookup lookupFunc) ([]netip.Addr, bool) {
 	sampleCtx, cancelSample := context.WithCancel(ctx)
 	defer cancelSample()
 
@@ -393,6 +475,17 @@ func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6
 	var out []netip.Addr
 	var graceTimer *time.Timer
 	graceStarted := false
+	answeredOK := false
+	notFound := false
+	recordErr := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err == nil {
+			answeredOK = true
+		} else if isNoSuchHostErr(err) {
+			notFound = true
+		}
+	}
 	add := func(ips []netip.Addr) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -417,7 +510,9 @@ func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6
 		defer wg.Done()
 		lctx, cancel := context.WithTimeout(sampleCtx, resolveTimeout)
 		defer cancel()
-		if ips, err := lookup(lctx, host); err == nil {
+		ips, err := lookup(lctx, host)
+		recordErr(err)
+		if err == nil {
 			add(ips)
 		}
 	}()
@@ -442,7 +537,9 @@ func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6
 					return (&net.Dialer{}).DialContext(ctx, network, addr)
 				},
 			}
-			if ips, err := r.LookupIP(lctx, lookupNet, host); err == nil {
+			ips, err := r.LookupIP(lctx, lookupNet, host)
+			recordErr(err)
+			if err == nil {
 				add(addrFromIPs(ips))
 			}
 		}(addr)
@@ -452,6 +549,7 @@ func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6
 	if graceTimer != nil {
 		graceTimer.Stop()
 	}
+	allErrored := len(out) == 0 && !answeredOK && !notFound
 	mu.Unlock()
 
 	sort.Slice(out, func(i, j int) bool {
@@ -463,7 +561,7 @@ func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6
 	if len(out) > maxIPsPerHost {
 		out = out[:maxIPsPerHost]
 	}
-	return out
+	return out, allErrored
 }
 
 // plainDNSAddr 把 dns_servers 条目规范化为 host:53；只接受 IP 字面量（含可选端口）。
@@ -488,13 +586,14 @@ func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialF
 	var mu sync.Mutex
 	successes := make(map[netip.Addr]int)
 	rttSum := make(map[netip.Addr]time.Duration)
+	failedAt := make(map[netip.Addr]int)
 	var probeCount int
 	var wg sync.WaitGroup
 	for _, ip := range ips {
 		wg.Add(1)
 		go func(ip netip.Addr) {
 			defer wg.Done()
-			for _, port := range ports {
+			for idx, port := range ports {
 				select {
 				case sem <- struct{}{}:
 				case <-ctx.Done():
@@ -511,6 +610,9 @@ func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialF
 				<-sem
 				if err != nil {
 					// 单 IP 只要有一个必选端口失败，就不可能满足“所有端口均可达”，立即短路其余端口。
+					mu.Lock()
+					failedAt[ip] = idx
+					mu.Unlock()
 					return
 				}
 				_ = conn.Close()
@@ -522,13 +624,40 @@ func probeHost(ctx context.Context, ports []string, ips []netip.Addr, dial dialF
 		}(ip)
 	}
 	wg.Wait()
-	probes = probeCount
 	for ip, count := range successes {
 		anyReachable = true
 		if count == len(ports) {
 			alive = append(alive, ip)
 		}
 	}
+	// 多端口域名若前序端口短路后仍未发现任何可达端口，补测被跳过的端口以消除「全部不可达 / 无共同可达」对端口声明顺序的依赖。
+	if len(alive) == 0 && !anyReachable && len(ports) > 1 && ctx.Err() == nil {
+	fallbackLoop:
+		for _, ip := range ips {
+			failIdx, ok := failedAt[ip]
+			if !ok {
+				continue
+			}
+			for _, port := range ports[failIdx+1:] {
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					break fallbackLoop
+				}
+				probeCount++
+				dctx, cancel := context.WithTimeout(ctx, probeTimeout)
+				conn, err := dial(dctx, "tcp", net.JoinHostPort(ip.String(), port))
+				cancel()
+				<-sem
+				if err == nil {
+					_ = conn.Close()
+					anyReachable = true
+					break fallbackLoop
+				}
+			}
+		}
+	}
+	probes = probeCount
 	sort.Slice(alive, func(i, j int) bool {
 		if rttSum[alive[i]] != rttSum[alive[j]] {
 			return rttSum[alive[i]] < rttSum[alive[j]]
@@ -552,8 +681,4 @@ func pinHost(host string, ips []netip.Addr) error {
 	pinMu.Lock()
 	defer pinMu.Unlock()
 	return resolver.DefaultHosts.Insert(host, hv)
-}
-
-func msSince(start time.Time) float64 {
-	return math.Round(float64(time.Since(start).Microseconds())/100) / 10
 }

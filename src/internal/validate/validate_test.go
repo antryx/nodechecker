@@ -164,9 +164,6 @@ advanced:
 	}
 
 	// 拼写错误应给出修正建议
-	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is != nil && !strings.Contains(is.Suggestion, "chatgpt_web") && !strings.Contains(is.Suggestion, "netflix") {
-		t.Errorf("建议中应包含最接近的正确 ID, got %q", is.Suggestion)
-	}
 	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is != nil && !strings.Contains(is.Suggestion, "netflix") {
 		t.Errorf("建议中应包含 netflix, got %q", is.Suggestion)
 	}

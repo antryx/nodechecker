@@ -20,6 +20,10 @@ for %%F in (README.md run.bat config.yaml) do (
         exit /b 1
     )
     copy /Y "..\%%F" "release\" >nul
+    if errorlevel 1 (
+        echo [失败] 复制 ..\%%F 到 release\ 失败（目标可能被占用或只读）。
+        exit /b 1
+    )
 )
 echo [完成] 已输出至 release\node-checker-windows-amd64.exe，并附带 README.md、run.bat、config.yaml。
 echo        release\ 目录可直接双击 run.bat 运行，布局与 Release ZIP 一致。

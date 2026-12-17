@@ -6,9 +6,11 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -102,7 +104,7 @@ type NetworkConfig struct {
 // LatencyConfig TTFB 与 P95 延迟检测配置
 type LatencyConfig struct {
 	Enabled          bool   `yaml:"enabled"`            // 是否启用 TTFB / P95 检测
-	ProbeURL         string `yaml:"probe_url"`          // HTTPS 探测地址（首包测 TTFB，复用连接采样 RTT 算 P95）
+	ProbeURL         string `yaml:"probe_url"`          // HTTPS 探测地址（首包测 TTFB，后续尽量复用连接采样 RTT 算 P95）
 	FallbackProbeURL string `yaml:"fallback_probe_url"` // 主探测地址不可达时的备用探测地址
 	PingCount        int    `yaml:"ping_count"`         // 每个节点的延迟采样次数（≥20 时 P95 才有统计意义；默认 30）
 	TimeoutMS        int    `yaml:"timeout_ms"`         // 单次探测超时时间（毫秒）
@@ -113,7 +115,7 @@ type SpeedTestConfig struct {
 	Enabled             bool     `yaml:"enabled"`                // 是否启用下载带宽测速
 	DownloadURL         string   `yaml:"download_url"`           // 主测速文件地址
 	FallbackURLs        []string `yaml:"fallback_urls"`          // 主测速地址不可达时的备用测速 CDN
-	DownloadMB          int      `yaml:"download_mb"`            // 单节点最大测速下载流量上限（MB，防刷爆流量）
+	DownloadMB          int      `yaml:"download_mb"`            // 每次尝试单个测速地址的响应体预算（MB，换源和重测另计）
 	TimeoutSec          int      `yaml:"timeout_sec"`            // 单节点测速超时时间（秒）
 	Streams             int      `yaml:"streams"`                // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
 	TotalSpeedLimitMBps float64  `yaml:"total_speed_limit_mbps"` // 全局总带宽限速（MB/s，0 表示不限速）
@@ -248,6 +250,23 @@ func DefaultConfig() *Config {
 	}
 }
 
+// MaxNodeTimeoutSec 是 time.Duration(n) * time.Second 在 64 位下不溢出的最大正秒数。
+const MaxNodeTimeoutSec = int(math.MaxInt64 / int64(time.Second))
+
+// MaxSpeedTimeoutSec 是 speedtest.timeout_sec 在 64 位时长换算下不溢出的最大正秒数。
+const MaxSpeedTimeoutSec = MaxNodeTimeoutSec
+
+// MaxSpeedDownloadMB 是 speedtest.download_mb 换算为字节时不溢出的最大正 MB 数。
+const MaxSpeedDownloadMB = int(math.MaxInt64 / (1024 * 1024))
+
+// MaxSpeedStreams 是单节点并发测速流的硬上限，防止异常配置创建海量协程。
+const MaxSpeedStreams = 64
+
+// DefaultDNSServers 返回默认上游 DNS 列表的独立副本，供 Mihomo 与预检共用。
+func DefaultDNSServers() []string {
+	return []string{"223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8"}
+}
+
 // Load 从 YAML 文件读取配置并合并默认值
 func Load(path string) (*Config, error) {
 	cfg := DefaultConfig()
@@ -258,8 +277,18 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("读取配置文件 %s 失败: %w", path, err)
 	}
-	if err := yaml.Unmarshal(data, cfg); err != nil {
+	cfg, err = LoadBytes(data)
+	if err != nil {
 		return nil, fmt.Errorf("解析配置文件 %s 失败: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// LoadBytes 从已读取的 YAML 字节解析配置并合并默认值（供校验器复用同一次读盘结果）。
+func LoadBytes(data []byte) (*Config, error) {
+	cfg := DefaultConfig()
+	if err := yaml.Unmarshal(data, cfg); err != nil {
+		return nil, err
 	}
 	cfg.Normalize()
 	return cfg, nil
@@ -283,11 +312,15 @@ func (c *Config) Normalize() {
 	if strings.TrimSpace(c.Inputs.SubUserAgent) == "" {
 		c.Inputs.SubUserAgent = DefaultSubUserAgent
 	}
-	if strings.TrimSpace(c.Latency.ProbeURL) == "" {
+	if trimmed := strings.TrimSpace(c.Latency.ProbeURL); trimmed == "" {
 		c.Latency.ProbeURL = "https://cp.cloudflare.com/generate_204"
+	} else {
+		c.Latency.ProbeURL = trimmed
 	}
-	if strings.TrimSpace(c.Latency.FallbackProbeURL) == "" {
+	if trimmed := strings.TrimSpace(c.Latency.FallbackProbeURL); trimmed == "" {
 		c.Latency.FallbackProbeURL = "https://www.gstatic.com/generate_204"
+	} else {
+		c.Latency.FallbackProbeURL = trimmed
 	}
 	if c.Latency.PingCount <= 0 {
 		c.Latency.PingCount = 30
@@ -368,9 +401,6 @@ func CleanSplitSubdir(raw string) (string, error) {
 		return "", fmt.Errorf("不能使用绝对路径")
 	}
 	trimmed := strings.TrimRight(d, `/\`)
-	if trimmed == "" {
-		return "", fmt.Errorf("不能使用根目录")
-	}
 	norm := strings.ReplaceAll(trimmed, `\`, "/")
 	parts := strings.Split(norm, "/")
 	cleaned := make([]string, 0, len(parts))

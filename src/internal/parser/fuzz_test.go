@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// FuzzParseContentOrderPreserving 检查任意输入不会 panic，且成功结果的索引不为负数。
-// 此测试不验证输出行数或顺序；这些行为由针对具体格式的回归测试覆盖。
+// FuzzParseContentOrderPreserving 检查任意输入不会 panic，且成功结果的字段满足基本不变量。
+// Index 在 ParseSources 统一编排，这里验证 Source、RawConfig 与 Type。
 func FuzzParseContentOrderPreserving(f *testing.F) {
 	seeds := []string{
 		"",
@@ -29,8 +29,11 @@ func FuzzParseContentOrderPreserving(f *testing.F) {
 			return // 明确报错是允许的
 		}
 		for i, e := range entries {
-			if e.Index < 0 {
-				t.Fatalf("negative index at %d: %+v", i, e)
+			if e.Source != "fuzz" {
+				t.Fatalf("unexpected source at %d: %+v", i, e)
+			}
+			if e.ParseError == "" && (e.RawConfig == nil || e.Type == "") {
+				t.Fatalf("valid entry missing RawConfig or Type at %d: %+v", i, e)
 			}
 		}
 	})

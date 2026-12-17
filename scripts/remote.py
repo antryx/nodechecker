@@ -15,7 +15,7 @@
     ./scripts/remote.py bench ./internal/tester -run '^$' -bench . -benchtime 1x
     ./scripts/remote.py sh    'go test ./... -count=1'
 
-产物（二进制、CSV 等）用 --artifact 指定路径，会以 base64 分包写进 issue 再还原。
+产物（二进制、CSV 等）用 --artifact 指定仓库根相对路径，会以 base64 写进 issue 再还原（受正文总预算限制）。
 """
 import argparse
 import base64
@@ -99,6 +99,33 @@ def _positive_int(raw):
     return value
 
 
+def validate_artifact_requests(paths):
+    for p in paths:
+        if not p:
+            sys.exit("artifact 路径不能为空")
+        if "," in p or "\n" in p or "\r" in p:
+            sys.exit(f"artifact 路径不能包含逗号或换行: {p!r}")
+        if p.startswith("./") or p.startswith(".\\"):
+            sys.exit(f"artifact 路径不要带 ./ 前缀（请传仓库根相对路径）: {p!r}")
+
+
+def parse_artifact_lines(section):
+    """从末尾两个空格切分 ARTIFACT <path> <size> <b64>，兼容含空格路径与 0 字节空编码。"""
+    items = []
+    for raw in section.splitlines():
+        if not raw.startswith("ARTIFACT "):
+            continue
+        rest = raw[len("ARTIFACT "):]
+        parts = rest.rsplit(" ", 2)
+        if len(parts) != 3:
+            raise ValueError(f"畸形 ARTIFACT 行: {raw!r}")
+        path, size, b64 = parts
+        if not path or not re.fullmatch(r"\d+", size) or not re.fullmatch(r"[A-Za-z0-9+/=]*", b64):
+            raise ValueError(f"畸形 ARTIFACT 字段: {raw!r}")
+        items.append((path, size, b64))
+    return items
+
+
 def dispatch(command, artifact, branch, dispatch_id):
     args = [
         "workflow", "run", WORKFLOW, "--ref", branch,
@@ -133,21 +160,31 @@ def latest_run_id(branch, dispatch_id):
 
 
 def wait_run(run_id, quiet=False, timeout_sec=3600):
-    started = time.time()
+    started = time.monotonic()
+    deadline = started + timeout_sec
     last = None
     while True:
-        r = gh("run", "view", str(run_id), "--json", "status,conclusion")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            sys.exit(f"run 超时（>{timeout_sec // 60}m）")
+        try:
+            r = gh("run", "view", str(run_id), "--json", "status,conclusion", timeout=remaining)
+        except subprocess.TimeoutExpired:
+            sys.exit(f"run 超时（>{timeout_sec // 60}m）")
+        now = time.monotonic()
+        if now >= deadline:
+            sys.exit(f"run 超时（>{timeout_sec // 60}m）")
         if r.returncode == 0:
             d = json.loads(r.stdout)
             st = d.get("status")
             if not quiet and st != last:
-                print(f"[{int(time.time()-started):3d}s] {st}", file=sys.stderr)
+                print(f"[{int(now-started):3d}s] {st}", file=sys.stderr)
                 last = st
             if st == "completed":
                 return d.get("conclusion")
-        if time.time() - started > timeout_sec:
-            sys.exit(f"run 超时（>{timeout_sec // 60}m）")
-        time.sleep(5)
+        sleep_for = min(5, deadline - now)
+        if sleep_for > 0:
+            time.sleep(sleep_for)
 
 
 def _is_matching_result_issue(item, pat):
@@ -254,14 +291,18 @@ def main():
 
     if ns.mode == "sh":
         inner = " ".join(ns.args).strip()
-    elif ns.mode in ("test", "fuzz", "bench"):
+    elif ns.mode in ("fuzz", "bench"):
+        if not ns.args:
+            sys.exit("缺少命令参数")
         inner = "go test " + shlex.join(ns.args)
-    elif ns.mode == "build":
-        inner = "go build " + shlex.join(ns.args)
+    elif ns.mode == "test":
+        inner = "go test " + shlex.join(ns.args)
     else:
-        sys.exit("unknown mode")
+        inner = "go build " + shlex.join(ns.args)
     if not inner:
         sys.exit("缺少命令参数")
+    if ns.artifact:
+        validate_artifact_requests(ns.artifact)
 
     branch, origin = resolve_branch(ns.branch)
     print(f"→ 分支：{branch}（来源：{origin}）", file=sys.stderr)
@@ -298,13 +339,24 @@ def main():
         print("→ 输出超过 50000 字节，仅显示最后 50000 字节。", file=sys.stderr)
     print(m.group(1))
 
-    artifacts = re.findall(r"(?m)^ARTIFACT (\S+) (\d+) ([A-Za-z0-9+/=]+)$", body[m.end():])
+    try:
+        artifacts = parse_artifact_lines(body[m.end():])
+    except ValueError as exc:
+        sys.exit(str(exc))
+    expected = set(ns.artifact)
+    seen_artifacts = set()
     for path, size, b64 in artifacts:
+        if path in seen_artifacts:
+            sys.exit(f"拒绝还原重复产物 {path!r}")
+        seen_artifacts.add(path)
         try:
-            length = restore_artifact(path, size, b64, set(ns.artifact))
+            length = restore_artifact(path, size, b64, expected)
         except (ValueError, OSError) as exc:
             sys.exit(f"拒绝还原产物 {path!r}: {exc}")
         print(f"\n[已还原产物] {path} ({length} B)", file=sys.stderr)
+    missing = sorted(expected - seen_artifacts)
+    if missing:
+        sys.exit(f"缺失请求的产物: {', '.join(missing)}")
 
     if not ns.keep_issue:
         gh("issue", "close", str(number), "--comment", "remote-exec 结果已读回，自动归档。")

@@ -168,7 +168,7 @@ func TestRunPinsOnlyReachableIPs(t *testing.T) {
 	}
 
 	summary := res.Summary()
-	for _, want := range []string{"服务器域名 3 个", "锁定可达 IP 1 个", "未锁定 2 个", "beta.preflight-test.invalid", "DNS 无结果"} {
+	for _, want := range []string{"服务器域名 3 个", "已锁定域名 1 个", "未锁定 2 个", "beta.preflight-test.invalid", "DNS 无结果"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("summary %q should contain %q", summary, want)
 		}

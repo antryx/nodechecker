@@ -27,10 +27,32 @@ func TestSSDUnknownPluginPreservesFailedRow(t *testing.T) {
 }
 
 func TestSIP008SupportedPluginsRetainSettings(t *testing.T) {
-	for _, plugin := range []string{"obfs", "obfs-local", "simple-obfs", "v2ray-plugin"} {
+	cases := []struct {
+		plugin   string
+		wantName string
+		wantOpts map[string]any
+	}{
+		{"obfs", "obfs", map[string]any{"mode": "http", "host": "a.example"}},
+		{"obfs-local", "obfs", map[string]any{"mode": "http", "host": "a.example"}},
+		{"simple-obfs", "obfs", map[string]any{"mode": "http", "host": "a.example"}},
+		{"v2ray-plugin", "v2ray-plugin", map[string]any{"mode": "websocket", "host": "b.example", "tls": true, "path": "/ws"}},
+	}
+	for _, tc := range cases {
 		node := map[string]any{}
-		if !applySIP008Plugin(node, plugin, "obfs=http;obfs-host=a.example;host=b.example;tls;path=/ws") || node["plugin"] == "" {
-			t.Fatalf("supported plugin %q not recognized: %+v", plugin, node)
+		if !applySIP008Plugin(node, tc.plugin, "obfs=http;obfs-host=a.example;host=b.example;tls;path=/ws") {
+			t.Fatalf("supported plugin %q not recognized: %+v", tc.plugin, node)
+		}
+		if got := node["plugin"]; got != tc.wantName {
+			t.Fatalf("plugin %q mapped to %#v, want %q", tc.plugin, got, tc.wantName)
+		}
+		opts, ok := node["plugin-opts"].(map[string]any)
+		if !ok {
+			t.Fatalf("plugin %q missing plugin-opts: %+v", tc.plugin, node)
+		}
+		for k, want := range tc.wantOpts {
+			if opts[k] != want {
+				t.Fatalf("plugin %q opts[%q] = %#v, want %#v", tc.plugin, k, opts[k], want)
+			}
 		}
 	}
 }

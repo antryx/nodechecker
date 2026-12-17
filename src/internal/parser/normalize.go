@@ -67,17 +67,16 @@ func NormalizeNode(m map[string]any) bool {
 		}
 	}
 
-	// 3. 协议类型：零分配快速小写化
+	// 3. 协议类型：仅接受字符串，防止数组/对象等复合值被格式化为伪协议名
 	tObj, hasType := m["type"]
 	if !hasType || tObj == nil {
 		return false
 	}
-	var t string
-	if ts, ok := tObj.(string); ok {
-		t = strings.ToLower(strings.TrimSpace(ts))
-	} else {
-		t = strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", tObj)))
+	ts, ok := tObj.(string)
+	if !ok {
+		return false
 	}
+	t := strings.ToLower(strings.TrimSpace(ts))
 	if _, bad := nonProxyTypes[t]; bad || t == "" {
 		return false
 	}
@@ -186,11 +185,12 @@ func NormalizeNode(m map[string]any) bool {
 			}
 		}
 
-	// WireGuard 致命参数拦截（兼容顶层 public-key 与 Mihomo 多 peer 数组 peers[].public-key）
+	// WireGuard 致命参数拦截（兼容顶层 public-key 与 Mihomo 多 peer 数组 peers[].public-key；
+	// 顶层缺公钥时要求单个 peer 同时具备公钥与合法端点，避免从两个残缺 peer 拼凑通过）
 	case "wireguard":
 		pk, _ := m["private-key"].(string)
 		pubk, _ := m["public-key"].(string)
-		if pk == "" || (pubk == "" && !hasWireGuardPeerPubKey(m["peers"])) {
+		if strings.TrimSpace(pk) == "" || (strings.TrimSpace(pubk) == "" && !hasCompleteWireGuardPeer(m["peers"])) {
 			m["type"] = "invalid"
 			slog.Debug("发现缺失公钥或私钥的畸形 WireGuard 节点，已拦截", "name", m["name"])
 			return false
@@ -201,37 +201,41 @@ func NormalizeNode(m map[string]any) bool {
 	normalizeWsFields(m)
 	normalizeClientFingerprint(m)
 
-	// 5. 终极有效性校验（零分配路径）
-	// 豁免本地和特殊策略类型（direct, reject, dns 等）
-	if t != "direct" && t != "reject" && t != "dns" {
-		var server string
-		switch sv := m["server"].(type) {
-		case string:
-			server = strings.TrimSpace(sv)
-		case nil:
-		default:
-			server = strings.TrimSpace(fmt.Sprintf("%v", sv))
-		}
-		port := ToIntPort(m["port"])
-		validPort := port > 0 && port <= 65535
-		if t == "mieru" {
-			if pr, ok := m["port-range"].(string); ok && isValidPortRange(pr) {
+	// 5. 终极有效性校验（零分配路径；nonProxyTypes 已在步骤 3 拦截策略/动作类型）
+	sv, ok := m["server"].(string)
+	server := ""
+	if ok {
+		server = strings.TrimSpace(sv)
+	}
+	port := ToIntPort(m["port"])
+	validPort := port > 0 && port <= 65535
+	if t == "mieru" {
+		if rawPR, hasPR := m["port-range"]; hasPR && rawPR != nil {
+			pr, isStr := rawPR.(string)
+			if isStr && strings.TrimSpace(pr) == "" {
+				delete(m, "port-range")
+			} else if isStr && isValidPortRange(pr) {
 				validPort = true
 				delete(m, "port") // Mihomo 规定 port 与 port-range 不可同时存在
+			} else {
+				return false
 			}
 		}
-		if (server == "" || server == "<nil>" || !validPort) && t == "wireguard" && hasValidWireGuardPeerEndpoint(m["peers"]) {
-			return true
+	}
+	if (server == "" || server == "<nil>" || !validPort) && t == "wireguard" {
+		if strings.TrimSpace(strField(m, "public-key")) != "" {
+			return hasValidWireGuardPeerEndpoint(m["peers"])
 		}
-		if server == "" || server == "<nil>" || !validPort {
-			return false
-		}
+		return hasCompleteWireGuardPeer(m["peers"])
+	}
+	if server == "" || server == "<nil>" || !validPort {
+		return false
 	}
 
 	return true
 }
 
-func hasWireGuardPeerPubKey(v any) bool {
+func hasCompleteWireGuardPeer(v any) bool {
 	peers, ok := v.([]any)
 	if !ok {
 		return false
@@ -241,7 +245,10 @@ func hasWireGuardPeerPubKey(v any) bool {
 		if !ok {
 			continue
 		}
-		if pk, _ := pm["public-key"].(string); strings.TrimSpace(pk) != "" {
+		pk, _ := pm["public-key"].(string)
+		s := strField(pm, "server")
+		p := ToIntPort(pm["port"])
+		if strings.TrimSpace(pk) != "" && s != "" && p > 0 && p <= 65535 {
 			return true
 		}
 	}
@@ -312,7 +319,21 @@ func normalizeWsFields(m map[string]any) {
 				wsOpts["path"] = p
 			}
 			if h := strField(huOpts, "host"); h != "" {
-				if _, hasH := wsOpts["headers"]; !hasH {
+				if hStr, isStr := wsOpts["headers"].(string); isStr {
+					wsOpts["headers"] = parseHeadersValue(hStr)
+				}
+				if hdrs, ok := wsOpts["headers"].(map[string]any); ok && hdrs != nil {
+					hasHost := false
+					for k := range hdrs {
+						if strings.EqualFold(strings.TrimSpace(k), "host") {
+							hasHost = true
+							break
+						}
+					}
+					if !hasHost {
+						hdrs["Host"] = h
+					}
+				} else {
 					wsOpts["headers"] = map[string]any{"Host": h}
 				}
 			}
@@ -351,25 +372,9 @@ func parseHeadersValue(v any) any {
 	return headers
 }
 
-func isHTTPHeaderName(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if !isAlpha && !isDigit && !strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)) {
-			return false
-		}
-	}
-	return true
-}
-
-func startsWithHeaderName(s string) bool {
-	s = strings.TrimSpace(s)
-	idx := strings.IndexByte(s, ':')
-	return idx > 0 && isHTTPHeaderName(s[:idx])
+func isHTTPHeaderChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
 func splitHeaderParts(s string) []string {
@@ -380,12 +385,31 @@ func splitHeaderParts(s string) []string {
 			continue
 		}
 		start := 0
+		colon := -1
+		tokenStart := -1
 		for i := 0; i < len(chunk); i++ {
-			if chunk[i] == ';' && startsWithHeaderName(chunk[i+1:]) {
-				if p := strings.TrimSpace(chunk[start:i]); p != "" {
-					out = append(out, p)
+			if i >= colon {
+				rel := strings.IndexByte(chunk[i+1:], ':')
+				if rel < 0 {
+					break
 				}
-				start = i + 1
+				colon = i + 1 + rel
+				tokenStart = colon
+				for tokenStart > i+1 && isHTTPHeaderChar(chunk[tokenStart-1]) {
+					tokenStart--
+				}
+			}
+			if chunk[i] == ';' && tokenStart < colon {
+				j := i + 1
+				for j < tokenStart && (chunk[j] == ' ' || chunk[j] == '\t') {
+					j++
+				}
+				if j == tokenStart {
+					if p := strings.TrimSpace(chunk[start:i]); p != "" {
+						out = append(out, p)
+					}
+					start = i + 1
+				}
 			}
 		}
 		if p := strings.TrimSpace(chunk[start:]); p != "" {
@@ -452,15 +476,16 @@ func ToIntPort(v any) int {
 			return 0
 		}
 		return int(val)
-	// 浮点（JSON 默认 float64）；仅接受无小数部分的有限整数
+	// 浮点（JSON 默认 float64）；仅接受无小数部分且在 int 精确范围内的有限整数
+	// 注意 64 位下 float64(math.MaxInt64) 会舍入到 2^63，必须用严格小于 0x1p63 判断。
 	case float32:
 		f := float64(val)
-		if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f || f < math.MinInt || f > math.MaxInt {
+		if !floatInIntRange(f) {
 			return 0
 		}
 		return int(f)
 	case float64:
-		if math.IsNaN(val) || math.IsInf(val, 0) || math.Trunc(val) != val || val < math.MinInt || val > math.MaxInt {
+		if !floatInIntRange(val) {
 			return 0
 		}
 		return int(val)
@@ -486,6 +511,16 @@ func ToIntPort(v any) int {
 	default:
 		return 0
 	}
+}
+
+func floatInIntRange(f float64) bool {
+	if math.IsNaN(f) || math.IsInf(f, 0) || math.Trunc(f) != f {
+		return false
+	}
+	if strconv.IntSize == 64 {
+		return f >= -0x1p63 && f < 0x1p63
+	}
+	return f >= math.MinInt && f <= math.MaxInt
 }
 
 // ToBool 极其宽容的布尔值转换函数

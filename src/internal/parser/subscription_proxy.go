@@ -12,8 +12,17 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 )
+
+type proxyConnectStatusError struct {
+	statusCode int
+}
+
+func (e *proxyConnectStatusError) Error() string {
+	return fmt.Sprintf("订阅前置代理 CONNECT 失败：HTTP %d", e.statusCode)
+}
 
 // parseSubscriptionProxy accepts only explicit proxy URLs. The configured proxy
 // is trusted to honor the target address; proxy authentication is kept in URL.User.
@@ -21,6 +30,12 @@ func parseSubscriptionProxy(raw string) (*url.URL, error) {
 	p, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || p == nil || p.Hostname() == "" || p.Opaque != "" || p.RawQuery != "" || p.Fragment != "" || (p.Path != "" && p.Path != "/") {
 		return nil, fmt.Errorf("sub_proxy 地址不合法")
+	}
+	if portStr := p.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("sub_proxy 端口不合法: %s", portStr)
+		}
 	}
 	switch strings.ToLower(p.Scheme) {
 	case "http", "https", "socks5", "socks5h":
@@ -157,7 +172,7 @@ func (p *pinnedSubscriptionProxy) dialTunnel(ctx context.Context, network, targe
 		return nil, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("订阅前置代理 CONNECT 失败：HTTP %d", response.StatusCode)
+		return nil, &proxyConnectStatusError{statusCode: response.StatusCode}
 	}
 	limited.complete = true
 	ok = true

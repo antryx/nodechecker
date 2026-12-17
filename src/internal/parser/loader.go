@@ -73,9 +73,10 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 
 	// 1. 远程订阅链接（有界并发拉取，按配置书写顺序写回分组与告警）
 	type subTask struct {
-		idx    int
-		url    string
-		rawURL string
+		idx     int
+		url     string
+		trimmed string
+		rawURL  string
 	}
 	var subTasks []subTask
 	for _, rawURL := range cfg.Subscriptions {
@@ -85,7 +86,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 		if u == "" {
 			continue
 		}
-		subTasks = append(subTasks, subTask{idx: len(subTasks), url: EnsureScheme(u), rawURL: rawURL})
+		subTasks = append(subTasks, subTask{idx: len(subTasks), url: EnsureScheme(u), trimmed: u, rawURL: rawURL})
 	}
 	if len(subTasks) > 0 {
 		subGroups := make([]SourceGroup, len(subTasks))
@@ -93,13 +94,15 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 		subSem := make(chan struct{}, min(4, len(subTasks)))
 		var subWG sync.WaitGroup
 		for _, task := range subTasks {
+			subSem <- struct{}{}
 			subWG.Add(1)
 			go func(t subTask) {
 				defer subWG.Done()
-				subSem <- struct{}{}
 				defer func() { <-subSem }()
 				g := SourceGroup{Kind: "subscription", Source: t.url}
 				if alias, ok := cfg.SourceNames[t.url]; ok {
+					g.Alias = alias
+				} else if alias, ok := cfg.SourceNames[t.trimmed]; ok {
 					g.Alias = alias
 				} else if alias, ok := cfg.SourceNames[t.rawURL]; ok {
 					g.Alias = alias
@@ -189,13 +192,13 @@ func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(stri
 // loadFromRemoteURLStatus 为运行和在线校验共用相同的 UA/flag 回退策略。
 // status 中记录最后一次尝试的 HTTP 状态和响应字节数（成功时即成功的那次）。
 func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error), status *ProbeResult) ([]NodeEntry, error) {
-	fetch := func(target, ua string) ([]byte, error) {
+	fetch := func(target, ua string) ([]byte, int, error) {
 		var code int
 		data, err := fetchWithPolicyStatus(target, ua, cfg.SubTimeoutSec, cfg.SubProxy, false, cfg.AllowPrivateHosts, &code)
 		if status != nil {
 			status.StatusCode, status.Bytes = code, len(data)
 		}
-		return data, err
+		return data, code, err
 	}
 	uaCandidates := []string{
 		cfg.SubUserAgent,
@@ -206,11 +209,13 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 
 	seenUA := make(map[string]bool)
 	var lastErr error
+	var lastStatus, lastBytes int
 	// 多 UA 轮换是为了兼容「按 UA 返回不同内容」的面板。用 SHA-256 哈希去重而非整份留存响应体，
 	// 既避免大订阅（上限 64 MiB）双倍占内存，也能拦截 A→B→A 的重复内容与重复展开 proxy-providers。
 	seenHashes := make(map[[32]byte]struct{}, len(uaCandidates)+1)
 	var prevUA string
 	var invalidEntries []NodeEntry
+	var invalidStatus, invalidBytes int
 	tried := 0
 	totalBytes := 0
 	// 换 UA 的字节预算：几十 MB 都解析不了就别再继续换 UA 了（UA 敏感面板的首个响应通常只有几百 KB）。
@@ -223,10 +228,17 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		}
 		seenUA[ua] = true
 
-		data, err := fetch(subURL, ua)
+		data, code, err := fetch(subURL, ua)
 		if err != nil {
 			lastErr = err
+			lastStatus, lastBytes = code, len(data)
 			if isNonRetryableSubError(err) {
+				if len(invalidEntries) > 0 {
+					if status != nil {
+						status.StatusCode, status.Bytes = invalidStatus, invalidBytes
+					}
+					return invalidEntries, nil
+				}
 				return nil, err
 			}
 			continue
@@ -248,11 +260,14 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 			} else {
 				if invalidEntries == nil {
 					invalidEntries = entries
+					invalidStatus, invalidBytes = code, len(data)
 				}
 				lastErr = fmt.Errorf("未解析出任何有效节点（%d 行均解析失败）", invalid)
+				lastStatus, lastBytes = code, len(data)
 			}
 		} else if parseErr != nil {
 			lastErr = parseErr
+			lastStatus, lastBytes = code, len(data)
 		}
 		if totalBytes >= uaRetryByteBudget {
 			slog.Debug("已下载内容超过 UA 重试字节预算，停止换 UA", "total_bytes", totalBytes, "tried", tried)
@@ -262,7 +277,7 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 
 	// 若原始 URL 未带 flag=meta 且未解析出有效节点，尝试追加 flag=meta（兼容部分机场面板）
 	if metaURL, ok := appendFlagMetaURL(subURL); ok {
-		if data, err := fetch(metaURL, config.DefaultSubUserAgent); err == nil {
+		if data, code, err := fetch(metaURL, config.DefaultSubUserAgent); err == nil {
 			tried++
 			totalBytes += len(data)
 			sum := sha256.Sum256(data)
@@ -273,6 +288,7 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 					}
 					if invalidEntries == nil {
 						invalidEntries = entries
+						invalidStatus, invalidBytes = code, len(data)
 					}
 				}
 			}
@@ -282,10 +298,16 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 	// 严格 1:1 模式：若所有回退都只解析出无效占位行，运行时仍保留这些占位行供 CSV 展示；
 	// -validate -online 会在 ProbeSubscription 中据此报失败。
 	if len(invalidEntries) > 0 {
+		if status != nil {
+			status.StatusCode, status.Bytes = invalidStatus, invalidBytes
+		}
 		return invalidEntries, nil
 	}
 
 	if lastErr != nil {
+		if status != nil {
+			status.StatusCode, status.Bytes = lastStatus, lastBytes
+		}
 		// 一个字节都没下载成功时（DNS/拨号/HTTP 失败），别在后面拼「下载了 0.0 MB」这种废话。
 		if tried == 0 {
 			return nil, lastErr
@@ -317,6 +339,10 @@ func isNonRetryableSubError(err error) bool {
 	if errors.As(err, &dnsErr) && !dnsErr.Temporary() && !dnsErr.Timeout() {
 		return true
 	}
+	var ce *proxyConnectStatusError
+	if errors.As(err, &ce) {
+		return !(ce.statusCode == http.StatusRequestTimeout || ce.statusCode == http.StatusTooManyRequests || ce.statusCode >= 500)
+	}
 	msg := err.Error()
 	if msg == "HTTP 状态码 404" || msg == "HTTP 状态码 410" || msg == "仅支持 HTTP(S) 订阅地址" {
 		return true
@@ -325,7 +351,7 @@ func isNonRetryableSubError(err error) bool {
 		"解析到内网/保留地址",
 		"含非公网 IP",
 		"不支持前置代理",
-		"前置代理",
+		"sub_proxy ",
 		"禁止从 HTTPS 降级到 HTTP",
 	} {
 		if strings.Contains(msg, marker) {
@@ -335,8 +361,10 @@ func isNonRetryableSubError(err error) bool {
 	return false
 }
 
-// maxSubscriptionBytes 限制远程订阅与本地节点文件的最大读取字节数，防止异常大文件耗尽内存。
-const maxSubscriptionBytes = 64 * 1024 * 1024
+// MaxSubscriptionBytes 限制远程订阅与本地节点文件的最大读取字节数，防止异常大文件耗尽内存。
+const MaxSubscriptionBytes = 64 * 1024 * 1024
+
+const maxSubscriptionBytes = MaxSubscriptionBytes
 
 func readLocalFileLimited(path string, maxBytes int64) ([]byte, error) {
 	f, err := os.Open(path)
@@ -364,8 +392,19 @@ func readLocalFileLimited(path string, maxBytes int64) ([]byte, error) {
 
 func appendFlagMetaURL(subURL string) (string, bool) {
 	baseURL, frag, hasFrag := strings.Cut(subURL, "#")
-	if strings.Contains(baseURL, "flag=") {
-		return "", false
+	if _, queryStr, hasQ := strings.Cut(baseURL, "?"); hasQ {
+		if vals, err := url.ParseQuery(queryStr); err == nil {
+			if _, exists := vals["flag"]; exists {
+				return "", false
+			}
+		} else {
+			for pair := range strings.SplitSeq(queryStr, "&") {
+				k, _, _ := strings.Cut(pair, "=")
+				if k == "flag" {
+					return "", false
+				}
+			}
+		}
 	}
 	sep := "?"
 	if strings.Contains(baseURL, "?") {
@@ -384,7 +423,10 @@ const (
 )
 
 type providerBudget struct {
+	mu         sync.Mutex
+	timeout    time.Duration
 	ctx        context.Context
+	cancel     context.CancelFunc
 	reqs       atomic.Int64
 	totalBytes atomic.Int64
 }
@@ -392,20 +434,56 @@ type providerBudget struct {
 func providerBudgetDuration(timeoutSec int) time.Duration {
 	if timeoutSec <= 0 {
 		timeoutSec = 25
+	} else if timeoutSec > 45 {
+		timeoutSec = 45
 	}
 	sec := max(timeoutSec*2, 30)
-	sec = min(sec, 90)
 	return time.Duration(sec) * time.Second
 }
 
 func newProviderBudget(cfg config.InputsConfig) (*providerBudget, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.Background(), providerBudgetDuration(cfg.SubTimeoutSec))
-	return &providerBudget{ctx: ctx}, cancel
+	b := &providerBudget{timeout: providerBudgetDuration(cfg.SubTimeoutSec)}
+	cancel := func() {
+		b.mu.Lock()
+		c := b.cancel
+		b.cancel = nil
+		b.mu.Unlock()
+		if c != nil {
+			c()
+		}
+	}
+	return b, cancel
+}
+
+func (b *providerBudget) ensureCtx() context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ctx == nil {
+		b.ctx, b.cancel = context.WithTimeout(context.Background(), b.timeout)
+	}
+	return b.ctx
+}
+
+type providerBudgetReader struct {
+	r     io.Reader
+	total *atomic.Int64
+	limit int64
+}
+
+func (br *providerBudgetReader) Read(p []byte) (int, error) {
+	n, err := br.r.Read(p)
+	if n > 0 {
+		if br.total.Add(int64(n)) > br.limit {
+			return n, fmt.Errorf("provider 累计字节超过单来源上限（%d MiB）", br.limit>>20)
+		}
+	}
+	return n, err
 }
 
 func (b *providerBudget) fetcher(cfg config.InputsConfig) func(string) ([]byte, error) {
 	return func(providerURL string) ([]byte, error) {
-		if b.ctx.Err() != nil {
+		ctx := b.ensureCtx()
+		if ctx.Err() != nil {
 			return nil, fmt.Errorf("provider 展开总超时预算已耗尽")
 		}
 		if b.reqs.Add(1) > maxProviderRequests {
@@ -414,22 +492,19 @@ func (b *providerBudget) fetcher(cfg config.InputsConfig) func(string) ([]byte, 
 		if b.totalBytes.Load() >= maxProviderTotalBytes {
 			return nil, fmt.Errorf("provider 累计字节超过单来源上限（%d MiB）", maxProviderTotalBytes>>20)
 		}
-		data, err := fetchProviderWithContext(b.ctx, providerURL, cfg)
-		if err != nil {
-			return nil, err
-		}
-		if b.totalBytes.Add(int64(len(data))) > maxProviderTotalBytes {
-			return nil, fmt.Errorf("provider 累计字节超过单来源上限（%d MiB）", maxProviderTotalBytes>>20)
-		}
-		return data, nil
+		return fetchProviderWithBudget(ctx, providerURL, cfg, &b.totalBytes, maxProviderTotalBytes)
 	}
 }
 
 func fetchProviderWithContext(parentCtx context.Context, subURL string, cfg config.InputsConfig) ([]byte, error) {
+	return fetchProviderWithBudget(parentCtx, subURL, cfg, nil, 0)
+}
+
+func fetchProviderWithBudget(parentCtx context.Context, subURL string, cfg config.InputsConfig, totalBytes *atomic.Int64, byteLimit int64) ([]byte, error) {
 	if strings.TrimSpace(cfg.SubProxy) != "" {
 		return nil, fmt.Errorf("自动展开 provider 不支持前置代理：无法验证最终拨号地址")
 	}
-	return fetchWithPolicyContext(parentCtx, subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, "", true, true, nil)
+	return fetchWithPolicyBudget(parentCtx, subURL, cfg.SubUserAgent, cfg.SubTimeoutSec, "", true, true, nil, totalBytes, byteLimit)
 }
 
 // ProbeResult 在线校验单个订阅（-validate -online）的结果
@@ -467,11 +542,17 @@ func fetchWithPolicyStatus(subURL, ua string, timeoutSec int, proxyStr string, p
 }
 
 func fetchWithPolicyContext(parentCtx context.Context, subURL, ua string, timeoutSec int, proxyStr string, provider, allowPrivate bool, statusOut *int) ([]byte, error) {
+	return fetchWithPolicyBudget(parentCtx, subURL, ua, timeoutSec, proxyStr, provider, allowPrivate, statusOut, nil, 0)
+}
+
+func fetchWithPolicyBudget(parentCtx context.Context, subURL, ua string, timeoutSec int, proxyStr string, provider, allowPrivate bool, statusOut *int, totalBytes *atomic.Int64, byteLimit int64) ([]byte, error) {
 	if err := validateFetchURL(subURL); err != nil {
 		return nil, err
 	}
 	if timeoutSec <= 0 {
 		timeoutSec = 25
+	} else if timeoutSec > config.MaxNodeTimeoutSec {
+		timeoutSec = config.MaxNodeTimeoutSec
 	}
 	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
@@ -529,8 +610,12 @@ func fetchWithPolicyContext(parentCtx context.Context, subURL, ua string, timeou
 		return nil, fmt.Errorf("HTTP 状态码 %d", resp.StatusCode)
 	}
 
-	// 限制最大 64MB 防止异常响应耗尽内存
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSubscriptionBytes+1))
+	// 限制最大 64MB 防止异常响应耗尽内存；provider 展开时边读边扣共享预算。
+	var reader io.Reader = io.LimitReader(resp.Body, maxSubscriptionBytes+1)
+	if totalBytes != nil && byteLimit > 0 {
+		reader = &providerBudgetReader{r: reader, total: totalBytes, limit: byteLimit}
+	}
+	data, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, err
 	}
@@ -686,11 +771,14 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	}
 
 	// 1. 自动剥离最多 3 层整体 Base64 编码
-	data = normalizeLineEndings(unwrapBase64Layers(data, 3))
+	unwrapped := unwrapBase64Layers(data, 3)
+	if len(unwrapped) != len(data) || !bytes.Equal(unwrapped, data) {
+		data = normalizeLineEndings(unwrapped)
+	}
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	data = bytes.TrimSpace(data)
 
-	if bytes.HasPrefix(bytes.ToLower(data), []byte("ssd://")) && !bytes.Contains(data, []byte("\n")) {
+	if len(data) >= 6 && strings.EqualFold(string(data[:6]), "ssd://") && !bytes.Contains(data, []byte("\n")) {
 		if ssdNodes := parseSSDURI(string(data), source); len(ssdNodes) > 0 {
 			return ssdNodes, nil
 		}
@@ -713,11 +801,11 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 				entries = append(entries, parseClashProxySliceOrderPreserving(proxies, source)...)
 			}
 
-			// 3b. Clash proxy-providers 自动展开（有界并发拉取，按原始声明顺序拼接）
+			// 3b. Clash proxy-providers 自动展开（有界并发拉取，按 provider 名称排序后拼接）
 			if expandProviders && fetcher != nil {
 				provURLs := ExtractClashProviderURLs(val)
 				if len(provURLs) > maxProviderRequests {
-					fmt.Fprintf(os.Stderr, "[警告] 订阅包含 %d 个 provider，超出单来源上限 %d，仅展开前 %d 个\n", len(provURLs), maxProviderRequests, maxProviderRequests)
+					fmt.Fprintf(os.Stderr, "[警告] 订阅包含 %d 个 provider，超出单来源上限 %d，按名称排序后仅展开前 %d 个\n", len(provURLs), maxProviderRequests, maxProviderRequests)
 					provURLs = provURLs[:maxProviderRequests]
 				}
 				if len(provURLs) > 0 {
@@ -820,12 +908,22 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 					entries = append(entries, parsed...)
 				case map[string]any:
 					if _, ok := v["type"]; ok {
-						entries = append(entries, parseClashProxySliceOrderPreserving([]any{v}, source)...)
+						if isSingBoxOutboundObj(v) {
+							entries = append(entries, mapsToEntries(convertSingBoxOutboundsAt([]any{v}, i), source)...)
+						} else {
+							entries = append(entries, parseClashProxySliceAt([]any{v}, source, i)...)
+						}
 						continue
 					}
 					if _, ok := v["protocol"]; ok {
-						entries = append(entries, mapsToEntries(ConvertXrayOutbounds([]any{v}), source)...)
+						entries = append(entries, mapsToEntries(convertXrayOutboundsAt([]any{v}, i), source)...)
 						continue
+					}
+					if _, hasPort := v["server_port"]; hasPort {
+						if _, hasMethod := v["method"]; hasMethod {
+							entries = append(entries, parseSIP008ServersAt([]any{v}, source, i)...)
+							continue
+						}
 					}
 					if nodes := ConvertGeneralJSONArray([]any{v}); len(nodes) > 0 {
 						entries = append(entries, mapsToEntries(nodes, source)...)
@@ -908,8 +1006,9 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 		}
 		raw := plain.Bytes()
 		plain.Reset()
-		// 纯配置文件（只有 port/规则等）不应被当成节点；只在确实含分享链接或 INI 段时才解析。
-		if !bytes.Contains(raw, []byte("://")) && !bytes.Contains(raw, []byte("[")) {
+		// 纯配置文件（只有 port/mode 等标量键）不应被当成节点；含分享链接、INI 段、单行对象或键值代理行时解析。
+		if !bytes.Contains(raw, []byte("://")) && !bytes.Contains(raw, []byte("[")) &&
+			!bytes.Contains(raw, []byte("{")) && !bytes.Contains(raw, []byte("=")) {
 			return
 		}
 		entries, err := parseLinesOrderPreserving(raw, source)
@@ -941,7 +1040,8 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 		}
 		if inBlock {
 			if len(trim) == 0 || trim[0] == '#' ||
-				bytes.HasPrefix(line, []byte(" ")) || bytes.HasPrefix(line, []byte("\t")) {
+				bytes.HasPrefix(line, []byte(" ")) || bytes.HasPrefix(line, []byte("\t")) ||
+				bytes.HasPrefix(line, []byte("- ")) || bytes.Equal(trim, []byte("-")) {
 				block.Write(line)
 				block.WriteByte('\n')
 				return true
@@ -959,11 +1059,16 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 
 // parseClashProxySliceOrderPreserving 逐项转换 Clash proxies 列表，保留重复 IP 节点及格式错误节点的行位
 func parseClashProxySliceOrderPreserving(proxies []any, source string) []NodeEntry {
+	return parseClashProxySliceAt(proxies, source, 0)
+}
+
+func parseClashProxySliceAt(proxies []any, source string, indexOffset int) []NodeEntry {
 	out := make([]NodeEntry, 0, len(proxies))
 	for idx, item := range proxies {
+		slotIdx := indexOffset + idx
 		m, ok := item.(map[string]any)
 		if !ok || m == nil {
-			out = append(out, NodeEntry{Source: source, Name: fmt.Sprintf("未命名节点-%d", idx+1), Type: "unknown", ParseError: "节点配置格式不合法"})
+			out = append(out, NodeEntry{Source: source, Name: fmt.Sprintf("未命名节点-%d", slotIdx+1), Type: "unknown", ParseError: "节点配置格式不合法"})
 			continue
 		}
 		cloned := maps.Clone(m)
@@ -979,7 +1084,7 @@ func parseClashProxySliceOrderPreserving(proxies []any, source string) []NodeEnt
 			out = append(out, mapToEntry(cloned, origName, source))
 		} else {
 			if origName == "" {
-				origName = fmt.Sprintf("未命名节点-%d", idx+1)
+				origName = fmt.Sprintf("未命名节点-%d", slotIdx+1)
 			}
 			if origType == "" {
 				origType = "unknown"
@@ -1009,7 +1114,8 @@ func looksLikeNodeLine(raw []byte) bool {
 	if len(line) == 0 {
 		return false
 	}
-	if idx := bytes.Index(line, []byte("://")); idx > 0 && !bytes.ContainsAny(line, " \t") && isValidSchemePrefix(string(line[:idx])) {
+	head, _, _ := bytes.Cut(line, []byte("#"))
+	if idx := bytes.Index(head, []byte("://")); idx > 0 && !bytes.ContainsAny(head, " \t") && isValidSchemePrefix(string(head[:idx])) {
 		return true
 	}
 	if line[0] == '{' && line[len(line)-1] == '}' {
@@ -1070,6 +1176,7 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 			trimmed[0] != '{' && looksLikeBase64(trimmed) {
 			if dec, err := decodeBase64Bytes(trimmed); err == nil && isPrintableText(dec) &&
 				(bytes.Contains(dec, []byte("://")) || bytes.Contains(dec, []byte("="))) {
+				dec = normalizeLineEndings(bytes.TrimPrefix(dec, []byte{0xEF, 0xBB, 0xBF}))
 				forEachLine(dec, func(dl []byte) bool {
 					processLine(dl, depth+1)
 					return true
@@ -1081,7 +1188,7 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		lineStr := string(trimmed)
 
 		// B. ssd:// 单行链接
-		if strings.HasPrefix(strings.ToLower(lineStr), "ssd://") {
+		if len(lineStr) >= 6 && strings.EqualFold(lineStr[:6], "ssd://") {
 			if ssdEntries := parseSSDURI(lineStr, source); len(ssdEntries) > 0 {
 				entries = append(entries, ssdEntries...)
 				return
@@ -1091,7 +1198,7 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		// C. 标准或扩展代理 URI（vless://, anytls://, vmess://, ss://, ssr://, hy2://, hysteria2://, trojan://, tuic://, wg://, mieru://, snell://, socks5://, http:// 等）
 		if schemeIdx := strings.Index(lineStr, "://"); schemeIdx > 0 && isValidSchemePrefix(lineStr[:schemeIdx]) {
 			scheme := strings.ToLower(lineStr[:schemeIdx])
-			if _, known := protocolSchemes[scheme]; known || scheme == "mierus" {
+			if _, known := protocolSchemes[scheme]; known {
 				entries = append(entries, parseSingleURIOrderPreserving(lineStr, scheme, source)...)
 				return
 			}
@@ -1100,8 +1207,8 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 			return
 		}
 
-		// 无协议的 host:port 无法确定代理类型，保留为错误行而非猜测。
-		if host, port, err := net.SplitHostPort(lineStr); err == nil && host != "" && ToIntPort(port) > 0 {
+		// 无协议的 host:port 无法确定代理类型，保留为错误行而非猜测（排除含 '=' 的键值代理行）。
+		if host, port, err := net.SplitHostPort(lineStr); err == nil && host != "" && !strings.Contains(host, "=") && ToIntPort(port) > 0 {
 			entries = append(entries, NodeEntry{Source: source, Name: lineStr, Type: "unknown", Server: lineStr, ParseError: "缺少代理协议"})
 			return
 		}
@@ -1110,23 +1217,26 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		if trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
 			var obj map[string]any
 			if safeYAMLUnmarshal(trimmed, &obj) == nil && len(obj) > 0 {
+				var sbEntries []NodeEntry
 				if outbounds, ok := obj["outbounds"].([]any); ok {
 					if isXrayOutbounds(outbounds) {
 						entries = append(entries, mapsToEntries(ConvertXrayOutbounds(outbounds), source)...)
-					} else {
-						entries = append(entries, mapsToEntries(ConvertSingBoxOutbounds(outbounds), source)...)
+						return
 					}
-					return
+					sbEntries = append(sbEntries, mapsToEntries(ConvertSingBoxOutbounds(outbounds), source)...)
 				}
 				if endpoints, ok := obj["endpoints"].([]any); ok {
-					entries = append(entries, mapsToEntries(ConvertSingBoxOutbounds(endpoints), source)...)
+					sbEntries = append(sbEntries, mapsToEntries(ConvertSingBoxOutbounds(endpoints), source)...)
+				}
+				if len(sbEntries) > 0 {
+					entries = append(entries, sbEntries...)
 					return
 				}
 				if _, hasProto := obj["protocol"]; hasProto {
-					if node := convertXrayOutbound(obj); node != nil {
-						entries = append(entries, mapToEntry(node, "", source))
-						return
+					if converted := ConvertXrayOutbounds([]any{obj}); len(converted) > 0 {
+						entries = append(entries, mapsToEntries(converted, source)...)
 					}
+					return
 				}
 				if _, hasType := obj["type"]; hasType {
 					if isSingBoxOutboundObj(obj) {
@@ -1184,8 +1294,8 @@ func brokenBracketProxyEntry(line, section, source string) (NodeEntry, bool) {
 		return NodeEntry{}, false
 	}
 	left = strings.Trim(strings.TrimSpace(left), "\"'")
-	parts := strings.Split(right, ",")
-	if left == "" || len(parts) == 0 {
+	parts := splitBracketArgs(right)
+	if left == "" {
 		return NodeEntry{}, false
 	}
 	typ := strings.ToLower(strings.TrimSpace(parts[0]))
@@ -1197,7 +1307,7 @@ func brokenBracketProxyEntry(line, section, source string) (NodeEntry, bool) {
 		for _, arg := range parts[1:] {
 			key, value, found := strings.Cut(arg, "=")
 			if found && strings.EqualFold(strings.TrimSpace(key), "tag") {
-				if value = strings.Trim(strings.TrimSpace(value), "\"'"); value != "" {
+				if value = unquoteBracketValue(value); value != "" {
 					name = value
 				}
 			}
@@ -1231,13 +1341,13 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 
 	switch scheme {
 	case "wireguard", "wg":
-		if node := ParseWireGuardURI(cleaned); node != nil && NormalizeNode(node) {
+		if node := ParseWireGuardURI(cleaned); node != nil {
 			return []NodeEntry{mapToEntry(node, explicitName, source)}
 		}
 		return []NodeEntry{brokenURIEntry(explicitName, "wireguard", source, "WireGuard 链接缺少密钥或参数错误")}
 
 	case "ssr":
-		if node := ParseSSRURI(cleaned); node != nil && NormalizeNode(node) {
+		if node := ParseSSRURI(cleaned); node != nil {
 			return []NodeEntry{mapToEntry(node, explicitName, source)}
 		}
 		return []NodeEntry{brokenURIEntry(explicitName, "ssr", source, "SSR 链接解码失败")}
@@ -1261,10 +1371,17 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		}
 	}
 
+	triedExtra := false
 	if needExtraFirst {
+		triedExtra = true
 		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
 			var res []NodeEntry
 			for _, n := range extraNodes {
+				if scheme == "http" {
+					if _, hasTLS := n["tls"]; !hasTLS {
+						n["tls"] = false
+					}
+				}
 				if NormalizeNode(n) {
 					nameOverride := ""
 					if len(extraNodes) == 1 {
@@ -1286,6 +1403,11 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		}
 		var res []NodeEntry
 		for _, n := range stdNodes {
+			if scheme == "http" {
+				if _, hasTLS := n["tls"]; !hasTLS {
+					n["tls"] = false
+				}
+			}
 			if NormalizeNode(n) {
 				nameOverride := ""
 				if len(stdNodes) == 1 {
@@ -1299,20 +1421,27 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		}
 	}
 
-	// 3. 扩展转换兜底
-	if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
-		var res []NodeEntry
-		for _, n := range extraNodes {
-			if NormalizeNode(n) {
-				nameOverride := ""
-				if len(extraNodes) == 1 {
-					nameOverride = explicitName
+	// 3. 扩展转换兜底（若步骤 1 已尝试过则不重复调用）
+	if !triedExtra {
+		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
+			var res []NodeEntry
+			for _, n := range extraNodes {
+				if scheme == "http" {
+					if _, hasTLS := n["tls"]; !hasTLS {
+						n["tls"] = false
+					}
 				}
-				res = append(res, mapToEntry(n, nameOverride, source))
+				if NormalizeNode(n) {
+					nameOverride := ""
+					if len(extraNodes) == 1 {
+						nameOverride = explicitName
+					}
+					res = append(res, mapToEntry(n, nameOverride, source))
+				}
 			}
-		}
-		if len(res) > 0 {
-			return res
+			if len(res) > 0 {
+				return res
+			}
 		}
 	}
 
@@ -1321,11 +1450,16 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 
 // parseSIP008Servers 解析 SIP008 标准 Shadowsocks JSON 格式
 func parseSIP008Servers(servers []any, source string) []NodeEntry {
+	return parseSIP008ServersAt(servers, source, 0)
+}
+
+func parseSIP008ServersAt(servers []any, source string, indexOffset int) []NodeEntry {
 	var out []NodeEntry
 	for idx, item := range servers {
+		slotIdx := indexOffset + idx
 		m, ok := item.(map[string]any)
 		if !ok {
-			out = append(out, NodeEntry{Source: source, Name: fmt.Sprintf("SIP008 第 %d 项", idx+1), Type: "ss", ParseError: "SIP008 节点不是对象"})
+			out = append(out, NodeEntry{Source: source, Name: fmt.Sprintf("SIP008 第 %d 项", slotIdx+1), Type: "ss", ParseError: "SIP008 节点不是对象"})
 			continue
 		}
 		srv := strings.TrimSpace(toString(m["server"]))
@@ -1369,7 +1503,7 @@ func parseSIP008Servers(servers []any, source string) []NodeEntry {
 				Name:       name,
 				Type:       "ss",
 				Server:     formatHostPort(srv, fmt.Sprint(port)),
-				ParseError: fmt.Sprintf("SIP008 第 %d 项参数不完整", idx+1),
+				ParseError: fmt.Sprintf("SIP008 第 %d 项参数不完整", slotIdx+1),
 			})
 		}
 	}
@@ -1443,20 +1577,30 @@ func parseSSDURI(raw, source string) []NodeEntry {
 		return nil
 	}
 	var ssd struct {
-		Airport    string           `json:"airport"`
-		Port       int              `json:"port"`
-		Encryption string           `json:"encryption"`
-		Password   string           `json:"password"`
-		Plugin     string           `json:"plugin"`
-		PluginOpts string           `json:"plugin_options"`
-		Servers    []map[string]any `json:"servers"`
+		Airport    string            `json:"airport"`
+		Port       int               `json:"port"`
+		Encryption string            `json:"encryption"`
+		Password   string            `json:"password"`
+		Plugin     string            `json:"plugin"`
+		PluginOpts string            `json:"plugin_options"`
+		Servers    []json.RawMessage `json:"servers"`
 	}
 	if err := json.Unmarshal(dec, &ssd); err != nil || len(ssd.Servers) == 0 {
 		return nil
 	}
 
 	var out []NodeEntry
-	for _, s := range ssd.Servers {
+	for idx, rawItem := range ssd.Servers {
+		var s map[string]any
+		if err := json.Unmarshal(rawItem, &s); err != nil || s == nil {
+			out = append(out, NodeEntry{
+				Source:     source,
+				Name:       fmt.Sprintf("SSD 第 %d 项", idx+1),
+				Type:       "ss",
+				ParseError: "SSD 节点不是对象",
+			})
+			continue
+		}
 		srv := strings.TrimSpace(toString(s["server"]))
 		port := ToIntPort(s["port"])
 		if port == 0 {
@@ -1548,7 +1692,7 @@ func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {
 	}
 	typ := strings.ToLower(strings.TrimSpace(toString(n["type"])))
 	srv := formatHostPort(toString(n["server"]), toString(n["port"]))
-	if typ == "wireguard" && (strField(n, "server") == "" || ToIntPort(n["port"]) <= 0) {
+	if typ == "wireguard" && (strField(n, "server") == "" || ToIntPort(n["port"]) <= 0 || ToIntPort(n["port"]) > 65535) {
 		if peers, ok := n["peers"].([]any); ok {
 			for _, peer := range peers {
 				if pm, ok := peer.(map[string]any); ok && strField(pm, "server") != "" && ToIntPort(pm["port"]) > 0 && ToIntPort(pm["port"]) <= 65535 {
@@ -1599,7 +1743,8 @@ func formatHostPort(host, port string) string {
 	return fmt.Sprintf("%s:%s", host, port)
 }
 
-// ExtractClashProviderURLs 从 Clash 配置的 proxy-providers 字段提取远程订阅地址
+// ExtractClashProviderURLs 从 Clash 配置的 proxy-providers 字段按 provider 名称字典序提取远程订阅地址
+// （Go map 不保留 YAML 声明顺序，按键名排序保证输出与截断结果确定性）。
 func ExtractClashProviderURLs(root map[string]any) []string {
 	provMap, ok := root["proxy-providers"].(map[string]any)
 	if !ok || len(provMap) == 0 {
@@ -1617,14 +1762,17 @@ func ExtractClashProviderURLs(root map[string]any) []string {
 		if !ok {
 			continue
 		}
-		if u := strings.TrimSpace(toString(pm["url"])); u != "" && !IsIgnoredURL(u) {
-			urls = append(urls, EnsureScheme(u))
+		if u := strings.TrimSpace(toString(pm["url"])); u != "" {
+			full := EnsureScheme(u)
+			if !IsIgnoredURL(full) {
+				urls = append(urls, full)
+			}
 		}
 	}
 	return urls
 }
 
-var reFallbackProxyLinks = regexp.MustCompile(`(?i)(?:vmess|vless|ss|ssr|trojan|hysteria2|hy2|hysteria|tuic|anytls|wireguard|wg|mieru|snell|socks5|socks5h|socks)://[^\s"'<>` + "`" + `\x00-\x1f]+`)
+var reFallbackProxyLinks = regexp.MustCompile(`(?i)(?:vmess|vless|ss|ssr|trojan|hysteria2|hy2|hysteria|tuic|anytls|wireguard|wg|mierus|mieru|snell|socks5|socks5h|socks)://[^\s"'<>` + "`" + `\x00-\x1f]+`)
 
 // FallbackExtractV2Ray 从 HTML/Markdown 混排文本中正则提取代理分享链接（不去重、保序）
 func FallbackExtractV2Ray(data []byte) []map[string]any {

@@ -19,6 +19,8 @@ import (
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/log"
+
+	"github.com/antryx/nodechecker/internal/config"
 )
 
 // SetupMihomo 初始化 Mihomo 日志级别与全局 DNS 解析器
@@ -28,7 +30,7 @@ func SetupMihomo(dnsServers []string, enableIPv6 bool) {
 	resolver.DisableIPv6 = !enableIPv6
 
 	if len(dnsServers) == 0 {
-		dnsServers = []string{"223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8"}
+		dnsServers = config.DefaultDNSServers()
 	}
 
 	parsed, err := dns.ParseNameServer(dnsServers)
@@ -214,7 +216,8 @@ func (c *Client) HTTPClient(timeout time.Duration, maxRedirects int) *http.Clien
 		Transport: c.Transport,
 		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
+			// via 包含初始请求；len(via) > maxRedirects 才允许恰好跟随 maxRedirects 次跳转。
+			if len(via) > maxRedirects {
 				return http.ErrUseLastResponse
 			}
 			return nil
@@ -260,38 +263,65 @@ func (cc *countingConn) Read(b []byte) (int, error) {
 		cc.readCounter.Add(uint64(n))
 		if cc.bucket != nil && cc.throttle != nil {
 			if st := cc.throttle.Load(); st != nil && st.active {
-				if wait := cc.bucket.Take(int64(n)); wait > 0 {
-					var reqDone <-chan struct{}
-					if st.ctx != nil {
-						reqDone = st.ctx.Done()
-					}
-					var clientDone <-chan struct{}
-					if cc.ctx != nil {
-						clientDone = cc.ctx.Done()
-					}
-					if reqDone != nil || clientDone != nil {
-						t := time.NewTimer(wait)
-						select {
-						case <-t.C:
-						case <-reqDone:
-							t.Stop()
-							if err == nil {
-								err = st.ctx.Err()
-							}
-						case <-clientDone:
-							t.Stop()
-							if err == nil {
-								err = cc.ctx.Err()
-							}
-						}
-					} else {
-						time.Sleep(wait)
-					}
+				if waitErr := takeTokensWithContext(cc.bucket, int64(n), st.ctx, cc.ctx); waitErr != nil && err == nil {
+					err = waitErr
 				}
 			}
 		}
 	}
 	return n, err
+}
+
+// takeTokensWithContext 仅通过 TakeAvailable 分段获取令牌，避免取消后留下负令牌债务拖慢其他节点。
+func takeTokensWithContext(bucket *ratelimit.Bucket, count int64, reqCtx, clientCtx context.Context) error {
+	remaining := count
+	var reqDone, clientDone <-chan struct{}
+	if reqCtx != nil {
+		reqDone = reqCtx.Done()
+	}
+	if clientCtx != nil {
+		clientDone = clientCtx.Done()
+	}
+	rate := bucket.Rate()
+	for remaining > 0 {
+		if reqCtx != nil && reqCtx.Err() != nil {
+			return reqCtx.Err()
+		}
+		if clientCtx != nil && clientCtx.Err() != nil {
+			return clientCtx.Err()
+		}
+		if got := bucket.TakeAvailable(remaining); got > 0 {
+			remaining -= got
+			if remaining <= 0 {
+				return nil
+			}
+		}
+		wait := 50 * time.Millisecond
+		if rate > 0 {
+			needed := time.Duration(float64(remaining) / rate * float64(time.Second))
+			if needed > 0 && needed < wait {
+				wait = needed
+			}
+			if wait < time.Millisecond {
+				wait = time.Millisecond
+			}
+		}
+		if reqDone == nil && clientDone == nil {
+			time.Sleep(wait)
+			continue
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-reqDone:
+			t.Stop()
+			return reqCtx.Err()
+		case <-clientDone:
+			t.Stop()
+			return clientCtx.Err()
+		}
+	}
+	return nil
 }
 
 func (cc *countingConn) Close() error {

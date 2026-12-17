@@ -1,6 +1,15 @@
 package parser
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
+
+type panicOnUnmarshalYAML struct{}
+
+func (p *panicOnUnmarshalYAML) UnmarshalYAML([]byte) error {
+	panic("boom")
+}
 
 // TestYAMLLibraryPanicIsContained 固化 fuzz 发现的真实崩溃：
 // goccy/go-yaml 在解析 `proxies: !00` 这类畸形标签时会在
@@ -23,14 +32,18 @@ func TestYAMLLibraryPanicIsContained(t *testing.T) {
 	}
 }
 
-// TestSafeYAMLUnmarshalReportsPanic 直接覆盖包装层：panic 必须变成 error。
+// TestSafeYAMLUnmarshalReportsPanic 直接覆盖包装层：panic 必须变成 yamlPanicError。
 func TestSafeYAMLUnmarshalReportsPanic(t *testing.T) {
+	var boom panicOnUnmarshalYAML
+	err := safeYAMLUnmarshal([]byte("key: val\n"), &boom)
+	var pe *yamlPanicError
+	if !errors.As(err, &pe) {
+		t.Fatalf("expected *yamlPanicError when unmarshaler panics, got %v", err)
+	}
 	var out struct {
 		Proxies []map[string]any `yaml:"proxies"`
 	}
-	if err := safeYAMLUnmarshal([]byte("proxies: !00"), &out); err == nil {
-		t.Log("该输入在当前依赖版本下未触发 panic（仍属合法结果）")
-	} else {
+	if err := safeYAMLUnmarshal([]byte("proxies: !00"), &out); err != nil {
 		t.Logf("wrap -> %v", err)
 	}
 	// 正常输入必须照常工作
