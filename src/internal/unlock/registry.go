@@ -572,6 +572,18 @@ func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
 // TraceFunc 解锁检测逐项结果回调（用于崩溃日志 / 深度诊断记录每个平台的耗时与错误）
 type TraceFunc func(result Result, elapsed time.Duration)
 
+// builtinIPProfilePlatformIDs 返回共用单次 getOrFetchIPProfile 的内置 IP 情报列。
+// RunAllTraced 将它们合并到同一个信号量槽位中，避免 6~9 个列同时占用 unlock.concurrent 阻塞媒体/AI 探测。
+func isBuiltinIPProfilePlatform(id string) bool {
+	switch id {
+	case "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
+		"ip_pure_score", "ip_scam_score", "ip_asn":
+		return true
+	default:
+		return false
+	}
+}
+
 // RunAllTraced 与 RunAll 相同，但每完成一个平台即回调一次 trace，便于落盘诊断
 func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, concurrent, timeoutSec, retries int, trace TraceFunc) map[string]Result {
 	results := make(map[string]Result, len(platformIDs))
@@ -589,6 +601,10 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	seenRun := make(map[string]struct{}, len(platformIDs))
+	var (
+		mediaDefs []PlatformDef
+		riskDefs  []PlatformDef
+	)
 
 	for _, rawID := range platformIDs {
 		def, ok := GetPlatform(rawID)
@@ -599,35 +615,98 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			continue
 		}
 		seenRun[def.ID] = struct{}{}
+		if isBuiltinIPProfilePlatform(def.ID) {
+			riskDefs = append(riskDefs, def)
+		} else {
+			mediaDefs = append(mediaDefs, def)
+		}
+	}
+
+	record := func(def PlatformDef, res Result, elapsed time.Duration) {
+		res.PlatformID = def.ID
+		res.ColumnName = def.ColumnName
+		mu.Lock()
+		results[def.ID] = res
+		mu.Unlock()
+		if trace != nil {
+			trace(res, elapsed)
+		}
+	}
+
+	timeout := time.Duration(timeoutSec) * time.Second
+	for _, def := range mediaDefs {
+		def := def
 		wg.Add(1)
-		goSafe(func() { // 捕获 def（不是循环变量 d），每个平台各自独立
+		goSafe(func() {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				res := Result{PlatformID: def.ID, ColumnName: def.ColumnName, Status: StatusSkipped, Err: ctx.Err()}
-				mu.Lock()
-				results[def.ID] = res
-				mu.Unlock()
-				if trace != nil {
-					trace(res, 0)
+				record(def, Result{Status: StatusSkipped, Err: ctx.Err()}, 0)
+				return
+			}
+			defer func() { <-sem }()
+
+			started := time.Now()
+			res := detectSafely(ctx, def, env, timeout, retries)
+			record(def, res, time.Since(started))
+		})
+	}
+
+	if len(riskDefs) > 0 {
+		wg.Add(1)
+		goSafe(func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				for _, def := range riskDefs {
+					record(def, Result{Status: StatusSkipped, Err: ctx.Err()}, 0)
 				}
 				return
 			}
 			defer func() { <-sem }()
 
 			started := time.Now()
-			res := detectSafely(ctx, def, env, time.Duration(timeoutSec)*time.Second, retries)
-			elapsed := time.Since(started)
-			res.PlatformID = def.ID
-			res.ColumnName = def.ColumnName
+			attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+			prof := func() (p *IPProfile) {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						reportSubtaskPanic(recovered)
+						p = nil
+					}
+				}()
+				return env.getOrFetchIPProfile(attemptCtx)
+			}()
+			attemptExpired := attemptCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+			fetchElapsed := time.Since(started)
+			cancel()
 
-			mu.Lock()
-			results[def.ID] = res
-			mu.Unlock()
-
-			if trace != nil {
-				trace(res, elapsed)
+			snapEnv := &SharedEnv{ipProfileData: prof}
+			for _, def := range riskDefs {
+				res := func() (out Result) {
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							out = fmtErr(fmt.Errorf("解锁检测内部异常: %v", recovered))
+						}
+					}()
+					if ctx.Err() != nil {
+						return Result{Status: StatusSkipped, Err: ctx.Err()}
+					}
+					if prof == nil {
+						return Result{RawValue: "-", Err: errIPIntelUnavailable}
+					}
+					return def.Detect(ctx, snapEnv)
+				}()
+				if res.Status != StatusUnlocked && res.Status != StatusLocked && res.Status != StatusSkipped &&
+					(res.RawValue == "" || res.RawValue == "-" || res.RawValue == "未知") {
+					if attemptExpired && (res.Reason == "" || res.Reason == "request_error" || res.Reason == "http_error") {
+						res.Reason = "timeout"
+					} else if res.Reason == "" {
+						res.Reason = normalizeUncertainReason(res)
+					}
+				}
+				record(def, res, fetchElapsed)
 			}
 		})
 	}

@@ -590,16 +590,14 @@ func netflixBufferVerdict(buf []byte, id string, httpCode int, truncated, final 
 	return "pending", 0, strongPlay, 0, false
 }
 
-// netflixWindowNeedsScan 预筛当前新增块（含跨块重叠尾部）：无关注标记且未到正向提前停读
-// 门槛时不重扫整个缓冲，避免大体积无标记响应产生 O(n²) 扫描。
+// netflixWindowNeedsScan 预筛当前新增块（含跨块重叠尾部）：仅在命中可触发早期截停的
+// 负向/风控/错误或结束标记时才重扫整个缓冲，避免大体积正常 200 页面产生 O(n²) 扫描。
+// 正向证据（压缩流及未达 Content-Length 的响应）本就需等到 EOF/</html> 才定性，无需逐块重扫。
 func netflixWindowNeedsScan(windowLower string, bufLen int) bool {
-	if bufLen >= minNetflixPositiveScan {
-		return true
-	}
+	_ = bufLen
 	for _, tok := range []string{
-		"</head>", "</html>", "oh no!", "nsez-", "page-404", "cf_chl", "just a moment",
-		"available to watch", "current region", "netflix error", "episodes", "playablevideo",
-		"isplayable", "og:video", "remind-me", "isupcoming",
+		"</html>", "oh no!", "nsez-", "page-404", "cf_chl", "just a moment",
+		"available to watch", "current region", "netflix error",
 	} {
 		if strings.Contains(windowLower, tok) {
 			return true

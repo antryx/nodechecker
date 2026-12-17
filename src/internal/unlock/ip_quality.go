@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -99,6 +100,8 @@ type IPProfile struct {
 	AbuseLabel    string // 无 | 高危滥用 | 滥用举报 | 单源高分 | 未核全
 	CoverageValid int    // 有效返回的风险源个数
 	CoverageTotal int    // 按协议族动态计算的分母（IPv4 为 5，IPv6 为 3）
+
+	transportAborted bool // 发起节点的代理传输被提前关闭/取消，禁止将残缺画像固化到进程缓存
 }
 
 type cachedIPProfile struct {
@@ -115,6 +118,10 @@ var (
 
 // RIPEstat fallback is explicitly direct: ignore environment proxy settings.
 var directWHOISClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+// 公共 Tor 出口列表不含任何被测节点 IP，生产环境优先直连拉取（忽略系统代理），
+// 避免首节点提前 Close() 或慢节点把失败缓存 2 分钟而连带废掉整轮检测。
+var directTorListClient = &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
 // cachedWHOIS 合并同一 IP 的 RIPEstat WHOIS 查询。
 // 更宽的固定网段可能含有不同子分配，不能无验证地共享登记信息。
@@ -431,8 +438,10 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		timedOut := false
 		cacheKey := ipProfileCacheKey(e.LandingIP, e.LandingCountry)
 		if e.LandingIP != "" {
-			var entry *cachedIPProfile
-			loaded := false
+			var (
+				entry  *cachedIPProfile
+				loaded bool
+			)
 			if existing, ok := ipProfileCache.Load(cacheKey); ok {
 				entry, loaded = existing.(*cachedIPProfile), true
 			} else if ipProfileCacheCount.Load() < maxIPCacheEntries {
@@ -467,7 +476,10 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 						qctx, cancel := context.WithTimeout(shared, 9*time.Second)
 						defer cancel()
 						entry.profile = e.buildIPProfile(qctx)
-						if entry.profile == nil {
+						if entry.profile == nil || errors.Is(qctx.Err(), context.Canceled) || entry.profile.transportAborted {
+							// 发起节点的 unlockCtx 取消或传输被提前 Close() 时，绝不把残缺画像固化到进程缓存，
+							// 也不交给仍在等待的兄弟节点，由兄弟节点使用自身健康连接重新拉取。
+							entry.profile = nil
 							deleteProfile()
 						} else {
 							p := entry.profile
@@ -488,8 +500,11 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 				case <-entry.done:
 					if fetchCtx.Err() != nil {
 						timedOut = true
-					} else {
+					} else if entry.profile != nil {
 						prof = entry.profile
+					} else if !loaded {
+						// 领跑者自身已中止/失败，避免在同一条已损坏的传输上立刻重跑
+						prof = emptyProfile()
 					}
 				case <-fetchCtx.Done():
 					timedOut = true
@@ -549,6 +564,12 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	var aborted atomic.Bool
+	markIfAbort := func(err error) {
+		if isTransportAbortErr(ctx, err) {
+			aborted.Store(true)
+		}
+	}
 
 	initialIP := p.IP // 启动并发请求前固定目标，避免并发读取 p.IP
 	// Field precedence must not depend on which concurrent response arrives first.
@@ -576,7 +597,11 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://my.ippure.com/v1/info", map[string]string{
 			"Accept": "application/json",
 		}, nil, 16*1024)
-		if err != nil || code != http.StatusOK {
+		if err != nil {
+			markIfAbort(err)
+			return
+		}
+		if code != http.StatusOK {
 			return
 		}
 		var res struct {
@@ -642,6 +667,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 		code, hdr, body, err := fetchIPAPI(ctx, cli, apiURL)
 		if err != nil {
+			markIfAbort(err)
 			return
 		}
 		var res struct {
@@ -747,7 +773,11 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 				code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, ipInfoURL, map[string]string{
 					"Accept": "application/json",
 				}, nil, 16*1024)
-				if err != nil || code != http.StatusOK {
+				if err != nil {
+					markIfAbort(err)
+					return
+				}
+				if code != http.StatusOK {
 					return
 				}
 				var res struct {
@@ -831,7 +861,11 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		goSafe(func() {
 			targetIP := initialIP
 			defer wg.Done()
-			sc := queryScamalyticsScore(ctx, cli, targetIP)
+			sc, err := queryScamalyticsScoreErr(ctx, cli, targetIP)
+			if err != nil {
+				markIfAbort(err)
+				return
+			}
 			if sc < 0 {
 				return
 			}
@@ -846,7 +880,11 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		goSafe(func() {
 			targetIP := initialIP
 			defer wg.Done()
-			sfs := queryStopForumSpam(ctx, cli, targetIP)
+			sfs, err := queryStopForumSpamErr(ctx, cli, targetIP)
+			if err != nil {
+				markIfAbort(err)
+				return
+			}
 			if !sfs.ok {
 				return
 			}
@@ -906,7 +944,11 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		wg2.Add(3)
 		goSafe(func() {
 			defer wg2.Done()
-			sc := queryScamalyticsScore(ctx, cli, targetIP)
+			sc, err := queryScamalyticsScoreErr(ctx, cli, targetIP)
+			if err != nil {
+				markIfAbort(err)
+				return
+			}
 			if sc < 0 {
 				return
 			}
@@ -917,7 +959,11 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		})
 		goSafe(func() {
 			defer wg2.Done()
-			sfs := queryStopForumSpam(ctx, cli, targetIP)
+			sfs, err := queryStopForumSpamErr(ctx, cli, targetIP)
+			if err != nil {
+				markIfAbort(err)
+				return
+			}
 			if !sfs.ok {
 				return
 			}
@@ -966,6 +1012,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		})
 	}
 	wg2.Wait()
+	p.transportAborted = aborted.Load()
 
 	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && !p.HasPrefixOverview && p.FraudScore < 0 && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !publicDNSIPs[p.IP] {
 		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
@@ -975,6 +1022,18 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	}
 	EvaluateCleanIPModel(p)
 	return p
+}
+
+// isTransportAbortErr 判断错误是否来自本地代理传输被提前 Close() 或外部取消
+//（而非对端 503/超时/限流），防止残缺画像或 Tor 列表失败被固化到进程缓存。
+func isTransportAbortErr(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	return errors.Is(err, context.Canceled) && (ctx == nil || ctx.Err() == nil)
 }
 
 // ipapiCoolingDown 判断该出口 IP 是否仍处于 ip-api 限流冷却窗口内。
@@ -1284,6 +1343,11 @@ func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *
 }
 
 func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int {
+	sc, _ := queryScamalyticsScoreErr(ctx, cli, ip)
+	return sc
+}
+
+func queryScamalyticsScoreErr(ctx context.Context, cli *http.Client, ip string) (int, error) {
 	code, body, _, err := doRequestRead(
 		ctx,
 		cli,
@@ -1293,8 +1357,11 @@ func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int
 		nil,
 		64*1024,
 	)
-	if err != nil || code != http.StatusOK {
-		return -1
+	if err != nil {
+		return -1, err
+	}
+	if code != http.StatusOK {
+		return -1, nil
 	}
 	if m := reScamalyticsSc.FindSubmatch(body); len(m) > 0 {
 		s := string(m[1])
@@ -1302,10 +1369,10 @@ func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int
 			s = string(m[2])
 		}
 		if v, convErr := strconv.Atoi(s); convErr == nil && v >= 0 && v <= 100 {
-			return v
+			return v, nil
 		}
 	}
-	return -1
+	return -1, nil
 }
 
 type stopForumSpamResult struct {
@@ -1317,16 +1384,24 @@ type stopForumSpamResult struct {
 
 // queryStopForumSpam 查询 StopForumSpam 免费无 key 接口（不回退直连，避免泄漏被测 IP）。
 func queryStopForumSpam(ctx context.Context, cli *http.Client, ip string) stopForumSpamResult {
+	res, _ := queryStopForumSpamErr(ctx, cli, ip)
+	return res
+}
+
+func queryStopForumSpamErr(ctx context.Context, cli *http.Client, ip string) (stopForumSpamResult, error) {
 	ip = strings.TrimSpace(ip)
 	if ip == "" || checkIsBogon(ip) {
-		return stopForumSpamResult{}
+		return stopForumSpamResult{}, nil
 	}
 	u := "https://api.stopforumspam.org/api?ip=" + url.QueryEscape(ip) + "&json"
 	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, u, map[string]string{
 		"Accept": "application/json",
 	}, nil, 16*1024)
-	if err != nil || code != http.StatusOK {
-		return stopForumSpamResult{}
+	if err != nil {
+		return stopForumSpamResult{}, err
+	}
+	if code != http.StatusOK {
+		return stopForumSpamResult{}, nil
 	}
 	var res struct {
 		Success int `json:"success"`
@@ -1338,22 +1413,22 @@ func queryStopForumSpam(ctx context.Context, cli *http.Client, ip string) stopFo
 		} `json:"ip"`
 	}
 	if json.Unmarshal(body, &res) != nil || res.Success != 1 || res.IP.Appears == nil || res.IP.Frequency == nil {
-		return stopForumSpamResult{}
+		return stopForumSpamResult{}, nil
 	}
 	if v := strings.TrimSpace(res.IP.Value); v != "" && !acceptProfileSourceIP(ip, v) {
-		return stopForumSpamResult{}
+		return stopForumSpamResult{}, nil
 	}
 	appears := *res.IP.Appears
 	freq := *res.IP.Frequency
 	if (appears != 0 && appears != 1) || freq < 0 {
-		return stopForumSpamResult{}
+		return stopForumSpamResult{}, nil
 	}
 	return stopForumSpamResult{
 		ok:        true,
 		appears:   appears == 1,
 		frequency: freq,
 		torExit:   res.IP.TorExit != nil && *res.IP.TorExit == 1,
-	}
+	}, nil
 }
 
 // queryTorExitListCached 进程级单飞缓存 Tor Project 官方 bulk exit list（仅覆盖公网 IPv4）。
@@ -1399,13 +1474,26 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 			sharedCtx = context.Background()
 		}
 		goSafe(func() {
-			parsed := fetchTorExitList(sharedCtx, cli)
+			var (
+				parsed  map[netip.Addr]struct{}
+				aborted bool
+			)
+			if isProdProxyClient(cli) {
+				// 公共列表不含任何被测节点 IP：优先直连拉取，避免被首节点生命周期拖累；
+				// 若直连受限再回退到当前节点代理，且不让单节点取消污染全局失败冷却。
+				parsed, _ = fetchTorExitListDetailed(context.Background(), directTorListClient)
+				if parsed == nil {
+					parsed, aborted = fetchTorExitListDetailed(sharedCtx, cli)
+				}
+			} else {
+				parsed, aborted = fetchTorExitListDetailed(sharedCtx, cli)
+			}
 			torExitCache.mu.Lock()
 			if len(parsed) >= torExitListMinAddrs {
 				torExitCache.loaded = true
 				torExitCache.addrs = parsed
 				torExitCache.expiresAt = time.Now().Add(torExitListTTL)
-			} else {
+			} else if !aborted {
 				torExitCache.loaded = false
 				torExitCache.addrs = nil
 				torExitCache.expiresAt = time.Now().Add(torExitListFailTTL)
@@ -1426,11 +1514,20 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 }
 
 func fetchTorExitList(parentCtx context.Context, cli *http.Client) map[netip.Addr]struct{} {
+	parsed, _ := fetchTorExitListDetailed(parentCtx, cli)
+	return parsed
+}
+
+func fetchTorExitListDetailed(parentCtx context.Context, cli *http.Client) (map[netip.Addr]struct{}, bool) {
 	qctx, cancel := context.WithTimeout(parentCtx, 4*time.Second)
 	defer cancel()
 	code, body, _, err := doRequestRead(qctx, cli, http.MethodGet, "https://check.torproject.org/torbulkexitlist", nil, nil, torExitListMaxBytes)
-	if err != nil || code != http.StatusOK {
-		return nil
+	if err != nil {
+		aborted := errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || errors.Is(parentCtx.Err(), context.Canceled)
+		return nil, aborted
+	}
+	if code != http.StatusOK {
+		return nil, false
 	}
 	out := make(map[netip.Addr]struct{}, 1024)
 	for _, line := range strings.Split(string(body), "\n") {
