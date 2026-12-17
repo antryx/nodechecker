@@ -69,11 +69,49 @@ func TestShortDur(t *testing.T) {
 }
 
 func TestTruncate(t *testing.T) {
-	if got := truncateDisplay("香港特别行政区节点01", 8); len([]rune(got)) > 8 {
-		t.Errorf("truncateDisplay 超宽: %q", got)
+	got := truncateDisplay("香港特别行政区节点01", 8)
+	if got != "香港特.." {
+		t.Errorf("truncateDisplay(香港特别行政区节点01, 8) = %q, want %q", got, "香港特..")
 	}
-	if got := truncateDisplay("short", 20); got != "short" {
-		t.Errorf("truncateDisplay 不应截断短串: %q", got)
+	if w := displayWidth(got); w > 8 {
+		t.Errorf("truncateDisplay 超宽: %q (cols=%d)", got, w)
+	}
+	if exact := truncateDisplay("香港节点", 8); exact != "香港节点" {
+		t.Errorf("truncateDisplay 恰好容纳时不应截断: %q", exact)
+	}
+	if short := truncateDisplay("short", 20); short != "short" {
+		t.Errorf("truncateDisplay 不应截断短串: %q", short)
+	}
+	if nl := truncateDisplay("first\nsecond\r\t!", 34); strings.ContainsAny(nl, "\r\n\t") || nl != `first\nsecond\r\t!` {
+		t.Errorf("truncateDisplay 未转义换行/控制字符: %q", nl)
+	}
+}
+
+func TestPlainClearWidthMatchesCJKColumns(t *testing.T) {
+	var buf bytes.Buffer
+	b := &Bar{w: &buf, total: 2, enabled: true, color: false, start: timeNowForTest(), current: "香港特别行政区节点测试甲乙丙丁"}
+	b.renderLocked(false)
+	written := strings.TrimPrefix(buf.String(), "\r")
+	if want := displayWidth(written); b.width != want {
+		t.Fatalf("recorded width=%d != displayWidth(%q)=%d", b.width, written, want)
+	}
+	if barSymW := displayWidth("█░√×↻"); barSymW != 5 {
+		t.Fatalf("bar symbols should be 1 col each, got %d", barSymW)
+	}
+	b.current = "ok"
+	buf.Reset()
+	b.renderLocked(false)
+	if !strings.Contains(buf.String(), "  ") {
+		t.Fatalf("expected trailing space padding after wide CJK name, got %q", buf.String())
+	}
+}
+
+func TestLogfAfterFinishDoesNotRedrawBar(t *testing.T) {
+	var buf bytes.Buffer
+	b := &Bar{w: &buf, total: 2, enabled: true, finished: true, start: timeNowForTest()}
+	b.Logf("late-msg\n")
+	if got := buf.String(); got != "late-msg\n" {
+		t.Fatalf("Logf after Finish must not redraw bar, got %q", got)
 	}
 }
 

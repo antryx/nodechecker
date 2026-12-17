@@ -77,10 +77,11 @@ type Runner struct {
 	heavySem       chan struct{}
 	speedSem       chan struct{}
 	speedPipeSem   chan struct{} // 限制同时进入重阶段+测速排队的存活节点数；worker 全被存活节点占满时仍可能等待，不承诺保留专用死节点槽位
-	preflightHints preflight.Hints
-	sink           *debuglog.Sink
-	debug          bool
-	reused         atomic.Int64 // 因「配置完全相同」而复用检测结果的行数（1:1 输出，但不是逐行拨号）
+	preflightHints    preflight.Hints
+	sink              *debuglog.Sink
+	debug             bool
+	captureKernelLogs bool
+	reused            atomic.Int64 // 因「配置完全相同」而复用检测结果的行数（1:1 输出，但不是逐行拨号）
 }
 
 // ReusedRowCount 返回本次运行里复用了别人检测结果的行数（0 表示每行都独立拨号）。
@@ -88,10 +89,16 @@ func (r *Runner) ReusedRowCount() int {
 	return int(r.reused.Load())
 }
 
-// SetDiagnostics 注入崩溃日志写入器与详细诊断开关（-debug）
+// SetDiagnostics 注入崩溃日志写入器与详细诊断开关（-debug）；内核日志采集可再通过 SetKernelLogCapture 单独控制。
 func (r *Runner) SetDiagnostics(sink *debuglog.Sink, debug bool) {
 	r.sink = sink
 	r.debug = debug
+	r.captureKernelLogs = debug
+}
+
+// SetKernelLogCapture 单独控制是否采集 Mihomo 进程级内核日志（避免仅开启崩溃日志时误采内核日志）。
+func (r *Runner) SetKernelLogCapture(enabled bool) {
+	r.captureKernelLogs = enabled
 }
 
 // SetPreflightHints 注入预检阶段得到的不可达/DNS无结果域名提示（不直接判死，仅减少冗余备用探测）。
@@ -319,7 +326,7 @@ func (r *Runner) testSingleNodeSafely(ctx context.Context, entry parser.NodeEntr
 func (r *Runner) testSingleNodeSafelyWithHosts(ctx context.Context, entry parser.NodeEntry, nodeHosts map[string]struct{}) (rep NodeReport) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			r.sink.WritePanic(recovered)
+			r.sink.WriteNodePanic(entry.Index, entry.Name, recovered)
 			rep = deadReportKind(entry, "检测时发生内部异常，请查看崩溃日志", "internal")
 		}
 	}()
@@ -929,7 +936,7 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		var kernelLines []string
 		var kernelStats kernellog.CaptureStats
 		stopKernel := func() {}
-		if trace != nil && r.cfg.Advanced.DebugKeepMihomoLogs {
+		if trace != nil && r.captureKernelLogs {
 			// 为单次尝试的分隔标题预留 1 行，避免 debuglog 按 MaxLogLines 截取末尾时把标题与头部裁掉。
 			captureLimit := max(r.cfg.Advanced.DebugLogMaxPerNode-1, 1)
 			stopKernel = kernellog.CaptureFiltered(&kernelLines, captureLimit, makeKernelLogFilter(entry, nodeHosts), &kernelStats)
@@ -947,7 +954,7 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 
 		if trace != nil && (len(kernelLines) > 0 || kernelStats.Filtered > 0) {
 			if kernelStats.Filtered > 0 {
-				trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（已过滤 %d 条其他节点日志，仍可能包含并发共享日志） ---", attempt, kernelStats.Filtered))
+				trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（已过滤 %d 条日志，仍可能包含并发共享日志） ---", attempt, kernelStats.Filtered))
 			} else {
 				trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（可能包含其他节点，不代表本节点） ---", attempt))
 			}

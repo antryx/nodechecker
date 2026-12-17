@@ -1,6 +1,7 @@
 package exporter
 
 import (
+	"bytes"
 	"encoding/csv"
 	"os"
 	"path/filepath"
@@ -57,6 +58,9 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile failed: %v", err)
 	}
+	if !bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("default UTF8BOM=true CSV missing BOM prefix")
+	}
 	content := strings.TrimPrefix(string(raw), "\xEF\xBB\xBF")
 	rows, err := csv.NewReader(strings.NewReader(content)).ReadAll()
 	if err != nil {
@@ -78,7 +82,10 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 
 	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号", "核验覆盖", "ChatGPT网页"}
 	for i, want := range wantPrefix {
-		if i >= len(headers) || headers[i] != want {
+		if i >= len(headers) {
+			t.Fatalf("header[%d] missing, want %q (len=%d, full headers: %v)", i, want, len(headers), headers)
+		}
+		if headers[i] != want {
 			t.Fatalf("header[%d] = %q, want %q (full headers: %v)", i, headers[i], want, headers)
 		}
 	}
@@ -128,39 +135,48 @@ func TestFormatRegion(t *testing.T) {
 	}
 }
 
-// 风险/归属类列必须紧跟在「地区」右侧，不得穿插在媒体解锁列中间
+// 风险/归属类列排在地理基础列（「地区」及可选的「落地IP」）之后、媒体解锁列之前，不得穿插在媒体解锁列中间
 func TestRiskColumnsFollowRegion(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"chatgpt_web", "gemini", "claude", "netflix", "disney", "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"}
-	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "all.csv")
-
-	written, err := WriteCSVToPath(cfg, []tester.NodeReport{{Index: 1, Name: "n1", Type: "vless", Alive: true, Region: "JP"}}, cfg.Output.CSVFile)
-	if err != nil {
-		t.Fatalf("WriteCSVToPath failed: %v", err)
-	}
-	raw, _ := os.ReadFile(written)
-	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
-	if err != nil {
-		t.Fatalf("csv parse failed: %v", err)
-	}
-	headers := rows[0]
-
-	regIdx := slices.Index(headers, "地区")
-	if regIdx < 0 {
-		t.Fatal("缺少「地区」列")
-	}
 	want := []string{"核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号", "核验覆盖"}
-	for i, col := range want {
-		got := slices.Index(headers, col)
-		if got != regIdx+1+i {
-			t.Errorf("%q 应位于第 %d 列，实际第 %d 列（完整: %v）", col, regIdx+2+i, got+1, headers)
+	for _, includeIP := range []bool{false, true} {
+		cfg := config.DefaultConfig()
+		cfg.Unlock.Enabled = true
+		cfg.Unlock.Platforms = []string{"chatgpt_web", "gemini", "claude", "netflix", "disney", "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"}
+		cfg.Output.IncludeIPColumn = includeIP
+		cfg.Output.CSVFile = filepath.Join(t.TempDir(), "all.csv")
+
+		written, err := WriteCSVToPath(cfg, []tester.NodeReport{{Index: 1, Name: "n1", Type: "vless", Alive: true, Region: "JP", LandingIP: "1.2.3.4"}}, cfg.Output.CSVFile)
+		if err != nil {
+			t.Fatalf("includeIP=%v WriteCSVToPath failed: %v", includeIP, err)
 		}
-	}
-	// 媒体列不得出现在 risk 列之前
-	if firstMedia := regIdx + 1 + len(want); firstMedia < len(headers) {
-		if slices.Contains(want, headers[firstMedia]) {
-			t.Errorf("媒体列位置异常: %v", headers)
+		raw, err := os.ReadFile(written)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
+		if err != nil {
+			t.Fatalf("csv parse failed: %v", err)
+		}
+		headers := rows[0]
+
+		anchorCol := "地区"
+		if includeIP {
+			anchorCol = "落地IP"
+		}
+		anchorIdx := slices.Index(headers, anchorCol)
+		if anchorIdx < 0 {
+			t.Fatalf("includeIP=%v 缺少 %q 列: %v", includeIP, anchorCol, headers)
+		}
+		for i, col := range want {
+			got := slices.Index(headers, col)
+			if got != anchorIdx+1+i {
+				t.Errorf("includeIP=%v %q 应位于第 %d 列，实际第 %d 列（完整: %v）", includeIP, col, anchorIdx+2+i, got+1, headers)
+			}
+		}
+		if firstMedia := anchorIdx + 1 + len(want); firstMedia < len(headers) {
+			if slices.Contains(want, headers[firstMedia]) {
+				t.Errorf("includeIP=%v 媒体列位置异常: %v", includeIP, headers)
+			}
 		}
 	}
 }
@@ -321,10 +337,76 @@ func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 	if row["ChatGPT网页"] != "-" {
 		t.Fatalf("missing result shown locked: %q", row["ChatGPT网页"])
 	}
-	for _, k := range []string{"地区", "核心归属"} {
-		if !strings.HasPrefix(row[k], "'") {
-			t.Fatalf("formula %s unprotected: %q", k, row[k])
+	for _, k := range []string{"地区", "落地IP", "核心归属"} {
+		v, ok := row[k]
+		if !ok {
+			t.Fatalf("missing column %s in %v", k, rows[0])
 		}
+		if !strings.HasPrefix(v, "'") {
+			t.Fatalf("formula %s unprotected: %q", k, v)
+		}
+	}
+}
+
+func TestOptionalBlankColumnsStayBlankWhenUnavailable(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Output.UTF8BOM = false
+	cfg.Unlock.Enabled = true
+	cfg.Unlock.Platforms = []string{"ip_pure_score", "ip_scam_score", "ip_asn"}
+	p := filepath.Join(t.TempDir(), "opt.csv")
+	reports := []tester.NodeReport{
+		{
+			Index:  1,
+			Name:   "unavailable",
+			Alive:  true,
+			Region: "US",
+			Unlocks: map[string]unlock.Result{
+				"ip_pure_score": {RawValue: "-"},
+				"ip_scam_score": {Status: unlock.StatusSkipped},
+			},
+		},
+		{
+			Index:  2,
+			Name:   "zero",
+			Alive:  true,
+			Region: "US",
+			Unlocks: map[string]unlock.Result{
+				"ip_pure_score": {RawValue: "0", AllowEmpty: true},
+				"ip_scam_score": {RawValue: "12", AllowEmpty: true},
+				"ip_asn":        {RawValue: "AS15169", AllowEmpty: true},
+			},
+		},
+	}
+	written, err := WriteCSVToPath(cfg, reports, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("UTF8BOM=false CSV must not include BOM prefix")
+	}
+	rows, err := csv.NewReader(bytes.NewReader(raw)).ReadAll()
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	idx := map[string]int{}
+	for i, h := range rows[0] {
+		idx[h] = i
+	}
+	for _, h := range []string{"IPPure分", "Scam分", "ASN/机构"} {
+		col, ok := idx[h]
+		if !ok {
+			t.Fatalf("missing %q in %v", h, rows[0])
+		}
+		if got := rows[1][col]; got != "" {
+			t.Errorf("unavailable %s = %q, want empty", h, got)
+		}
+	}
+	if rows[2][idx["IPPure分"]] != "0" || rows[2][idx["Scam分"]] != "12" || rows[2][idx["ASN/机构"]] != "AS15169" {
+		t.Errorf("valid optional values altered: %v", rows[2])
 	}
 }
 
@@ -440,17 +522,21 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 	if slices.Contains(rowsOn[0], "状态备注") {
 		t.Fatalf("CSV must not include the status notes column: %v", rowsOn[0])
 	}
+	if len(rowsOn) != len(rowsOff) || len(rowsOn) < 4 {
+		t.Fatalf("row count mismatch: on=%d off=%d", len(rowsOn), len(rowsOff))
+	}
 	for id, want := range wantOn {
-		col := slices.Index(rowsOn[0], header[id])
-		if col < 0 {
-			t.Fatalf("missing column %s (%s): %v", id, header[id], rowsOn[0])
+		colOn := slices.Index(rowsOn[0], header[id])
+		colOff := slices.Index(rowsOff[0], header[id])
+		if colOn < 0 || colOff < 0 {
+			t.Fatalf("missing column %s (%s): on=%v off=%v", id, header[id], rowsOn[0], rowsOff[0])
 		}
 		offWant := wantOff[id]
 		for r := range 3 {
-			if got := rowsOn[r+1][col]; got != want[r] {
+			if got := rowsOn[r+1][colOn]; got != want[r] {
 				t.Errorf("show_unlock_region=true %s row%d = %q, want %q", id, r+1, got, want[r])
 			}
-			if got := rowsOff[r+1][col]; got != offWant[r] {
+			if got := rowsOff[r+1][colOff]; got != offWant[r] {
 				t.Errorf("show_unlock_region=false %s row%d = %q, want %q", id, r+1, got, offWant[r])
 			}
 		}

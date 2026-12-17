@@ -8,16 +8,44 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/antryx/nodechecker/internal/config"
+	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/antryx/nodechecker/internal/tester"
 	"github.com/antryx/nodechecker/internal/unlock"
 	"github.com/biter777/countries"
 )
 
+const (
+	maxSourceNameBytes = 180
+	maxFileNameBytes   = 255
+)
+
 var unsafeFileNameChars = strings.NewReplacer(
 	`\`, "_", "/", "_", ":", "_", "*", "_", "?", "_", `"`, "_", "<", "_", ">", "_", "|", "_",
 )
+
+func clipUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	total := 0
+	for i, r := range s {
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		if total+n > maxBytes {
+			return s[:i]
+		}
+		total += n
+	}
+	return s
+}
 
 // SanitizeSourceName 把订阅别名 / 域名整理成安全的文件名片段
 func SanitizeSourceName(name string) string {
@@ -34,20 +62,17 @@ func SanitizeSourceName(name string) string {
 	}, n)
 	n = strings.Join(strings.Fields(n), "_")
 	n = strings.Trim(n, "._-")
-	// 限制长度，避免 Windows 路径超长
+	// 限制字符数与 UTF-8 字节数：预留时间戳、冲突后缀与扩展名空间，
+	// 避免 4 字节 Unicode 字符拼接后超出常见文件系统的 255 字节单段上限。
 	if r := []rune(n); len(r) > 60 {
 		n = string(r[:60])
 	}
+	n = strings.Trim(clipUTF8Bytes(n, maxSourceNameBytes), "._-")
 	if n == "" {
 		return "source"
 	}
-	// Windows 将设备名（包括带扩展名的形式）视为保留名。
-	base := strings.ToUpper(strings.TrimRight(strings.SplitN(n, ".", 2)[0], " "))
-	reserved := base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$" || base == "CONOUT$"
-	if len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9' {
-		reserved = true
-	}
-	if reserved {
+	// Windows 将设备名（包括带扩展名及上标数字 ¹/²/³ 形式）视为保留名。
+	if config.IsWindowsReservedName(n) {
 		n = "_" + n
 	}
 	return n
@@ -58,9 +83,13 @@ func WriteCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	return writeCSVToPath(cfg, reports, outPath, false)
 }
 
-// noReplace 用于分源导出：先完整写入私有临时文件，再以硬链接原子创建目标，
-// 存在同名文件时递增后缀重试；绝不回退到可能覆盖原文件的 Rename。
+// noReplace 用于分源导出：先完整写入私有临时文件，再以硬链接原子创建目标；
+// 不支持硬链接的文件系统会回退到 O_EXCL 独占复制（仍不覆盖旧文件，但不承诺对并发读取方原子可见）。
+// 绝不回退到可能覆盖原文件的 Rename。
 func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath string, noReplace bool) (string, error) {
+	if len(filepath.Base(outPath)) > maxFileNameBytes {
+		return "", fmt.Errorf("输出文件名超出文件系统单段上限（%d 字节）", maxFileNameBytes)
+	}
 	if dir := filepath.Dir(outPath); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return "", fmt.Errorf("创建输出目录失败: %w", err)
@@ -80,8 +109,8 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		}
 	}
 
-	// 风险/归属类（核心归属、接入用途、网段特征、匿名属性、滥用信号、核验覆盖等）固定排在「地区」右侧，
-	// 其余媒体解锁列保持配置顺序（Go 的 init 按文件名执行，注册顺序不等于用户意图顺序）
+	// 风险/归属类（核心归属、接入用途、网段特征、匿名属性、滥用信号、核验覆盖等）排在地理基础列
+	// （「地区」及可选的「落地IP」）之后、媒体解锁列之前（Go 的 init 按文件名执行，注册顺序不等于用户意图顺序）。
 	var riskPlatforms, mediaPlatforms []unlock.PlatformDef
 	seenPID := make(map[string]struct{}, len(cfg.Unlock.Platforms))
 	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.Platforms) {
@@ -170,6 +199,13 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 				}
 				continue
 			}
+			// 对纯数字/可选留空列，跳过或情报不可用占位（""、"-"、"未知"）也统一输出为空单元格，保留真实值（如 "0"）。
+			if optionalBlank && res.Status != unlock.StatusUnlocked && res.Status != unlock.StatusLocked {
+				if raw := strings.TrimSpace(res.RawValue); raw == "" || raw == "-" || raw == "未知" {
+					row = append(row, "")
+					continue
+				}
+			}
 			row = append(row, safeCSVText(res.FormatCellWithRegion(cfg.Output.ShowUnlockRegion)))
 		}
 		if err := w.Write(row); err != nil {
@@ -192,11 +228,15 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			if n > 1 {
 				candidate = fmt.Sprintf("%s_%d%s", base, n, ext)
 			}
+			if len(filepath.Base(candidate)) > maxFileNameBytes {
+				return "", fmt.Errorf("输出文件名超出文件系统单段上限（%d 字节）", maxFileNameBytes)
+			}
 			if err := os.Link(tempPath, candidate); err == nil {
 				return candidate, nil
 			} else if os.IsExist(err) {
 				continue
 			} else if copyErr := copyExclusive(tempPath, candidate); copyErr == nil {
+				fmt.Fprintf(os.Stderr, "[提示] 目标文件系统不支持硬链接，已回退为非原子独占复制（不会覆盖旧文件）: %s\n", redact.Text(filepath.Base(candidate)))
 				return candidate, nil
 			} else if os.IsExist(copyErr) {
 				continue
@@ -220,7 +260,8 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	return outPath, nil
 }
 
-// copyExclusive 供不支持硬链接的文件系统（FAT32/exFAT/SMB/部分 FUSE）安全创建不覆盖目标的文件。
+// copyExclusive 供不支持硬链接的文件系统（FAT32/exFAT/SMB/部分 FUSE）以 O_EXCL 不覆盖地创建目标文件。
+// 注意：O_EXCL 仅保证不覆盖旧文件，不保证复制期间对并发读取方原子可见；写/关失败会尽力删除半成品。
 func copyExclusive(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {

@@ -13,11 +13,10 @@ func TestP2DebugLogRestrictivePermissions(t *testing.T) {
 	}
 	base := filepath.Join(t.TempDir(), "crash-logs")
 	s, err := Init(Options{
-		Enabled:          true,
-		Dir:              base,
-		CapturePanic:     true,
-		CaptureNodeError: true,
-		MaxLogLines:      10,
+		Enabled:      true,
+		Dir:          base,
+		CapturePanic: true,
+		MaxLogLines:  10,
 	})
 	if err != nil {
 		t.Fatalf("Init failed: %v", err)

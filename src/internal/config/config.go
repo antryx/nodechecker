@@ -62,7 +62,7 @@ type CrashLogConfig struct {
 	Enabled          bool   `yaml:"enabled"`            // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
 	Dir              string `yaml:"dir"`                // 日志目录（默认 crash-logs）
 	CapturePanic     bool   `yaml:"capture_panic"`      // 捕获未预期 panic 并写盘（便于反馈问题）
-	CaptureNodeError bool   `yaml:"capture_node_error"` // 逐个记录失败节点的详细错误链路
+	CaptureNodeError bool   `yaml:"capture_node_error"` // 记录失败节点的原因汇总到 failed-nodes.log
 }
 
 // ProgressBarConfig 实时进度条配置
@@ -414,7 +414,7 @@ func CleanSplitSubdir(raw string) (string, error) {
 		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
 			return "", fmt.Errorf("路径段 %q 不能以点号或空格结尾", seg)
 		}
-		if isWindowsReservedName(seg) {
+		if IsWindowsReservedName(seg) {
 			return "", fmt.Errorf("路径段 %q 为 Windows 保留设备名", seg)
 		}
 		cleaned = append(cleaned, seg)
@@ -422,10 +422,27 @@ func CleanSplitSubdir(raw string) (string, error) {
 	return filepath.FromSlash(strings.Join(cleaned, "/")), nil
 }
 
-func isWindowsReservedName(seg string) bool {
+// IsWindowsReservedName 判断路径段或文件名主干是否为 Windows 保留设备名
+// （含扩展名及上标数字 ¹/²/³ 形式的 COM/LPT）。
+func IsWindowsReservedName(seg string) bool {
 	base := strings.ToUpper(strings.TrimRight(strings.SplitN(seg, ".", 2)[0], " "))
-	if base == "CON" || base == "PRN" || base == "AUX" || base == "NUL" || base == "CONIN$" || base == "CONOUT$" {
+	switch base {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
 		return true
 	}
-	return len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '1' && base[3] <= '9'
+	var rest string
+	switch {
+	case strings.HasPrefix(base, "COM"):
+		rest = base[3:]
+	case strings.HasPrefix(base, "LPT"):
+		rest = base[3:]
+	default:
+		return false
+	}
+	runes := []rune(rest)
+	if len(runes) != 1 {
+		return false
+	}
+	r := runes[0]
+	return (r >= '1' && r <= '9') || r == '¹' || r == '²' || r == '³'
 }

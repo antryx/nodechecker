@@ -121,3 +121,17 @@ func TestTextPreservesSurroundingBracketsAndIsIdempotent(t *testing.T) {
 		})
 	}
 }
+
+func TestSetSubscriptionSecretsTrimsAndHandlesEmbeddedScheme(t *testing.T) {
+	secret1 := "FAKEtrimSecret12345"
+	secret2 := "FAKEembedSecret6789"
+	SetSubscriptionSecrets([]string{
+		"  https://example.com/sub?token=" + secret1 + "  ",
+		"example.com/sub?next=https://other.example&token=" + secret2,
+	})
+	defer SetSubscriptionSecrets(nil)
+	got := Text("err " + secret1 + " / " + secret2)
+	if strings.Contains(got, secret1) || strings.Contains(got, secret2) {
+		t.Fatalf("secret leaked: %q", got)
+	}
+}

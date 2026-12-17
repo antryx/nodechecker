@@ -470,13 +470,16 @@ jobs:
               if failed_files:
                   fail_total = 0
                   fail_cats = collections.Counter()
+                  # 先匹配 refused_or_reset（「连接被对端提前关闭（协议或密码不匹配）」含「密码」字样），
+                  # 且仅针对「原因=」字段分类，避免节点名里的 auth / 407 污染统计。
                   fail_rules = [
-                      ("tls_or_handshake", ("TLS", "握手", "handshake", "certificate", "EOF")),
+                      ("tls_or_handshake", ("tls", "握手", "handshake", "certificate", "eof")),
                       ("timeout", ("超时", "timeout", "deadline")),
-                      ("dns", ("DNS", "no such host", "lookup")),
-                      ("auth", ("auth", "407", "密码", "认证")),
-                      ("refused_or_reset", ("refused", "reset", "提前关闭", "broken pipe")),
+                      ("dns", ("dns", "no such host", "lookup")),
+                      ("refused_or_reset", ("提前关闭", "refused", "reset", "broken pipe")),
+                      ("auth", ("认证失败", "auth", "unauthorized", "invalid password", "407")),
                   ]
+                  auth_407_re = re.compile(r"\b407\b")
                   root_failed = [p for p in failed_files if p.parent.name.startswith("运行_")]
                   target_failed = root_failed if root_failed else failed_files
                   seen_failed_ids = set()
@@ -485,16 +488,22 @@ jobs:
                           stripped = ln.strip()
                           if not stripped:
                               continue
-                          mid = re.match(r"^\[(\d+)\]", stripped)
+                          mid = re.match(r"^(?:\[(\d+)\]|#(\d+)\b)", stripped)
                           if mid:
-                              if mid.group(1) in seen_failed_ids:
+                              nid = mid.group(1) or mid.group(2)
+                              if nid in seen_failed_ids:
                                   continue
-                              seen_failed_ids.add(mid.group(1))
+                              seen_failed_ids.add(nid)
                           elif not root_failed:
                               continue
                           fail_total += 1
-                          low = ln.lower()
-                          matched = next((name for name, kws in fail_rules if any(k.lower() in low for k in kws)), "other")
+                          reason_part = ln.rsplit("| 原因=", 1)[1] if "| 原因=" in ln else ln
+                          low = reason_part.lower()
+                          matched = "other"
+                          for name, kws in fail_rules:
+                              if any((auth_407_re.search(low) if k == "407" else k in low) for k in kws):
+                                  matched = name
+                                  break
                           fail_cats[matched] += 1
                   audit_lines.append(f"failed_lines={fail_total} " + " ".join(f"{k}:{v}" for k, v in sorted(fail_cats.items())))
 
@@ -516,14 +525,12 @@ jobs:
                   "context canceled", "deadline exceeded", "connection",
               )
               kernel_re_tags = [
-                  ("http_429", re.compile(r"\b(?:http[/\s]*|status[=: ]+)429\b|too many requests")),
-                  ("http_407", re.compile(r"\b(?:http[/\s]*|status[=: ]+)407\b|need auth|proxy auth")),
+                  ("http_429", re.compile(r"\b(?:http[/\s]*|status[=: ]+|code[=: ]+|response[: ]+)429\b|too many requests")),
+                  ("http_407", re.compile(r"\b(?:http[/\s]*|status[=: ]+|code[=: ]+|response[: ]+)407\b|need auth|proxy auth")),
                   ("auth_err", re.compile(r"auth error|auth failed|auth_error|invalid password|unauthorized")),
-                  ("raw_429", re.compile(r"429")),
-                  ("raw_407", re.compile(r"407")),
               ]
               filtered_sum = 0
-              filtered_hdr_re = re.compile(r"已过滤 (\d+) 条其他节点日志")
+              filtered_hdr_re = re.compile(r"已过滤 (\d+) 条(?:其他节点)?日志")
               allowed_protos = {"ss", "ssr", "vmess", "vless", "trojan", "anytls", "hysteria", "hysteria2", "tuic", "wireguard", "mieru", "snell", "socks5", "http", "https"}
               allowed_stages = {"preflight", "tcp", "dial", "probe", "latency", "ttfb", "ping", "geo", "landing", "unlock", "speed", "retry", "reuse", "budget", "connect", "handshake"}
               allowed_plats = {
@@ -556,6 +563,8 @@ jobs:
                               key = "retry"
                           elif "复用" in sname:
                               key = "reuse"
+                          elif "内核节点解析" in sname:
+                              key = "parse"
                           elif "连通性确认" in sname:
                               key = "connect"
                           elif "延迟" in sname or "ttfb" in sl:

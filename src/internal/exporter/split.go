@@ -85,11 +85,13 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 		prefix, _, _ := strings.Cut(templateWithTime, "{source}")
 		outDir = filepath.Dir(prefix + "x")
 	}
-	ext := filepath.Ext(strings.ReplaceAll(rawTemplate, "{source}", "x"))
-	if ext == "" || ext == "." {
+	extRaw := filepath.Ext(strings.ReplaceAll(rawTemplate, "{source}", "x"))
+	hasTemplateExt := extRaw != "" && extRaw != "."
+	ext := extRaw
+	if !hasTemplateExt {
 		ext = ".csv"
 	}
-	if cleanSubdir != "" {
+	if cleanSubdir != "" && !sourceInDir {
 		var rerr error
 		outDir, rerr = resolveSplitSubdir(outDir, cleanSubdir)
 		if rerr != nil {
@@ -99,6 +101,8 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 
 	res := &SplitResult{OutputDir: outDir}
 	usedNames := map[string]bool{}
+	nextSuffix := map[string]int{}
+	inputIds := collectInputIdentities(groups)
 
 	for _, g := range groups {
 		label := g.Label()
@@ -118,6 +122,7 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 		}
 
 		// 别名优先；未设置别名的订阅只取域名，避免文件名暴露路径或令牌。
+		// 统一先经过 redact.Text，避免已登记敏感值原样进入文件名或终端摘要。
 		fileLabel := label
 		if g.Kind == "subscription" && strings.TrimSpace(g.Alias) == "" {
 			fileLabel = "subscription"
@@ -125,13 +130,33 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 				fileLabel = u.Hostname()
 			}
 		}
-		base := SanitizeSourceName(fileLabel)
+		base := SanitizeSourceName(redact.Text(fileLabel))
+		baseKey := strings.ToLower(base)
 		name := base
-		// Windows 文件名不区分大小写，同时避免 A、A_2、A 的覆盖。
-		for n := 2; usedNames[strings.ToLower(name)]; n++ {
-			name = fmt.Sprintf("%s_%d", base, n)
+		// Windows 文件名不区分大小写，同时避免 A、A_2、A 的覆盖；按基础名缓存下次序号避免 O(n²)。
+		if usedNames[baseKey] {
+			n := nextSuffix[baseKey]
+			if n < 2 {
+				n = 2
+			}
+			for {
+				candidate := fmt.Sprintf("%s_%d", base, n)
+				n++
+				if !usedNames[strings.ToLower(candidate)] {
+					name = candidate
+					nextSuffix[baseKey] = n
+					break
+				}
+			}
 		}
 		usedNames[strings.ToLower(name)] = true
+
+		finalizeName := func(raw string) string {
+			if !hasTemplateExt {
+				raw += ".csv"
+			}
+			return withDefaultTimestamp(raw)
+		}
 
 		fileName := fmt.Sprintf("%s%s", name, ext)
 		if sourceInDir {
@@ -146,12 +171,19 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 					continue
 				}
 			}
-			f.Path = filepath.Join(dir, withDefaultTimestamp(filepath.Base(resolved)))
+			f.Path = filepath.Join(dir, finalizeName(filepath.Base(resolved)))
 		} else {
 			if hasSourcePlaceholder {
 				fileName = filepath.Base(strings.ReplaceAll(templateWithTime, "{source}", name))
+				f.Path = filepath.Join(outDir, finalizeName(fileName))
+			} else {
+				f.Path = filepath.Join(outDir, withDefaultTimestamp(fileName))
 			}
-			f.Path = filepath.Join(outDir, withDefaultTimestamp(fileName))
+		}
+		if len(filepath.Base(f.Path)) > maxFileNameBytes {
+			f.Err = fmt.Errorf("输出文件名超出文件系统单段上限（%d 字节）", maxFileNameBytes)
+			res.Files = append(res.Files, f)
+			continue
 		}
 
 		if len(g.Entries) == 0 {
@@ -165,7 +197,7 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 			res.Files = append(res.Files, f)
 			continue
 		}
-		if conflictsWithInput(f.Path, groups) {
+		if conflictsWithInput(f.Path, inputIds) {
 			f.Err = fmt.Errorf("输出路径与输入文件相同，已拒绝覆盖")
 			res.Files = append(res.Files, f)
 			continue
@@ -223,22 +255,55 @@ func resolveSplitSubdir(baseDir, cleanSubdir string) (string, error) {
 	return filepath.Join(baseDir, cleanSubdir), nil
 }
 
-func conflictsWithInput(output string, groups []parser.SourceGroup) bool {
-	outAbs, _ := filepath.Abs(output)
-	outInfo, outErr := os.Stat(output)
+type inputIdentity struct {
+	abs  string
+	info os.FileInfo
+}
+
+func collectInputIdentities(groups []parser.SourceGroup) []inputIdentity {
+	var out []inputIdentity
 	for _, g := range groups {
 		if g.Kind != "file" {
 			continue
 		}
 		inAbs, _ := filepath.Abs(g.Source)
-		if strings.EqualFold(filepath.Clean(outAbs), filepath.Clean(inAbs)) {
+		info, err := os.Stat(g.Source)
+		if err != nil {
+			info = nil
+		}
+		out = append(out, inputIdentity{abs: filepath.Clean(inAbs), info: info})
+	}
+	return out
+}
+
+func conflictsWithInput(output string, inputs []inputIdentity) bool {
+	if len(inputs) == 0 {
+		return false
+	}
+	outAbs, _ := filepath.Abs(output)
+	outClean := filepath.Clean(outAbs)
+	outInfo, outErr := os.Stat(output)
+	for _, in := range inputs {
+		if strings.EqualFold(outClean, in.abs) {
 			return true
 		}
-		if info, err := os.Stat(g.Source); outErr == nil && err == nil && os.SameFile(outInfo, info) {
+		if outErr == nil && in.info != nil && os.SameFile(outInfo, in.info) {
 			return true
 		}
 	}
 	return false
+}
+
+func summaryDisplayPath(outputDir, fullPath string) string {
+	if outputDir != "" {
+		if rel, err := filepath.Rel(outputDir, fullPath); err == nil && rel != "" && rel != "." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." && !filepath.IsAbs(rel) {
+			return rel
+		}
+		if filepath.Clean(filepath.Dir(fullPath)) != filepath.Clean(outputDir) {
+			return fullPath
+		}
+	}
+	return filepath.Base(fullPath)
 }
 
 // PrintSplitSummary 在终端打印拆分导出结果
@@ -246,7 +311,7 @@ func PrintSplitSummary(res *SplitResult) {
 	if res == nil || len(res.Files) == 0 {
 		return
 	}
-	fmt.Printf("[完成] %d 份 CSV → %s\n", res.TotalFiles, res.OutputDir)
+	fmt.Printf("[完成] %d 份 CSV → %s\n", res.TotalFiles, redact.Text(res.OutputDir))
 	if res.EmptySources > 0 && res.TotalFiles > 0 {
 		fmt.Printf("[提示] 另有 %d 个来源没有可用节点，已跳过（其余来源结果不受影响）\n", res.EmptySources)
 	}
@@ -257,7 +322,7 @@ func PrintSplitSummary(res *SplitResult) {
 		case f.Rows == 0:
 			fmt.Printf("  %d) %s → %s\n", i+1, redact.Text(f.Label), redact.Text(f.Skipped))
 		default:
-			fmt.Printf("  %d) %s → %s（%d 行）\n", i+1, redact.Text(f.Label), filepath.Base(f.Path), f.Rows)
+			fmt.Printf("  %d) %s → %s（%d 行）\n", i+1, redact.Text(f.Label), redact.Text(summaryDisplayPath(res.OutputDir, f.Path)), f.Rows)
 		}
 	}
 }

@@ -32,7 +32,11 @@ func SetSubscriptionSecrets(rawURLs []string) {
 		unique[url.PathEscape(s)] = true
 	}
 	for _, raw := range rawURLs {
-		if !strings.Contains(raw, "://") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if !hasExplicitScheme(raw) {
 			raw = "https://" + raw
 		}
 		u, err := url.Parse(raw)
@@ -68,6 +72,25 @@ func SetSubscriptionSecrets(rawURLs []string) {
 		pairs = append(pairs, key, "[已隐藏]")
 	}
 	subscriptionMasker.Store(strings.NewReplacer(pairs...))
+}
+
+func hasExplicitScheme(s string) bool {
+	idx := strings.Index(s, "://")
+	if idx <= 0 {
+		return false
+	}
+	for i := 0; i < idx; i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isAlpha {
+			return false
+		}
+		if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // URL retains only scheme and host; paths, userinfo, query and fragment are secret.

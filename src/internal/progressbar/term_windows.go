@@ -17,13 +17,15 @@ var (
 
 const enableVirtualTerminalProcessing = 0x0004
 
-// enableVirtualTerminal 为 Windows 10+ 控制台开启 ANSI 转义支持，并确保输出代码页为 UTF-8（中文与 √ × 不乱码）
-func enableVirtualTerminal() bool {
-	// 代码页 65001 = UTF-8，避免中文节点名在进度条里变成问号
+// initConsoleOutput 确保 Windows 交互控制台使用 UTF-8 代码页（不依赖是否开启彩色）
+func initConsoleOutput() {
 	if cp, _, _ := procGetConsoleOutputCP.Call(); cp != 65001 {
 		_, _, _ = procSetConsoleOutputCP.Call(65001)
 	}
+}
 
+// enableVirtualTerminal 为 Windows 10+ 控制台开启 ANSI 转义支持
+func enableVirtualTerminal() bool {
 	handle, err := syscall.GetStdHandle(syscall.STD_OUTPUT_HANDLE)
 	if err != nil {
 		return false
