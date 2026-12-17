@@ -37,7 +37,7 @@ inputs:
 
 ## 结果与文件名
 
-默认启用 11 项检测：6 项正交 IP 情报（`ip_native`、`ip_usage`、`ip_subnet`、`ip_anon`、`ip_abuse`、`ip_coverage`）与 5 项媒体/AI 解锁检测（`chatgpt_web`、`gemini`、`claude`、`netflix`、`disney`），另有 3 项默认注释的可选审计列（`ip_pure_score`、`ip_scam_score`、`ip_asn`）。默认 CSV 为 17 列（含 `协议` 列）；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。已移除的其他平台（含旧合并列 `ip_badges`）无法检测，配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
+默认启用 11 项检测：6 项正交 IP 情报（`ip_native`、`ip_usage`、`ip_subnet`、`ip_anon`、`ip_abuse`、`ip_coverage`）与 5 项媒体/AI 解锁检测（`chatgpt_web`、`gemini`、`claude`、`netflix`、`disney`），另有 3 项默认注释的可选审计列（`ip_pure_score`、`ip_scam_score`、`ip_asn`）。默认 CSV 为 17 列（含 `协议` 列）；IP 情报会查询第三方服务并暴露节点出口 IP。可在 `config.yaml` 中调整检测项；开启更多检测项会增加请求和可能的检测耗时。配置中若列出未知或已下线的平台 ID，`-validate` 会报错并给出修正建议。`ping_count` 默认 30 次，P95 仅使用成功的延迟样本，成功样本少于 20 次时显示 `-`；结果反映测试时的网络状况。
 
 6 项 IP 情报始终独立输出。如果已知落地 IP，只采用报告该 IP 的自查来源；若落地 IP 未知且多个有效自查来源报告不同 IP，不按响应速度或多数票选取：`核心归属`、`接入用途`、`网段特征` 显示“未知”，`匿名属性`、`滥用信号`、`核验覆盖` 显示 `-`（未确认），诊断原因为 `ip_source_conflict`。仅一个来源成功时仍可使用该来源，无法保证它与其他服务访问所用出口相同；超时或失败的来源不构成冲突。
 

@@ -342,7 +342,7 @@ advanced:
 }
 
 // 显式列表里拼错/重复的 ID 同样要报出，且拼错的不计入「实际生效」。
-func TestValidateActivePlatformsDeduplicatesAndRejectsRemovedIPBadges(t *testing.T) {
+func TestValidateActivePlatformsDeduplicatesAndRejectsUnknown(t *testing.T) {
 	path := writeTemp(t, `
 inputs:
   manual_nodes:
@@ -353,7 +353,6 @@ unlock:
     - "ip_native"
     - "ip_native"
     - "ip_natve"
-    - "ip_badges"
 `)
 	res := Config(path)
 	want := "解锁检测：开启（实际生效 1 项）"
@@ -371,9 +370,6 @@ unlock:
 	}
 	if is := findIssue(res.Issues, `unlock.platforms["2"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Problem, "ip_natve") {
 		t.Fatalf("拼错的平台 ID 应报错，got %+v", res.Issues)
-	}
-	if is := findIssue(res.Issues, `unlock.platforms["3"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Suggestion, "ip_subnet") {
-		t.Fatalf("已移除的 ip_badges 应报错并提示正交列替代，got %+v", res.Issues)
 	}
 	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is == nil || is.Level != LevelWarn || !strings.Contains(is.Problem, "重复") {
 		t.Fatalf("重复的平台 ID 应告警，got %+v", res.Issues)

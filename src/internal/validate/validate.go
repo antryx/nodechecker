@@ -560,10 +560,6 @@ func suggestPlatform(input string) string {
 	if v, ok := aliases[lower]; ok {
 		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看全部 ID 与列名）", v)
 	}
-	switch lower {
-	case "ip_badges", "ip_badge", "badge", "badges":
-		return "旧版合并列 ip_badges 已移除，请改用正交列 ip_subnet / ip_anon / ip_abuse / ip_coverage"
-	}
 	best := ""
 	bestDistance := 1 << 30
 	for _, id := range unlock.AllPlatformIDs() {
