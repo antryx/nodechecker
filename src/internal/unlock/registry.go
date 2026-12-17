@@ -727,9 +727,14 @@ func detectSafely(ctx context.Context, def PlatformDef, env *SharedEnv, timeout 
 	return detectWithRetry(ctx, def, env, timeout, retries)
 }
 
+// maxTimeoutRetries 限制整轮单平台超时后的重试次数：单次耗尽完整 timeout（默认 10s）后再连续重试 2 次会拖出 31s 长尾，
+// 对快失败（ECONNRESET/EOF）仍保留完整 retries 预算。
+const maxTimeoutRetries = 1
+
 func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) Result {
 	var last Result
 	attempts := max(retries+1, 1)
+	timeoutRetries := 0
 
 	for i := range attempts {
 		if err := parentCtx.Err(); err != nil {
@@ -762,6 +767,12 @@ func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv,
 		last = res
 		if res.Err == nil || !isTransientNetError(res.Err) {
 			return res
+		}
+		if attemptExpired || errors.Is(res.Err, context.DeadlineExceeded) {
+			timeoutRetries++
+			if timeoutRetries > maxTimeoutRetries {
+				return res
+			}
 		}
 	}
 	return last

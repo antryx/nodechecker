@@ -281,7 +281,7 @@ jobs:
           # Diagnostics use a fixed allowlist, never publish arbitrary trace fields.
           focus = {"claude", "gemini", "disney"}
           allowed_reasons = {"challenge", "static_region_inconclusive", "http_error", "forbidden_ambiguous", "rate_limited", "invalid_response", "business_error", "insufficient_evidence", "no_region", "missing_flags", "contradictory_flags", "invalid_region", "suspect_region", "policy_region_blocked", "bot_detected", "foreign_redirect", "request_error", "region_conflict", "region_ambiguous", "contradictory_pages", "consent_redirect", "signin_redirect", "gemini_region_ok", "gemini_region_corroborated", "timeout", "region_blocked", "ip_blocked", "forbidden_location", "client_auth_error", "coming_soon", "disney_session_ok", "disney_web_anomaly", "api_region_blocked", "api_region_allowed", "api_region_or_ip_blocked", "api_unexpected", "api_forbidden_ambiguous", "bootstrap_region_allowed", "bootstrap_region_blocked", "web_hard_blocked", "web_region_blocked"}
-          allowed_outcomes = {"unlocked", "restricted", "network_error", "skipped", "unknown"}
+          allowed_outcomes = {"unlocked", "observed", "restricted", "network_error", "skipped", "unknown"}
           summary = collections.Counter()
           for trace in glob.glob("crash-logs/*/node-traces/*.json"):
               data = load_trace(trace)
@@ -512,9 +512,18 @@ jobs:
               kernel_kw_list = (
                   "dns", "tls", "handshake", "reality", "utls", "quic", "hysteria",
                   "vless", "vmess", "trojan", "anytls", "wireguard", "timeout",
-                  "eof", "reset", "refused", "auth", "407", "429", "closed", "panic", "fatal",
+                  "eof", "reset", "refused", "auth", "closed", "panic", "fatal",
                   "context canceled", "deadline exceeded", "connection",
               )
+              kernel_re_tags = [
+                  ("http_429", re.compile(r"\b(?:http[/\s]*|status[=: ]+)429\b|too many requests")),
+                  ("http_407", re.compile(r"\b(?:http[/\s]*|status[=: ]+)407\b|need auth|proxy auth")),
+                  ("auth_err", re.compile(r"auth error|auth failed|auth_error|invalid password|unauthorized")),
+                  ("raw_429", re.compile(r"429")),
+                  ("raw_407", re.compile(r"407")),
+              ]
+              filtered_sum = 0
+              filtered_hdr_re = re.compile(r"已过滤 (\d+) 条其他节点日志")
               allowed_protos = {"ss", "ssr", "vmess", "vless", "trojan", "anytls", "hysteria", "hysteria2", "tuic", "wireguard", "mieru", "snell", "socks5", "http", "https"}
               allowed_stages = {"preflight", "tcp", "dial", "probe", "latency", "ttfb", "ping", "geo", "landing", "unlock", "speed", "retry", "reuse", "budget", "connect", "handshake"}
               allowed_plats = {
@@ -564,24 +573,34 @@ jobs:
                           stage_status[(key, "ok" if st.get("ok") else "fail")] += 1
                   klogs = data.get("kernel_logs", [])
                   if isinstance(klogs, list):
-                      kernel_counts.append(len(klogs))
+                      actual_lines = 0
                       for line in klogs:
                           if not isinstance(line, str):
                               continue
+                          if line.startswith("--- 第 "):
+                              mf = filtered_hdr_re.search(line)
+                              if mf:
+                                  filtered_sum += int(mf.group(1))
+                              continue
+                          actual_lines += 1
                           low = line.lower()
-                          if "level=error" in low or "[err" in low or " error " in low:
+                          if "level=error" in low or "[error]" in low or "[err" in low or " error " in low:
                               kernel_levels["error"] += 1
-                          elif "level=warning" in low or "level=warn" in low or "[warn" in low or " warn " in low:
+                          elif "level=warning" in low or "level=warn" in low or "[warn]" in low or "[warn" in low or " warn " in low:
                               kernel_levels["warn"] += 1
-                          elif "level=info" in low or "[info" in low:
+                          elif "level=info" in low or "[info]" in low or "[info" in low:
                               kernel_levels["info"] += 1
-                          elif "level=debug" in low or "[debug" in low:
+                          elif "level=debug" in low or "[debug]" in low or "[debug" in low:
                               kernel_levels["debug"] += 1
                           else:
                               kernel_levels["other"] += 1
                           for kw in kernel_kw_list:
                               if kw in low:
                                   kernel_tags[kw] += 1
+                          for tag, rx in kernel_re_tags:
+                              if rx.search(low):
+                                  kernel_tags[tag] += 1
+                      kernel_counts.append(actual_lines)
                   else:
                       kernel_counts.append(0)
                   for item in data.get("unlock", []):
@@ -604,7 +623,7 @@ jobs:
                   audit_lines.append(f"stage {key}: ok={okc} fail={failc} p50={pct(vals,0.5):.0f}ms p95={pct(vals,0.95):.0f}ms max={max(vals) if vals else 0:.0f}ms")
               if kernel_counts:
                   nonzero = sum(1 for x in kernel_counts if x > 0)
-                  audit_lines.append(f"kernel_logs: nodes_with_logs={nonzero}/{len(kernel_counts)} total={sum(kernel_counts)} min={min(kernel_counts)} p50={pct(kernel_counts,0.5):.0f} max={max(kernel_counts)}")
+                  audit_lines.append(f"kernel_logs: nodes_with_logs={nonzero}/{len(kernel_counts)} total={sum(kernel_counts)} filtered={filtered_sum} min={min(kernel_counts)} p50={pct(kernel_counts,0.5):.0f} max={max(kernel_counts)}")
                   if kernel_levels:
                       audit_lines.append("kernel_levels: " + " ".join(f"{k}:{v}" for k, v in sorted(kernel_levels.items())))
                   if kernel_tags:

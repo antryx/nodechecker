@@ -115,3 +115,49 @@ func TestCaptureReceivesEventsWhenLevelSilent(t *testing.T) {
 		t.Fatalf("expected marker %q in captured lines %v", marker, out)
 	}
 }
+
+func TestCapturePrefixesLevelAndFiltersRoutineDebugNoise(t *testing.T) {
+	prev := log.Level()
+	log.SetLevel(log.SILENT)
+	t.Cleanup(func() { log.SetLevel(prev) })
+
+	var sawBareDNS bool
+	var out []string
+	var stats CaptureStats
+	stop := CaptureFiltered(&out, 20, func(line string) bool {
+		if strings.HasPrefix(line, "[DNS] ") {
+			sawBareDNS = true
+		}
+		return true
+	}, &stats)
+
+	log.Debugln("REALITY localAddr: 1.2.3.4:5555 is using X25519MLKEM768")
+	log.Debugln("uTLS handshake client hello sent")
+	log.Debugln("REALITY handshake failed: timeout")
+	log.Infoln("[DNS] cache hit example.com --> [1.2.3.4] A")
+	log.Warnln("proxy warning sample")
+	log.Errorln("proxy error sample")
+	time.Sleep(30 * time.Millisecond)
+	stop()
+
+	if !sawBareDNS {
+		t.Fatalf("expected keep callback to receive bare payload starting with [DNS] ")
+	}
+	if stats.Filtered < 2 {
+		t.Fatalf("expected routine DEBUG handshake chatter to be filtered, stats=%+v out=%v", stats, out)
+	}
+	joined := strings.Join(out, "\n")
+	for _, want := range []string{
+		"[DEBUG] REALITY handshake failed: timeout",
+		"[INFO] [DNS] cache hit example.com",
+		"[WARN] proxy warning sample",
+		"[ERROR] proxy error sample",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing expected prefixed line %q in:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "X25519MLKEM768") || strings.Contains(joined, "uTLS handshake client hello") {
+		t.Errorf("expected noisy DEBUG lines to be dropped, got:\n%s", joined)
+	}
+}

@@ -1500,7 +1500,17 @@ func classifyRequestError(err error) string {
 		return "QUIC 连接失败或超时（可能 UDP 被阻断）"
 	case strings.Contains(lower, "unexpected eof"), strings.Contains(lower, "eof"):
 		return "连接被对端提前关闭（协议或密码不匹配）"
-	case strings.Contains(lower, "authentication"), strings.Contains(lower, "unauthorized"), strings.Contains(lower, "invalid password"), strings.Contains(lower, "need auth"):
+	case strings.Contains(lower, "authentication"),
+		strings.Contains(lower, "unauthorized"),
+		strings.Contains(lower, "invalid password"),
+		strings.Contains(lower, "need auth"),
+		strings.Contains(lower, "auth error"),
+		strings.Contains(lower, "auth failed"),
+		strings.Contains(lower, "auth_error"),
+		strings.Contains(lower, "proxy auth"),
+		strings.Contains(lower, "407 proxy"),
+		strings.Contains(lower, "http 407"),
+		strings.Contains(lower, "status 407"):
 		return "认证失败（密码 / UUID 错误）"
 	}
 	var ue *url.Error
