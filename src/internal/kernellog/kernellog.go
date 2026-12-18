@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/metacubex/mihomo/log"
 )
 
@@ -21,7 +22,7 @@ const maxLineLen = 600
 type CaptureStats struct {
 	Total    int // 订阅流中收到的总行数
 	Dropped  int // 超出 maxLines 被省略的中间行数
-	Filtered int // 被 filter 判定为明确无关（如其他节点日志）而丢弃的行数
+	Filtered int // 被噪声规则或 filter 丢弃的行数
 }
 
 // Capture 开始采集内核日志，返回停止函数；调用停止函数后把收集到的行追加到 out。
@@ -47,17 +48,18 @@ func CaptureFiltered(out *[]string, maxLines int, keep func(string) bool, stats 
 		defer close(done)
 		for ev := range sub {
 			localStats.Total++
-			payload := truncLine(ev.Payload)
-			if isNoisyDebugPayload(ev.LogLevel, payload) {
+			raw := strings.TrimRight(ev.Payload, "\r\n")
+			if isNoisyDebugPayload(ev.LogLevel, raw) {
 				localStats.Filtered++
 				continue
 			}
-			// 先将原始 payload 交给 filter（兼容 [DNS] 等前缀匹配），落盘时再补级别前缀。
-			if keep != nil && !keep(payload) {
+			// 先以完整原始 payload 交给 filter（兼容 [DNS] 前缀与长行尾部关键词），
+			// 再仅对保留行做脱敏与限长，避免横跨截断边界的敏感值失去匹配上下文。
+			if keep != nil && !keep(raw) {
 				localStats.Filtered++
 				continue
 			}
-			buf.add("[" + formatLevel(ev.LogLevel) + "] " + payload)
+			buf.add("[" + formatLevel(ev.LogLevel) + "] " + truncLine(redact.Text(raw)))
 		}
 	}()
 	return func() {
@@ -104,8 +106,7 @@ func newHeadTailBuffer(maxLines int) *headTailBuffer {
 		maxLines: maxLines,
 		headCap:  headCap,
 		tailCap:  tailCap,
-		head:     make([]string, 0, headCap),
-		tail:     make([]string, tailCap),
+		head:     make([]string, 0, min(headCap, 8)),
 	}
 }
 
@@ -114,8 +115,8 @@ func (b *headTailBuffer) add(line string) {
 		b.head = append(b.head, line)
 		return
 	}
-	if b.tailCount < b.tailCap {
-		b.tail[(b.tailStart+b.tailCount)%b.tailCap] = line
+	if len(b.tail) < b.tailCap {
+		b.tail = append(b.tail, line)
 		b.tailCount++
 		return
 	}
@@ -139,7 +140,11 @@ func (b *headTailBuffer) snapshot() ([]string, int) {
 		tailCount--
 		dropped++
 	}
-	out := make([]string, 0, b.maxLines)
+	capOut := len(b.head) + tailCount
+	if emitMarker {
+		capOut++
+	}
+	out := make([]string, 0, capOut)
 	out = append(out, b.head...)
 	if emitMarker {
 		out = append(out, fmt.Sprintf("... [已省略中间 %d 行内核日志；保留前 %d 行与末尾 %d 行] ...", dropped, len(b.head), tailCount))

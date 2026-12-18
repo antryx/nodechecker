@@ -26,24 +26,30 @@ import (
 
 // Options 崩溃日志配置
 type Options struct {
-	Enabled          bool
-	Dir              string
-	CapturePanic     bool
-	CaptureNodeError bool
-	MaxLogLines      int
-	Prefix           string // 已清理的来源名；空值保持时间戳命名
-	Version          string // 程序版本号（写入 env.txt 便于排查）
+	Enabled      bool
+	Dir          string
+	CapturePanic bool
+	MaxLogLines  int
+	Prefix       string // 已清理的来源名；空值保持时间戳命名
+	Version      string // 程序版本号（写入 env.txt 便于排查）
 }
 
 // Sink 崩溃日志写入器
 type Sink struct {
-	opts    Options
-	runDir  string
-	started time.Time
-	once    sync.Once
-	sources map[int]*Sink // 仅在并发检测开始前设置，之后只读
-	stats   *traceStats   // 父子 sink 共享同一份计数，便于结束时自检
+	opts           Options
+	runDir         string
+	started        time.Time
+	envOK          bool
+	panicMu        sync.Mutex
+	panicSaved     bool
+	nodePanicCount int
+	sources        map[int]*Sink // 仅在并发检测开始前设置，之后只读
+	stats          *traceStats   // 父子 sink 共享同一份计数，便于结束时自检
 }
+
+var restrictDirACLFn = restrictDirACL
+
+const maxSavedNodePanicStacks = 5
 
 // traceStats 记录节点链路的写入情况。写入失败不再被静默丢弃：
 // 调用方必须把错误交给 RecordTraceFailure，运行结束时由 TraceStats 汇总自检。
@@ -65,7 +71,7 @@ func (s *Sink) RecordTraceFailure(index int, name string, err error) {
 	st := s.statsOrNew()
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.errs = append(st.errs, fmt.Sprintf("#%03d %s: %v", index, clipRunes(redact.Text(name), 24), err))
+	st.errs = append(st.errs, fmt.Sprintf("#%03d %s: %s", index, clipRunes(redact.Text(name), 24), redact.Text(err.Error())))
 }
 
 // TraceStats 返回已成功写入链路的节点序号，以及写入失败清单。
@@ -112,7 +118,11 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		return nil, fmt.Errorf("创建日志根目录失败: %w", err)
 	}
 	if !rootExisted {
-		warnIfACLError(opts.Dir, restrictDirACL(opts.Dir))
+		if err := restrictDirACLFn(opts.Dir); err != nil {
+			warnIfACLError(opts.Dir, err)
+			_ = os.Remove(opts.Dir)
+			return nil, fmt.Errorf("收紧日志根目录权限失败: %w", err)
+		}
 	}
 	base := s.started.Format("20060102_150405")
 	if opts.Prefix != "" {
@@ -134,7 +144,11 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		}
 		break
 	}
-	warnIfACLError(runDir, restrictDirACL(runDir))
+	if err := restrictDirACLFn(runDir); err != nil {
+		warnIfACLError(runDir, err)
+		_ = os.Remove(runDir)
+		return nil, fmt.Errorf("收紧日志目录权限失败: %w", err)
+	}
 	s.runDir = runDir
 
 	envLines := []string{
@@ -152,7 +166,11 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		"- 工作目录: [已隐藏（保护隐私）]",
 		"- 命令行: [已隐藏（防泄露订阅与凭据）]",
 	)
-	_ = os.WriteFile(filepath.Join(runDir, "env.txt"), []byte(strings.Join(envLines, "\n")+"\n"), 0o600)
+	if err := os.WriteFile(filepath.Join(runDir, "env.txt"), []byte(strings.Join(envLines, "\n")+"\n"), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "[警告] 写入运行环境日志失败（%s）: %s\n", redact.Text(filepath.Base(runDir)), redact.Text(err.Error()))
+	} else {
+		s.envOK = true
+	}
 
 	return s, nil
 }
@@ -189,7 +207,7 @@ func (s *Sink) SourceForIndex(index int) *Sink {
 	return s
 }
 
-// WritePanic 把 recover 到的 panic 值连同堆栈写入 panic.txt（调用方应随后重新 panic，保持原有行为不变）
+// WritePanic 把主流程 recover 到的致命 panic 值连同堆栈写入 panic.txt（调用方应随后重新 panic，保持原有行为不变）
 func (s *Sink) WritePanic(recovered any) {
 	if recovered == nil {
 		return
@@ -200,14 +218,58 @@ func (s *Sink) WritePanic(recovered any) {
 		return
 	}
 	path := filepath.Join(s.runDir, "panic.txt")
-	s.once.Do(func() {
-		body := redact.Text(fmt.Sprintf("panic: %v\n\n%s\n", recovered, debug.Stack()))
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			fmt.Fprintf(os.Stderr, "[崩溃] 写入崩溃日志失败: %s\n", redact.Text(err.Error()))
-		} else {
-			fmt.Fprintf(os.Stderr, "[崩溃] 详细堆栈已写入: %s\n", path)
-		}
-	})
+	s.panicMu.Lock()
+	defer s.panicMu.Unlock()
+	if s.panicSaved {
+		fmt.Fprintf(os.Stderr, "[崩溃] panic.txt 已保存首个致命崩溃堆栈，本次堆栈已省略: %s\n", path)
+		return
+	}
+	body := redact.Text(fmt.Sprintf("panic: %v\n\n%s\n", recovered, debug.Stack()))
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "[崩溃] 写入崩溃日志失败: %s\n", redact.Text(err.Error()))
+		return
+	}
+	s.panicSaved = true
+	fmt.Fprintf(os.Stderr, "[崩溃] 详细堆栈已写入: %s\n", path)
+}
+
+// WriteNodePanic 记录单个节点内已恢复的异常，不占用主流程 panic.txt。
+func (s *Sink) WriteNodePanic(index int, name string, recovered any) {
+	if recovered == nil {
+		return
+	}
+	safeName := clipRunes(redact.Text(name), 24)
+	safeVal := redact.Text(fmt.Sprint(recovered))
+	fmt.Fprintf(os.Stderr, "\n[崩溃] 节点 #%03d %s 发生已恢复内部异常: %s\n", index, safeName, safeVal)
+	if s == nil || !s.opts.Enabled || !s.opts.CapturePanic || s.runDir == "" {
+		return
+	}
+	target := s.SourceForIndex(index)
+	if target == nil || !target.Enabled() {
+		target = s
+	}
+	target.panicMu.Lock()
+	defer target.panicMu.Unlock()
+	target.nodePanicCount++
+	path := filepath.Join(target.runDir, "node-panics.log")
+	var body string
+	if target.nodePanicCount <= maxSavedNodePanicStacks {
+		body = redact.Text(fmt.Sprintf("=== #%03d %s panic: %v ===\n%s\n", index, name, recovered, debug.Stack()))
+	} else {
+		body = fmt.Sprintf("=== #%03d %s panic: %s（超过 %d 条，已省略堆栈）===\n", index, safeName, safeVal, maxSavedNodePanicStacks)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[崩溃] 写入节点异常日志失败: %s\n", redact.Text(err.Error()))
+		return
+	}
+	_, writeErr := f.WriteString(body)
+	closeErr := f.Close()
+	if writeErr != nil {
+		fmt.Fprintf(os.Stderr, "[崩溃] 写入节点异常日志失败: %s\n", redact.Text(writeErr.Error()))
+	} else if closeErr != nil {
+		fmt.Fprintf(os.Stderr, "[崩溃] 关闭节点异常日志失败: %s\n", redact.Text(closeErr.Error()))
+	}
 }
 
 // Enabled 是否真正启用了落盘
@@ -250,13 +312,24 @@ func (s *Sink) Close(summary Summary) error {
 		}
 		lines = append(lines, "")
 	}
+	lines = append(lines, "## 目录说明", "")
+	if s.envOK {
+		lines = append(lines, "- `env.txt`：运行环境（版本、系统、CPU、Go 运行时；工作目录与命令行默认隐藏以保护隐私）")
+	} else {
+		lines = append(lines, "- `env.txt`：本次写入失败，未生成")
+	}
 	lines = append(lines,
-		"## 目录说明",
-		"",
-		"- `env.txt`：运行环境（版本、系统、CPU、Go 运行时；工作目录与命令行默认隐藏以保护隐私）",
 		"- `failed-nodes.log`：失败节点明细（含逐阶段错误原因）",
 		"- `node-traces/`：每个节点的执行链路（启用诊断日志时生成）；其中 kernel_logs 是进程级日志，可能混入其他节点。",
 		"- `panic.txt`：仅在程序崩溃时生成",
+	)
+	s.panicMu.Lock()
+	hasNodePanics := s.nodePanicCount > 0
+	s.panicMu.Unlock()
+	if hasNodePanics {
+		lines = append(lines, "- `node-panics.log`：单节点已恢复内部异常堆栈（不占用 `panic.txt`）")
+	}
+	lines = append(lines,
 		"",
 		"## 反馈问题时",
 		"",
@@ -368,12 +441,14 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 		clean.Unlock[i].RegionSource = redact.Text(clean.Unlock[i].RegionSource)
 		clean.Unlock[i].PageRegion = redact.Text(clean.Unlock[i].PageRegion)
 	}
-	clean.Kernel = append([]string(nil), tr.Kernel...)
-	if len(clean.Kernel) > s.opts.MaxLogLines {
-		clean.Kernel = clean.Kernel[len(clean.Kernel)-s.opts.MaxLogLines:]
-	}
-	for i := range clean.Kernel {
-		clean.Kernel[i] = redact.Text(clean.Kernel[i])
+	keptKernel := trimKernelLogs(tr.Kernel, s.opts.MaxLogLines)
+	if len(keptKernel) > 0 {
+		clean.Kernel = make([]string, len(keptKernel))
+		for i, line := range keptKernel {
+			clean.Kernel[i] = redact.Text(line)
+		}
+	} else {
+		clean.Kernel = nil
 	}
 	data, err := json.MarshalIndent(&clean, "", "  ")
 	if err != nil {
@@ -389,6 +464,77 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	return nil
 }
 
+func isAttemptHeader(line string) bool {
+	return strings.HasPrefix(line, "--- 第 ")
+}
+
+// trimKernelLogs 按上限选取保留窗口后再拷贝（避免先复制全量切片再截尾）。
+// 若存在「--- 第 N 次尝试...」分组标题，尽量按组裁剪，避免留下无标题归属的孤立事件行；
+// 仅剩 1 个槽位时优先保留实际事件行。
+func trimKernelLogs(lines []string, maxLines int) []string {
+	if len(lines) == 0 || maxLines <= 0 {
+		return nil
+	}
+	if len(lines) <= maxLines {
+		return lines
+	}
+	hasHeader := false
+	for _, line := range lines {
+		if isAttemptHeader(line) {
+			hasHeader = true
+			break
+		}
+	}
+	if !hasHeader {
+		return lines[len(lines)-maxLines:]
+	}
+	if maxLines == 1 {
+		for i := len(lines) - 1; i >= 0; i-- {
+			if !isAttemptHeader(lines[i]) {
+				return lines[i : i+1]
+			}
+		}
+		return lines[len(lines)-1:]
+	}
+
+	type group struct{ start, end int }
+	var groups []group
+	start := 0
+	for i := 1; i < len(lines); i++ {
+		if isAttemptHeader(lines[i]) {
+			groups = append(groups, group{start: start, end: i})
+			start = i
+		}
+	}
+	groups = append(groups, group{start: start, end: len(lines)})
+
+	rem := maxLines
+	firstKept := len(groups)
+	for i := len(groups) - 1; i >= 0; i-- {
+		g := groups[i]
+		n := g.end - g.start
+		if n <= rem {
+			firstKept = i
+			rem -= n
+			continue
+		}
+		if firstKept == len(groups) {
+			// 最新一组本身超长：保留其尝试标题 + 末尾事件行（若组首并非标题则直接截尾）。
+			if isAttemptHeader(lines[g.start]) {
+				out := make([]string, 0, maxLines)
+				out = append(out, lines[g.start])
+				tailNeed := maxLines - 1
+				out = append(out, lines[g.end-tailNeed:g.end]...)
+				return out
+			}
+			return lines[g.end-maxLines : g.end]
+		}
+		// 更早的组放不下整组时直接舍弃，避免留下没有标题归属的孤立事件行。
+		break
+	}
+	return lines[groups[firstKept].start:]
+}
+
 // AppendFailed 把失败节点追加到 failed-nodes.log（每轮一行，便于快速扫读）
 func (s *Sink) AppendFailed(lines []string) error {
 	if !s.Enabled() || len(lines) == 0 {
@@ -399,25 +545,31 @@ func (s *Sink) AppendFailed(lines []string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = f.WriteString(redact.Text(strings.Join(lines, "\n")) + "\n")
-	return err
+	_, writeErr := f.WriteString(redact.Text(strings.Join(lines, "\n")) + "\n")
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
-// OpenRunDir 在 Windows 资源管理器中打开日志目录；拆分来源后打开根目录。
+// OpenRunDir 在资源管理器中打开本次运行日志目录（含 index.md 与全部 CSV 路径清单）。
 func (s *Sink) OpenRunDir() {
 	if !s.Enabled() {
 		return
 	}
 	dir := s.runDir
-	if len(s.sources) > 0 {
-		dir = filepath.Dir(s.runDir)
-	}
+	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
-		_ = exec.Command("explorer", dir).Start()
+		cmd = exec.Command("explorer", dir)
 	case "darwin":
-		_ = exec.Command("open", dir).Start()
+		cmd = exec.Command("open", dir)
+	default:
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "[警告] 打开日志目录失败（%s）: %s\n", redact.Text(dir), redact.Text(err.Error()))
 	}
 }
 

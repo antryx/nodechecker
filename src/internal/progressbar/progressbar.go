@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"golang.org/x/term"
 )
@@ -52,10 +53,15 @@ type Bar struct {
 
 // New 创建进度条；enabled 为 false 或输出非交互终端时自动降级
 func New(w io.Writer, total int, enabled, color bool) *Bar {
+	isTTY := isTerminal(w)
+	if isTTY {
+		// Windows 交互控制台即使禁用彩色也要先切到 UTF-8 代码页，避免中文纯文本乱码
+		initConsoleOutput()
+	}
 	b := &Bar{
 		w:       w,
 		total:   total,
-		enabled: enabled && total > 0 && isTerminal(w),
+		enabled: enabled && total > 0 && isTTY,
 		start:   time.Now(),
 		stopCh:  make(chan struct{}),
 	}
@@ -78,7 +84,7 @@ func (b *Bar) Start() {
 		for {
 			select {
 			case <-ticker.C:
-				b.render(false)
+				b.render()
 			case <-b.stopCh:
 				return
 			}
@@ -101,7 +107,7 @@ func (b *Bar) Update(alive bool, retried bool, current string) {
 	if retried {
 		b.retried++
 	}
-	b.current = current
+	b.current = SanitizeLine(current)
 	b.mu.Unlock()
 }
 
@@ -114,6 +120,11 @@ func (b *Bar) Logf(format string, args ...any) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.finished {
+		// 进度条已结束后不再重画尾行，避免留下无换行残行
+		fmt.Fprint(b.w, line)
+		return
+	}
 	b.clearLineLocked()
 	fmt.Fprint(b.w, line)
 	b.width = 0
@@ -184,19 +195,19 @@ func (b *Bar) clearLineLocked() {
 }
 
 // render 定时刷新
-func (b *Bar) render(final bool) {
+func (b *Bar) render() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.finished && !final {
+	if b.finished {
 		return
 	}
-	b.renderLocked(final)
+	b.renderLocked(false)
 }
 
 func (b *Bar) renderLocked(final bool) {
 	line := b.compose(final)
 	pad := ""
-	visWidth := len([]rune(stripANSI(line)))
+	visWidth := displayWidth(stripANSI(line))
 	if b.width > visWidth {
 		pad = strings.Repeat(" ", b.width-visWidth)
 	}
@@ -220,7 +231,6 @@ func (b *Bar) compose(final bool) string {
 
 	const barCells = 24
 	filled := pct * barCells / 100
-	barText := strings.Repeat("█", filled) + strings.Repeat("░", barCells-filled)
 
 	elapsed := time.Since(b.start)
 	elapsedStr := shortDur(elapsed)
@@ -250,6 +260,7 @@ func (b *Bar) compose(final bool) string {
 			sb.WriteString(" " + dim + "|" + reset + " " + truncateDisplay(b.current, 34))
 		}
 	} else {
+		barText := strings.Repeat("█", filled) + strings.Repeat("░", barCells-filled)
 		sb.WriteString("[" + barText + "]")
 		sb.WriteString(fmt.Sprintf(" %3d/%d %3d%%", done, b.total, pct))
 		sb.WriteString(fmt.Sprintf(" | √ %d × %d", b.ok, b.fail))
@@ -282,17 +293,88 @@ func shortDur(d time.Duration) string {
 	}
 }
 
-// truncateDisplay 按终端显示宽度（ASCII 1 列、非 ASCII 2 列）截断，超出时以「..」结尾，
-// 保证进度条在等宽字体下不会因中日韩字符而错位。
+// SanitizeLine 把换行、回车、制表符及其他控制字符转为可见安全文本，
+// 防止外部节点名或错误文本拆断单行进度条或逐行日志文件（不影响 CSV/JSON 原字段）。
+func SanitizeLine(s string) string {
+	var needs bool
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			needs = true
+			break
+		}
+	}
+	if !needs {
+		return s
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			sb.WriteString(`\n`)
+		case r == '\r':
+			sb.WriteString(`\r`)
+		case r == '\t':
+			sb.WriteString(`\t`)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			sb.WriteByte('?')
+		default:
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+// runeDisplayWidth 返回单个 rune 在等宽终端里的近似列宽：
+// 进度条自身符号（█/░/√/×/↻/…）按 1 列计，中日韩全角与常见表情按 2 列计，组合附加符按 0 列计。
+func runeDisplayWidth(r rune) int {
+	if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+		return 0
+	}
+	if unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf) {
+		return 0
+	}
+	if r < 0x80 {
+		return 1
+	}
+	switch {
+	case unicode.In(r, unicode.Han, unicode.Hangul, unicode.Hiragana, unicode.Katakana, unicode.Bopomofo, unicode.Yi):
+		return 2
+	case (r >= 0x1100 && r <= 0x115f) ||
+		(r >= 0x2e80 && r <= 0x303e) ||
+		(r >= 0x3040 && r <= 0xa4cf) ||
+		(r >= 0xac00 && r <= 0xd7a3) ||
+		(r >= 0xf900 && r <= 0xfaff) ||
+		(r >= 0xfe10 && r <= 0xfe19) ||
+		(r >= 0xfe30 && r <= 0xfe6f) ||
+		(r >= 0xff00 && r <= 0xff60) ||
+		(r >= 0xffe0 && r <= 0xffe6) ||
+		(r >= 0x1f1e6 && r <= 0x1f1ff) ||
+		(r >= 0x1f300 && r <= 0x1faff) ||
+		(r >= 0x20000 && r <= 0x3fffd):
+		return 2
+	default:
+		return 1
+	}
+}
+
+func displayWidth(s string) int {
+	cols := 0
+	for _, r := range s {
+		cols += runeDisplayWidth(r)
+	}
+	return cols
+}
+
+// truncateDisplay 按终端显示宽度截断（先将控制字符/换行转为可见文本），超出时以「..」结尾，
+// 保证进度条在等宽字体下不会因中日韩字符或换行而错位。
 func truncateDisplay(s string, maxCols int) string {
+	s = SanitizeLine(s)
 	runes := []rune(s)
 	cols := 0
 	var out []rune
 	for _, r := range runes {
-		w := 1
-		if r > 127 {
-			w = 2
-		}
+		w := runeDisplayWidth(r)
 		if cols+w > maxCols-2 && len(runes) > len(out)+1 {
 			out = append(out, '.', '.')
 			break

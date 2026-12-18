@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestAuditUnknownRegionAndP95Export 覆盖「地区未知 + 存活」这一组合：
@@ -24,7 +25,10 @@ func TestAuditUnknownRegionAndP95Export(t *testing.T) {
 	if _, err := WriteCSVToPath(cfg, reports, p); err != nil {
 		t.Fatal(err)
 	}
-	f, _ := os.Open(p)
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer f.Close()
 	rows, err := csv.NewReader(f).ReadAll()
 	if err != nil {
@@ -38,7 +42,14 @@ func TestAuditUnknownRegionAndP95Export(t *testing.T) {
 		row       int
 		col, want string
 	}{{1, "地区", "-"}, {1, "Netflix", "√"}, {1, "P95(ms)", "-"}, {2, "Netflix", "√"}, {2, "P95(ms)", "40"}} {
-		if got := rows[x.row][index[x.col]]; got != x.want {
+		colIdx, ok := index[x.col]
+		if !ok {
+			t.Fatalf("missing column %q in headers %v", x.col, rows[0])
+		}
+		if x.row >= len(rows) || colIdx >= len(rows[x.row]) {
+			t.Fatalf("row %d col %d out of range (rows=%d)", x.row, colIdx, len(rows))
+		}
+		if got := rows[x.row][colIdx]; got != x.want {
 			t.Fatalf("row %d col %s got %q want %q", x.row, x.col, got, x.want)
 		}
 	}
@@ -67,18 +78,31 @@ func TestAuditPartialFailureAndInputProtection(t *testing.T) {
 }
 func TestAuditFailedSourceLeavesOldCSVUntouched(t *testing.T) {
 	dir := t.TempDir()
+	fixedNow := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(dir, "out.csv")
-	old := filepath.Join(dir, "old.csv")
-	os.WriteFile(old, []byte("historic"), 0600)
-	groups := []parser.SourceGroup{{Kind: "subscription", Source: "https://example.com/secret", Alias: "old", Err: "offline"}}
-	res, err := WriteSplitBySource(cfg, groups, nil)
-	if err == nil || res.Files[0].Skipped != "解析失败: offline" {
-		t.Fatalf("%+v %v", res, err)
+	old := filepath.Join(dir, "old_20261217_120000.csv")
+	if err := os.WriteFile(old, []byte("historic"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	data, _ := os.ReadFile(old)
+	groups := []parser.SourceGroup{{Kind: "subscription", Source: "https://example.com/secret", Alias: "old", Err: "offline"}}
+	res, err := writeSplitBySourceAt(cfg, groups, nil, fixedNow)
+	if err == nil {
+		t.Fatalf("expected error for all-failed sources, res=%+v", res)
+	}
+	if !strings.Contains(res.Files[0].Skipped, "解析失败: offline") || !strings.Contains(res.Files[0].Skipped, "同名旧 CSV 未更新") {
+		t.Fatalf("unexpected skipped message: %q", res.Files[0].Skipped)
+	}
+	data, err := os.ReadFile(old)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(data) != "historic" {
 		t.Fatal("old file modified")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected files created: entries=%v err=%v", entries, err)
 	}
 }
 func TestAuditAtomicWriteKeepsOriginalOnRenameFailure(t *testing.T) {

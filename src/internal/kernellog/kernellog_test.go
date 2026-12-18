@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/metacubex/mihomo/log"
 )
 
@@ -159,5 +160,53 @@ func TestCapturePrefixesLevelAndFiltersRoutineDebugNoise(t *testing.T) {
 	}
 	if strings.Contains(joined, "X25519MLKEM768") || strings.Contains(joined, "uTLS handshake client hello") {
 		t.Errorf("expected noisy DEBUG lines to be dropped, got:\n%s", joined)
+	}
+}
+
+func TestCaptureFiltersAndRedactsBeforeTruncating(t *testing.T) {
+	prev := log.Level()
+	log.SetLevel(log.SILENT)
+	t.Cleanup(func() { log.SetLevel(prev) })
+
+	secret := "FAKEkernelSecret600"
+	redact.SetSubscriptionSecrets([]string{"https://example.com/sub?token=" + secret})
+	defer redact.SetSubscriptionSecrets(nil)
+
+	var sawAfter600 bool
+	var out []string
+	var stats CaptureStats
+	stop := CaptureFiltered(&out, 10, func(line string) bool {
+		if strings.Contains(line, "marker-after-600") {
+			sawAfter600 = true
+		}
+		return true
+	}, &stats)
+
+	// 令敏感值横跨 600 rune 边界，且筛选关键词位于 600 rune 之后
+	log.Debugln("%s%s marker-after-600", strings.Repeat("a", 594), secret)
+	time.Sleep(30 * time.Millisecond)
+	stop()
+
+	if !sawAfter600 {
+		t.Fatal("keep callback did not receive content past 600 runes")
+	}
+	if len(out) != 1 {
+		t.Fatalf("expected 1 line, got %v", out)
+	}
+	if strings.Contains(out[0], "FAKEkernel") || !strings.Contains(out[0], "[已隐藏]") {
+		t.Fatalf("secret fragment leaked across truncation boundary: %q", out[0])
+	}
+}
+
+func TestHeadTailBufferLazyAllocation(t *testing.T) {
+	buf := newHeadTailBuffer(1000)
+	buf.add("only-one")
+	buf.add("two")
+	got, dropped := buf.snapshot()
+	if dropped != 0 || !reflect.DeepEqual(got, []string{"only-one", "two"}) {
+		t.Fatalf("got=%v dropped=%d", got, dropped)
+	}
+	if cap(buf.tail) >= 1000 || cap(got) >= 1000 {
+		t.Fatalf("expected lazy allocation far below maxLines, tailCap=%d outCap=%d", cap(buf.tail), cap(got))
 	}
 }

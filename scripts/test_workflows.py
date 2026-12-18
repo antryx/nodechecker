@@ -83,6 +83,46 @@ exit 0
             self.assertIn("::warning::", result.stdout)
             self.assertFalse(closed_log.exists(), "old issue must not be closed when create fails")
 
+    def test_issue_aggregation_audit_categories_and_noise_filters(self):
+        text = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
+        script = textwrap.dedent(text.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = pathlib.Path(directory) / "crash-logs/运行_20261217_120000"
+            traces = run_dir / "node-traces"
+            traces.mkdir(parents=True)
+            # 覆盖：#N 去重、节点名含 auth/407 不串类、「协议或密码不匹配」归入 refused_or_reset
+            (run_dir / "failed-nodes.log").write_text(
+                "\n".join([
+                    "#1 auth-407-node | 类型=ss | 入口=1.2.3.4:443 | 来源=a | 尝试=2次 | 失败分类=network | 原因=连接被对端提前关闭（协议或密码不匹配）",
+                    "#1 dup | 类型=ss | 入口=1.2.3.4:443 | 来源=a | 尝试=2次 | 失败分类=network | 原因=连接超时",
+                    "#2 normal | 类型=http | 入口=1.2.3.4:443 | 来源=a | 尝试=1次 | 失败分类=network | 原因=认证失败（密码 / UUID 错误）",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            # 覆盖：中性「已过滤 N 条日志」标题、去掉 raw_407/raw_429 裸数字误报、「内核节点解析」归入 parse
+            (traces / "001_a.json").write_text(json.dumps({
+                "type": "ss",
+                "attempts": 1,
+                "stages": [{"name": "第 1 次尝试 · 内核节点解析", "elapsed_ms": 1, "ok": True}],
+                "kernel_logs": [
+                    "--- 第 1 次尝试期间的进程级内核日志（已过滤 123 条日志，仍可能包含并发共享日志） ---",
+                    'time="2026-12-17T00:00:00.407Z" level=debug msg="port 14290 ok"',
+                    'time="2026-12-17T00:00:01.000Z" level=warn msg="HTTP 407 proxy auth required"',
+                ],
+                "unlock": [],
+            }), encoding="utf-8")
+            result = subprocess.run(["python3", "-c", script], cwd=directory,
+                                    env={**os.environ, "RUN_URL": "https://example.invalid/run"},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            body = (pathlib.Path(directory) / "issue-body.md").read_text(encoding="utf-8")
+            self.assertIn("failed_lines=2 auth:1 refused_or_reset:1", body)
+            self.assertIn("stage parse: ok=1 fail=0", body)
+            self.assertIn("filtered=123", body)
+            self.assertNotIn("raw_407:", body)
+            self.assertNotIn("raw_429:", body)
+            self.assertIn("http_407:1", body)
+
 
 if __name__ == "__main__":
     unittest.main()

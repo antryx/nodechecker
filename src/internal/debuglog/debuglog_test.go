@@ -1,9 +1,12 @@
 package debuglog
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,7 +36,7 @@ func TestDisabledCreatesNoDir(t *testing.T) {
 
 func TestEnabledWritesArtifacts(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "crash-logs")
-	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true, CaptureNodeError: true, MaxLogLines: 5})
+	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true, MaxLogLines: 5})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -131,7 +134,7 @@ func TestInitMaxLogLinesDefault(t *testing.T) {
 }
 
 func TestDiagnosticRedactsURLs(t *testing.T) {
-	sink, err := Init(Options{Enabled: true, Dir: t.TempDir(), CaptureNodeError: true})
+	sink, err := Init(Options{Enabled: true, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +177,7 @@ func TestRegisteredSecretsAreRedactedInDiagnostics(t *testing.T) {
 	secret := "FAKEsecret928375"
 	redact.SetSubscriptionSecrets([]string{"https://example.com/sub?token=" + secret})
 	defer redact.SetSubscriptionSecrets(nil)
-	sink, err := Init(Options{Enabled: true, Dir: t.TempDir(), CaptureNodeError: true})
+	sink, err := Init(Options{Enabled: true, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +205,7 @@ func TestRegisteredSecretsAreRedactedInDiagnostics(t *testing.T) {
 
 func TestSeparateSourceLogsAndCollisionSafety(t *testing.T) {
 	root := t.TempDir()
-	s, err := Init(Options{Enabled: true, Dir: root, Prefix: "运行", CaptureNodeError: true})
+	s, err := Init(Options{Enabled: true, Dir: root, Prefix: "运行"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,28 +249,143 @@ func TestConcurrentRunsDoNotReuseLogDirectory(t *testing.T) {
 	root := t.TempDir()
 	started := time.Date(2026, 11, 30, 22, 50, 29, 0, time.UTC)
 	opts := Options{Enabled: true, Dir: root, Prefix: "example.test"}
-	first, err := initAt(opts, started)
-	if err != nil {
-		t.Fatal(err)
+	const n = 8
+	startCh := make(chan struct{})
+	dirs := make([]string, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startCh
+			s, err := initAt(opts, started)
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			dirs[idx] = s.RunDir()
+		}(i)
 	}
-	second, err := initAt(opts, started)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.RunDir() == second.RunDir() {
-		t.Fatal("same-second runs must not reuse log directory")
-	}
-	if !strings.HasSuffix(second.RunDir(), "_2") {
-		t.Fatalf("collision suffix: %s", second.RunDir())
+	close(startCh)
+	wg.Wait()
+	seen := make(map[string]bool, n)
+	for i := range n {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d initAt failed: %v", i, errs[i])
+		}
+		if dirs[i] == "" || seen[dirs[i]] {
+			t.Fatalf("duplicate or empty runDir: %v", dirs)
+		}
+		seen[dirs[i]] = true
 	}
 }
 
 func TestWriteNodeTraceSanitizesControlChars(t *testing.T) {
-	s, err := Init(Options{Enabled: true, Dir: t.TempDir(), CaptureNodeError: true})
+	s, err := Init(Options{Enabled: true, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.WriteNodeTrace(&NodeTrace{Index: 1, Name: "bad\x00name\r\n\t"}); err != nil {
 		t.Fatalf("WriteNodeTrace with control chars failed: %v", err)
+	}
+}
+
+func TestInitFailsAndCleansUpOnACLError(t *testing.T) {
+	prev := restrictDirACLFn
+	t.Cleanup(func() { restrictDirACLFn = prev })
+	restrictDirACLFn = func(string) error { return errors.New("acl denied") }
+
+	// 新建根目录 ACL 失败：清理空根目录且不写入 env.txt
+	newRoot := filepath.Join(t.TempDir(), "new-root")
+	if _, err := Init(Options{Enabled: true, Dir: newRoot}); err == nil {
+		t.Fatal("expected Init to fail when new root ACL fails")
+	}
+	if _, err := os.Stat(newRoot); !os.IsNotExist(err) {
+		t.Fatalf("new root dir should be removed after ACL failure, stat err=%v", err)
+	}
+
+	// 既有根目录下的 runDir ACL 失败：保留既有根目录，但清理 runDir 且不写入 env.txt
+	existingRoot := filepath.Join(t.TempDir(), "existing-root")
+	if err := os.MkdirAll(existingRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Init(Options{Enabled: true, Dir: existingRoot}); err == nil {
+		t.Fatal("expected Init to fail when runDir ACL fails")
+	}
+	entries, err := os.ReadDir(existingRoot)
+	if err != nil {
+		t.Fatalf("existing root dir must remain intact: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected no leaked runDir or env.txt, got %v", entries)
+	}
+}
+
+func TestWriteNodePanicDoesNotConsumeMainPanicFile(t *testing.T) {
+	s, err := Init(Options{Enabled: true, Dir: t.TempDir(), CapturePanic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.WriteNodePanic(1, "node-a", "recovered-node-panic")
+	if _, err := os.Stat(filepath.Join(s.RunDir(), "panic.txt")); !os.IsNotExist(err) {
+		t.Fatalf("node panic must not create panic.txt, err=%v", err)
+	}
+	nodeData, err := os.ReadFile(filepath.Join(s.RunDir(), "node-panics.log"))
+	if err != nil || !strings.Contains(string(nodeData), "recovered-node-panic") {
+		t.Fatalf("node-panics.log missing recovered panic: err=%v body=%q", err, nodeData)
+	}
+	s.WritePanic("fatal-main-panic")
+	mainData, err := os.ReadFile(filepath.Join(s.RunDir(), "panic.txt"))
+	if err != nil || !strings.Contains(string(mainData), "fatal-main-panic") || strings.Contains(string(mainData), "recovered-node-panic") {
+		t.Fatalf("panic.txt should contain fatal main panic only: err=%v body=%q", err, mainData)
+	}
+}
+
+func TestRecordTraceFailureRedactsError(t *testing.T) {
+	secret := "FAKEtraceErr987654"
+	redact.SetSubscriptionSecrets([]string{"https://example.com/sub?token=" + secret})
+	defer redact.SetSubscriptionSecrets(nil)
+	s, err := Init(Options{Enabled: true, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RecordTraceFailure(1, "node-"+secret, errors.New("open /tmp/"+secret+".json: denied"))
+	_, errs := s.TraceStats()
+	if len(errs) != 1 || strings.Contains(errs[0], secret) {
+		t.Fatalf("trace failure leaked secret: %v", errs)
+	}
+}
+
+func TestCloseDoesNotPromiseMissingEnvTxt(t *testing.T) {
+	s, err := Init(Options{Enabled: true, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.envOK = false
+	if err := s.Close(Summary{}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(s.RunDir(), "index.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "运行环境（版本") || !strings.Contains(string(data), "本次写入失败") {
+		t.Fatalf("index.md promised missing env.txt:\n%s", data)
+	}
+}
+
+func TestTrimKernelLogsGroupsAttemptsWithoutOrphans(t *testing.T) {
+	lines := []string{"--- 第 1 次尝试 ---", "a1-ev", "--- 第 2 次尝试 ---", "a2-ev"}
+	if got := trimKernelLogs(lines, 3); !reflect.DeepEqual(got, []string{"--- 第 2 次尝试 ---", "a2-ev"}) {
+		t.Fatalf("max=3 got %v", got)
+	}
+	single := []string{"--- 第 1 次尝试 ---", "real-event"}
+	if got := trimKernelLogs(single, 1); !reflect.DeepEqual(got, []string{"real-event"}) {
+		t.Fatalf("max=1 got %v", got)
+	}
+	longOne := []string{"--- 第 1 次尝试 ---", "e1", "e2", "e3"}
+	if got := trimKernelLogs(longOne, 3); !reflect.DeepEqual(got, []string{"--- 第 1 次尝试 ---", "e2", "e3"}) {
+		t.Fatalf("long single attempt max=3 got %v", got)
 	}
 }

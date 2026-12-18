@@ -1,6 +1,7 @@
 package exporter
 
 import (
+	"bytes"
 	"encoding/csv"
 	"fmt"
 	"os"
@@ -8,9 +9,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/parser"
+	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/antryx/nodechecker/internal/tester"
 )
 
@@ -19,6 +22,9 @@ func readCSV(t *testing.T, path string) [][]string {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
+	}
+	if !bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("%s missing expected UTF-8 BOM prefix", path)
 	}
 	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
 	if err != nil {
@@ -166,7 +172,7 @@ func TestSplitSkipsEmptySource(t *testing.T) {
 
 func TestSanitizeSourceName(t *testing.T) {
 	cases := map[string]string{
-		"CON": "_CON", "con.csv": "_con.csv", "COM1": "_COM1", "lpt9.txt": "_lpt9.txt", "COM10": "COM10", "AUX": "_AUX",
+		"CON": "_CON", "con.csv": "_con.csv", "COM1": "_COM1", "COM¹": "_COM¹", "lpt².txt": "_lpt².txt", "LPT³": "_LPT³", "lpt9.txt": "_lpt9.txt", "COM10": "COM10", "AUX": "_AUX",
 		"机场A":                          "机场A",
 		"a/b:c*d?e":                    "a_b_c_d_e",
 		"https://x.com/api/v1/sub?t=1": "https___x.com_api_v1_sub_t=1",
@@ -383,5 +389,107 @@ func TestSplitSubdirBlocksTraversalAndAllowsSafeNested(t *testing.T) {
 				t.Fatalf("导出文件越界: path=%q outDir=%q rel=%q err=%v", res.Files[0].Path, outDir, rel, rerr)
 			}
 		}
+	}
+}
+
+func TestSplitBatch4Regressions(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+
+	// B4-BUG-02: 别名含已登记敏感值时，导出文件名不得保留敏感值。
+	secret := "FAKEaliasSecret7788"
+	redact.SetSubscriptionSecrets([]string{"https://example.com/sub?token=" + secret})
+	defer redact.SetSubscriptionSecrets(nil)
+	cfg2 := config.DefaultConfig()
+	cfg2.Output.CSVFile = filepath.Join(t.TempDir(), "result.csv")
+	res2, err := writeSplitBySourceAt(cfg2, []parser.SourceGroup{{
+		Kind: "subscription", Source: "https://example.com/sub?token=" + secret, Alias: "ali-" + secret,
+		Entries: []parser.NodeEntry{{Index: 1, Name: "n1"}},
+	}}, []tester.NodeReport{{Index: 1, Name: "n1"}}, fixedNow)
+	if err != nil {
+		t.Fatalf("B4-BUG-02 write failed: %v", err)
+	}
+	if strings.Contains(res2.Files[0].Path, secret) {
+		t.Fatalf("B4-BUG-02 secret leaked in filename: %q", res2.Files[0].Path)
+	}
+
+	// B4-BUG-05: 上标数字保留名在子目录校验中同样被拒绝。
+	for _, bad := range []string{"COM¹", "lpt².txt", "LPT³"} {
+		if _, err := config.CleanSplitSubdir(bad); err == nil {
+			t.Errorf("B4-BUG-05 CleanSplitSubdir(%q) should fail", bad)
+		}
+	}
+
+	// B4-BUG-06: 60 个 4 字节 Unicode 字符拼接时间戳和扩展名后不得超过 255 字节。
+	cfg6 := config.DefaultConfig()
+	cfg6.Output.CSVFile = filepath.Join(t.TempDir(), "result.csv")
+	emojiAlias := strings.Repeat("🚀", 60)
+	res6, err := writeSplitBySourceAt(cfg6, []parser.SourceGroup{{
+		Kind: "subscription", Source: "https://emoji.example/sub", Alias: emojiAlias,
+		Entries: []parser.NodeEntry{{Index: 1, Name: "n1"}},
+	}}, []tester.NodeReport{{Index: 1, Name: "n1"}}, fixedNow)
+	if err != nil {
+		t.Fatalf("B4-BUG-06 emoji alias write failed: %v", err)
+	}
+	if n := len(filepath.Base(res6.Files[0].Path)); n > 255 {
+		t.Fatalf("B4-BUG-06 filename too long: %d bytes", n)
+	}
+
+	// B4-BUG-07: {source} 在目录且含 split_subdir 时，OutputDir 应指向实际存在的公共父目录，摘要展示相对路径。
+	dir7 := t.TempDir()
+	cfg7 := config.DefaultConfig()
+	cfg7.Output.CSVFile = filepath.Join(dir7, "{source}", "result.csv")
+	cfg7.Output.SplitSubdir = "batch"
+	res7, err := writeSplitBySourceAt(cfg7, []parser.SourceGroup{{
+		Kind: "subscription", Source: "https://a.example/sub", Alias: "SrcA",
+		Entries: []parser.NodeEntry{{Index: 1, Name: "n1"}},
+	}}, []tester.NodeReport{{Index: 1, Name: "n1"}}, fixedNow)
+	if err != nil {
+		t.Fatalf("B4-BUG-07 failed: %v", err)
+	}
+	if filepath.Clean(res7.OutputDir) != filepath.Clean(dir7) {
+		t.Fatalf("B4-BUG-07 OutputDir = %q, want %q", res7.OutputDir, dir7)
+	}
+	if got := summaryDisplayPath(res7.OutputDir, res7.Files[0].Path); got != filepath.Join("SrcA", "batch", "result_20261217_120000.csv") {
+		t.Fatalf("B4-BUG-07 summaryDisplayPath = %q", got)
+	}
+
+	// B4-BUG-08: 无扩展名且含 {source} 的模板应补齐 .csv（即使域名本身含点）。
+	for _, tmpl := range []string{"{source}_noext", "{source}", "{source}/noext"} {
+		cfg8 := config.DefaultConfig()
+		cfg8.Output.CSVFile = filepath.Join(t.TempDir(), tmpl)
+		res8, err := writeSplitBySourceAt(cfg8, []parser.SourceGroup{{
+			Kind: "subscription", Source: "https://raw.githubusercontent.com/u/r/s",
+			Entries: []parser.NodeEntry{{Index: 1, Name: "n1"}},
+		}}, []tester.NodeReport{{Index: 1, Name: "n1"}}, fixedNow)
+		if err != nil {
+			t.Fatalf("B4-BUG-08 tmpl=%q failed: %v", tmpl, err)
+		}
+		if ext := filepath.Ext(res8.Files[0].Path); ext != ".csv" {
+			t.Fatalf("B4-BUG-08 tmpl=%q got ext=%q path=%q", tmpl, ext, res8.Files[0].Path)
+		}
+	}
+
+	// B4-PERF-01: 多份同名来源递增后缀不重名。
+	cfgP := config.DefaultConfig()
+	cfgP.Output.CSVFile = filepath.Join(t.TempDir(), "result.csv")
+	var groups []parser.SourceGroup
+	var reps []tester.NodeReport
+	for i := 1; i <= 5; i++ {
+		groups = append(groups, parser.SourceGroup{
+			Kind: "subscription", Source: fmt.Sprintf("https://dup.example/s%d", i), Alias: "dup",
+			Entries: []parser.NodeEntry{{Index: i, Name: "n"}},
+		})
+		reps = append(reps, tester.NodeReport{Index: i, Name: "n"})
+	}
+	resP, err := writeSplitBySourceAt(cfgP, groups, reps, fixedNow)
+	if err != nil || resP.TotalFiles != 5 {
+		t.Fatalf("B4-PERF-01 err=%v res=%+v", err, resP)
+	}
+	seenPaths := map[string]bool{}
+	for _, f := range resP.Files {
+		if seenPaths[f.Path] {
+			t.Fatalf("B4-PERF-01 duplicate path: %s", f.Path)
+		}
+		seenPaths[f.Path] = true
 	}
 }

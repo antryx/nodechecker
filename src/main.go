@@ -180,13 +180,12 @@ func main() {
 
 	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常
 	sink, sinkErr := debuglog.Init(debuglog.Options{
-		Enabled:          cfg.Advanced.CrashLog.Enabled,
-		Dir:              cfg.Advanced.CrashLog.Dir,
-		CapturePanic:     cfg.Advanced.CrashLog.CapturePanic,
-		CaptureNodeError: cfg.Advanced.CrashLog.CaptureNodeError,
-		MaxLogLines:      cfg.Advanced.DebugLogMaxPerNode,
-		Prefix:           "运行",
-		Version:          AppVersion,
+		Enabled:      cfg.Advanced.CrashLog.Enabled,
+		Dir:          cfg.Advanced.CrashLog.Dir,
+		CapturePanic: cfg.Advanced.CrashLog.CapturePanic,
+		MaxLogLines:  cfg.Advanced.DebugLogMaxPerNode,
+		Prefix:       "运行",
+		Version:      AppVersion,
 	})
 	if sinkErr != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 崩溃日志初始化失败（不影响检测）: %v\n", sinkErr)
@@ -307,6 +306,8 @@ func main() {
 
 	runner := tester.NewRunner(cfg)
 	runner.SetDiagnostics(sink, debugMode || sink.Enabled())
+	// 仅在显式 -debug 且开启 debug_keep_mihomo_logs 时采集 Mihomo 进程级内核日志
+	runner.SetKernelLogCapture(debugMode && cfg.Advanced.DebugKeepMihomoLogs)
 
 	// 服务器域名可达性预检：在 Mihomo 全局解析器就绪之后、任何节点拨号之前，
 	// 把各域名解析出的可达 IP 钉进全局 hosts，避免随机解析到被封锁的 IP 而误判节点不可用。
@@ -353,12 +354,12 @@ func main() {
 			}
 			line := fmt.Sprintf("[%3d/%3d] √ %-24s (%-8s) | %6.2f MB/s | TTFB %4.0fms | P95 %4sms | 地区 %s%s",
 				done, total,
-				truncateConsoleName(redact.Text(rep.Name), 24),
-				rep.Type,
+				truncateConsoleName(progressbar.SanitizeLine(redact.Text(rep.Name)), 24),
+				progressbar.SanitizeLine(rep.Type),
 				rep.BandwidthMBps,
 				rep.TTFBMs,
 				p95,
-				rep.Region,
+				progressbar.SanitizeLine(rep.Region),
 				retryMark,
 			)
 			if compact {
@@ -367,14 +368,14 @@ func main() {
 				fmt.Println(strings.TrimSpace(line))
 			}
 		} else {
-			reason := redact.Text(rep.ErrorMsg)
+			reason := progressbar.SanitizeLine(redact.Text(rep.ErrorMsg))
 			if reason == "" {
 				reason = "不可达"
 			}
 			line := fmt.Sprintf("[%3d/%3d] × %-24s (%-8s) | 0.00 MB/s   | %s%s",
 				done, total,
-				truncateConsoleName(redact.Text(rep.Name), 24),
-				rep.Type,
+				truncateConsoleName(progressbar.SanitizeLine(redact.Text(rep.Name)), 24),
+				progressbar.SanitizeLine(rep.Type),
 				reason,
 				retryMark,
 			)
@@ -395,7 +396,14 @@ func main() {
 				continue
 			}
 			line := fmt.Sprintf("#%d %s | 类型=%s | 入口=%s | 来源=%s | 尝试=%d次 | 失败分类=%s | 原因=%s",
-				r.Index, r.Name, r.Type, r.Server, redact.Source(r.Source), max(r.Attempts, 1), r.FailureKind, r.ErrorMsg)
+				r.Index,
+				progressbar.SanitizeLine(r.Name),
+				progressbar.SanitizeLine(r.Type),
+				progressbar.SanitizeLine(r.Server),
+				progressbar.SanitizeLine(redact.Source(r.Source)),
+				max(r.Attempts, 1),
+				progressbar.SanitizeLine(r.FailureKind),
+				progressbar.SanitizeLine(r.ErrorMsg))
 			failedLines = append(failedLines, line)
 			if child := sink.SourceForIndex(r.Index); child != sink {
 				failedBySource[child] = append(failedBySource[child], line)
