@@ -476,6 +476,7 @@ const dnsGraceWindow = 250 * time.Millisecond // 首个 DNS 返回结果后等�
 
 // sampleIPs 并行向系统解析器与配置的上游 DNS 采样 host 的全部地址（去重、IPv4 优先）。
 // 首个上游返回有效 IP 后只再等待 dnsGraceWindow 以便汇合快解析器，避免被单区超时 DNS 拖满 3s。
+// sampleIPs 仅测试使用（丢弃 allErrored）；生产路径走 sampleIPsDetailed。
 func sampleIPs(ctx context.Context, host string, dnsServers []string, enableIPv6 bool, lookup lookupFunc) []netip.Addr {
 	ips, _ := sampleIPsDetailed(ctx, host, dnsServers, enableIPv6, lookup)
 	return ips

@@ -34,6 +34,19 @@ import (
 	"github.com/antryx/nodechecker/internal/unlock"
 )
 
+// 错误分类的文案常量：既是面向用户的展示文本，也参与控制流（是否重测、是否跳过备用探测）。
+// 生产与比较共用同一个常量，避免「改文案 → 判定静默失效」。
+const (
+	msgProxyAuth    = "认证失败（密码 / UUID 错误）"
+	msgIPv6Disabled = "IPv6 入口但 network.enable_ipv6=false，无法测试"
+)
+
+// retryBackoffStep 是失败重测的线性退避步长（第 N 次重测等待 N×step）。
+const retryBackoffStep = 700 * time.Millisecond
+
+// MinP95Samples 是 P95 被认为有统计意义的最小样本数；exporter 据此决定是否输出 P95。
+const MinP95Samples = 20
+
 // NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）
 type NodeReport struct {
 	Index         int
@@ -856,7 +869,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			select {
 			case <-ctx.Done():
 				cancelled = true
-			case <-time.After(time.Duration(rep.Attempts) * 700 * time.Millisecond):
+			case <-time.After(time.Duration(rep.Attempts) * retryBackoffStep):
 			}
 			budget.settle(time.Since(backoffStart))
 			if cancelled || ctx.Err() != nil || budget.exhausted() {
@@ -927,7 +940,24 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 	budget := newNodeBudget(r.nodeBudgetDuration())
 	hasRep := false
 	attemptsMade := 0
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	// IPv6 字面量入口 + network.enable_ipv6=false：Mihomo 的 DisableIPv6 会把它当作
+	// 「只能解析 IPv4」而返回 ip version error，拨号层再统一包装成 "dns resolve failed"，
+	// 最终被归类成「域名解析失败（DNS 无结果）」。真因是配置限制且必然失败：
+	// 这里在拨号前给出明确原因，同时省掉必然失败的重测与超时等待。
+	skipDial := false
+	if !r.cfg.Network.EnableIPv6 && isIPv6LiteralServer(entry.Server) {
+		rep = deadReportKind(entry, msgIPv6Disabled, "network")
+		hasRep = true
+		skipDial = true
+		if trace != nil {
+			trace.Stages = append(trace.Stages, debuglog.Stage{
+				Name:   "第 1 次尝试 · 入口为 IPv6 字面量",
+				OK:     false,
+				Detail: fmt.Sprintf("server=%s，network.enable_ipv6=false，跳过拨号", entry.Server),
+			})
+		}
+	}
+	for attempt := 1; attempt <= maxAttempts && !skipDial; attempt++ {
 		if ctx.Err() != nil {
 			if !hasRep {
 				rep = deadReportKind(entry, "任务已取消", "cancelled")
@@ -1025,7 +1055,7 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		select {
 		case <-ctx.Done():
 			cancelled = true
-		case <-time.After(time.Duration(attempt) * 700 * time.Millisecond):
+		case <-time.After(time.Duration(attempt) * retryBackoffStep):
 		}
 		budget.settle(time.Since(backoffStart))
 		if cancelled || ctx.Err() != nil || budget.exhausted() {
@@ -1054,7 +1084,25 @@ func isNonRetryableDeadError(cur NodeReport) bool {
 	if cur.FailureKind == "parse" || cur.FailureKind == "budget" || cur.Truncated {
 		return true
 	}
-	return cur.ErrorMsg == "认证失败（密码 / UUID 错误）"
+	if cur.ErrorMsg == msgProxyAuth || cur.ErrorMsg == msgIPv6Disabled {
+		return true
+	}
+	return false
+}
+
+// isIPv6LiteralServer 判断入口地址是否为 IPv6 字面量（接受 host:port / [v6]:port / 裸 v6 三种写法）。
+func isIPv6LiteralServer(server string) bool {
+	host := strings.TrimSpace(server)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	// 回环/未指定地址不参与该判定：它们由本机直连处理，不受 enable_ipv6 影响。
+	return addr.Is6() && !addr.IsLoopback() && !addr.IsUnspecified()
 }
 
 func extractDomainHost(server string) string {
@@ -1238,7 +1286,7 @@ func msSince(started time.Time) float64 {
 // 1) 代理认证失败：换任何目标 URL 都会失败；
 // 2) 预检已确认域名 DNS 无结果或全部采样 IP:port 均 TCP 不可达（仅非 UDP、且排除目标 HTTP 状态码响应）。
 func (r *Runner) shouldSkipFallbackProbe(proto, server, firstErr string) bool {
-	if firstErr == "认证失败（密码 / UUID 错误）" {
+	if firstErr == msgProxyAuth {
 		return true
 	}
 	if strings.HasPrefix(firstErr, "探测地址返回 HTTP ") {
@@ -1348,9 +1396,9 @@ func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, t
 		}
 	}
 
-	rep.Alive = true
+	// 调用点（probeColdConnect 成功、生产路径的 rep.Alive 守卫）已保证节点可达，这里只记样本。
 	rep.P95Samples = len(samples)
-	if len(samples) < 20 {
+	if len(samples) < MinP95Samples {
 		return
 	}
 
@@ -1659,7 +1707,7 @@ func classifyRequestError(err error) string {
 		strings.Contains(lower, "407 proxy"),
 		strings.Contains(lower, "http 407"),
 		strings.Contains(lower, "status 407"):
-		return "认证失败（密码 / UUID 错误）"
+		return msgProxyAuth
 	}
 	if target != err {
 		return "请求失败: " + target.Error()
@@ -1705,11 +1753,18 @@ func isValidISO2Country(cc string) bool {
 	return len(cc) == 2 && cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z' && cc != "XX" && cc != "T1"
 }
 
-// detectLandingGeo 多源探测节点落地出口 IP 与 ISO-2 地区码（共享 10s 总预算，单源 4s 超时）
+// detectLandingGeo 多源探测节点落地出口 IP 与 ISO-2 地区码。
+// 单源超时取 latency.timeout_ms，总预算取单源的 4 倍（最多 4 个源依次回退），并夹在 [2s, 10s]：
+// 让「把 latency.timeout_ms 调小以快速排空死节点」或「调大以适配慢落地」都真的生效。
 func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Client) (ip, country string) {
-	geoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	perReq := 4 * time.Second
+	if r.cfg != nil && r.cfg.Latency.TimeoutMS > 0 {
+		perReq = time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+	}
+	total := min(max(perReq*4, 2*time.Second), 10*time.Second)
+	geoCtx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
-	cli := pClient.HTTPClient(4*time.Second, 3)
+	cli := pClient.HTTPClient(perReq, 3)
 	// IP 与地区必须来自同一个响应，并校验 IP 与 ISO-2 地区码合法性；部分结果只用于保留合法 IP，不拼接其他出口。
 	accept := func(candidateIP, candidateCountry string) bool {
 		candidateIP = strings.TrimSpace(candidateIP)

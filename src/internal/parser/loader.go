@@ -112,7 +112,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				entries, err := loadFromRemoteURL(t.url, cfg, budget.fetcher(cfg))
 				if err != nil {
 					g.Err = redact.Text(err.Error())
-					subWarns[t.idx] = fmt.Sprintf("订阅 [%s] 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
+					subWarns[t.idx] = fmt.Sprintf("订阅「%s」拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
 					subGroups[t.idx] = g
 					return
 				}
@@ -139,7 +139,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 		if alias, ok := cfg.SourceNames[path]; ok {
 			g.Alias = alias
 		}
-		data, err := readLocalFileLimited(path, maxSubscriptionBytes)
+		data, err := readLocalFileLimited(path, MaxSubscriptionBytes)
 		if err != nil {
 			g.Err = err.Error()
 			warnings = append(warnings, fmt.Sprintf("读取本地文件 [%s] 失败: %v", path, err))
@@ -288,6 +288,10 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 			lastStatus, lastBytes = code, len(data)
 		} else {
 			downloaded++
+			// 兜底先只记「本次响应」的状态；如果它既没产出可用节点、也没给出新原因
+			// （内容与前面 UA 重复 / 0 条 / 全部无效且 invalidEntries 已非空），
+			// 下面会恢复此前更具体的原因，避免泛化成「未从订阅中解析到任何节点」。
+			prevErr, prevStatus, prevBytes := lastErr, lastStatus, lastBytes
 			lastErr = nil
 			lastStatus, lastBytes = code, len(data)
 			sum := sha256.Sum256(data)
@@ -306,6 +310,9 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 						lastErr = fmt.Errorf("未解析出任何有效节点（%d 行均解析失败）", invalid)
 					}
 				}
+			}
+			if lastErr == nil {
+				lastErr, lastStatus, lastBytes = prevErr, prevStatus, prevBytes
 			}
 		}
 	}
@@ -378,8 +385,6 @@ func isNonRetryableSubError(err error) bool {
 
 // MaxSubscriptionBytes 限制远程订阅与本地节点文件的最大读取字节数，防止异常大文件耗尽内存。
 const MaxSubscriptionBytes = 64 * 1024 * 1024
-
-const maxSubscriptionBytes = MaxSubscriptionBytes
 
 func readLocalFileLimited(path string, maxBytes int64) ([]byte, error) {
 	f, err := os.Open(path)
@@ -626,7 +631,7 @@ func fetchWithPolicyBudget(parentCtx context.Context, subURL, ua string, timeout
 	}
 
 	// 限制最大 64MB 防止异常响应耗尽内存；provider 展开时边读边扣共享预算。
-	var reader io.Reader = io.LimitReader(resp.Body, maxSubscriptionBytes+1)
+	var reader io.Reader = io.LimitReader(resp.Body, MaxSubscriptionBytes+1)
 	if totalBytes != nil && byteLimit > 0 {
 		reader = &providerBudgetReader{r: reader, total: totalBytes, limit: byteLimit}
 	}
@@ -634,7 +639,7 @@ func fetchWithPolicyBudget(parentCtx context.Context, subURL, ua string, timeout
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxSubscriptionBytes {
+	if len(data) > MaxSubscriptionBytes {
 		return nil, fmt.Errorf("订阅内容超过 64 MiB 上限")
 	}
 	return data, nil

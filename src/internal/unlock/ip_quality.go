@@ -752,9 +752,6 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			if quotaKey != "" {
 				noteIPAPICooldown(quotaKey, ttl)
 			}
-			if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
-				return
-			}
 		}
 		if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
 			return
@@ -1449,6 +1446,7 @@ func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *
 	}
 }
 
+// queryScamalyticsScore 仅测试使用；生产路径走 queryScamalyticsScoreErr 以保留错误。
 func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int {
 	sc, _ := queryScamalyticsScoreErr(ctx, cli, ip)
 	return sc
@@ -1497,7 +1495,8 @@ type stopForumSpamResult struct {
 	torExit   bool
 }
 
-// queryStopForumSpam 查询 StopForumSpam 免费无 key 接口（不回退直连，避免泄漏被测 IP）。
+// queryStopForumSpam 仅测试使用（丢弃错误）；生产路径走 queryStopForumSpamErr 以保留错误。
+// 查询 StopForumSpam 免费无 key 接口，不回退直连，避免泄漏被测 IP。
 func queryStopForumSpam(ctx context.Context, cli *http.Client, ip string) stopForumSpamResult {
 	res, _ := queryStopForumSpamErr(ctx, cli, ip)
 	return res
@@ -1658,6 +1657,7 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 	}
 }
 
+// fetchTorExitList 仅测试使用；生产路径走 fetchTorExitListDetailed 以区分「拿到空表」与「请求失败」。
 func fetchTorExitList(parentCtx context.Context, cli *http.Client) map[netip.Addr]struct{} {
 	parsed, _ := fetchTorExitListDetailed(parentCtx, cli)
 	return parsed

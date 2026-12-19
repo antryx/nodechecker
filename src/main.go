@@ -581,9 +581,8 @@ func deadReasonBucket(r tester.NodeReport) string {
 	}
 }
 
-func printRunSummary(reports []tester.NodeReport, elapsed time.Duration) {
-	printRunSummaryWithOptions(reports, elapsed, true)
-}
+// maxDeadBuckets 是「失败分布」里逐项列出的分类上限，其余合并成「其余 N」。
+const maxDeadBuckets = 4
 
 func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Duration, speedEnabled bool) {
 	if len(reports) == 0 {
@@ -641,13 +640,13 @@ func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Durati
 			}
 			return strings.Compare(a.k, b.k)
 		})
-		parts := make([]string, 0, min(5, len(items)))
-		for i := 0; i < len(items) && i < 4; i++ {
+		parts := make([]string, 0, min(maxDeadBuckets, len(items)))
+		for i := 0; i < len(items) && i < maxDeadBuckets; i++ {
 			parts = append(parts, fmt.Sprintf("%s %d", items[i].k, items[i].v))
 		}
-		if len(items) > 4 {
+		if len(items) > maxDeadBuckets {
 			rest := 0
-			for _, it := range items[4:] {
+			for _, it := range items[maxDeadBuckets:] {
 				rest += it.v
 			}
 			parts = append(parts, fmt.Sprintf("其余 %d", rest))

@@ -172,12 +172,7 @@ func DefaultConfig() *Config {
 			NodeTimeoutSec:  180,
 			EnableIPv6:      false,
 			Preflight:       true,
-			DNSServers: []string{
-				"223.5.5.5",
-				"119.29.29.29",
-				"1.1.1.1",
-				"8.8.8.8",
-			},
+			DNSServers:      DefaultDNSServers(),
 		},
 		Latency: LatencyConfig{
 			Enabled:          true,
