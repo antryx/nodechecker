@@ -563,7 +563,11 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	})
 	docCode, docHdr, docBody, docURL, docTruncated, docErr := doRequestReadHeadersTruncated(ctx, cli, http.MethodGet, chatGPTHomeURL, docHeaders, nil, 768*1024)
 	if docErr != nil {
-		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d 非结论响应，首页复核失败: %w", code, docErr)}
+		reason := "session_unverified"
+		if errors.Is(docErr, context.DeadlineExceeded) || isTimeoutErr(docErr) {
+			reason = "session_timeout"
+		}
+		return chatGPTWebEvidence{reason: reason, err: fmt.Errorf("ChatGPT 会话接口 HTTP %d 非结论响应，首页复核失败: %w", code, docErr)}
 	}
 	docLower := strings.ToLower(string(docBody))
 	if isForeignChatGPTRedirect(docCode, docHdr, docURL) {
@@ -1795,7 +1799,20 @@ func detectClaudeWebWithTrace(ctx context.Context, env *SharedEnv) (Result, stri
 		cancelTrace()
 		return fmtErr(err), ""
 	}
-	traceLoc := <-traceCh
+	traceLoc := ""
+	if err == nil || errors.Is(err, errClaudeRegionRedirect) {
+		// The login response is the primary evidence. Give the optional trace
+		// a bounded grace window instead of letting a slow side request consume
+		// the whole platform attempt.
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case traceLoc = <-traceCh:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
+	cancelTrace()
 	if err != nil {
 		return Result{Status: StatusLocked, Reason: "web_region_blocked", Evidence: "Claude 登录页重定向至官方地区不可用页面"}, traceLoc
 	}
