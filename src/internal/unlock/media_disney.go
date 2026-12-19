@@ -859,7 +859,7 @@ func probeDisneyPublic(ctx context.Context, cli *http.Client, accessToken string
 				ek = worseDisneyErr(ek, classifyDisneyErrAtom(c, "", e.Message))
 			}
 			p.errKind = ek
-			if (ek == "loc_forbidden" || ek == "loc_unreliable") && res.code != "rate_limited" && res.code != "challenge" {
+			if (ek == "loc_forbidden" || ek == "loc_unreliable") && res.status >= 200 && res.status < 500 && res.code != "rate_limited" && res.code != "challenge" {
 				p.code = ek
 				return p
 			}
@@ -963,7 +963,7 @@ func probeDisneyLegacy(ctx context.Context, cli *http.Client, key, keySrc, clien
 				ek = worseDisneyErr(ek, classifyDisneyErrAtom(c, "", e.Message))
 			}
 			dev.errKind = ek
-			if (ek == "loc_forbidden" || ek == "loc_unreliable") && dres.code != "rate_limited" && dres.code != "challenge" {
+			if (ek == "loc_forbidden" || ek == "loc_unreliable") && dres.status >= 200 && dres.status < 500 && dres.code != "rate_limited" && dres.code != "challenge" {
 				dev.code = ek
 				return
 			}
@@ -1067,7 +1067,7 @@ func parseDisneyTokenExchange(res disneyHTTP, keySrc string) disneyAPIProbe {
 				ek = worseDisneyErr(ek, classifyDisneyErrAtom(c, "", e.Message))
 			}
 			p.errKind = ek
-			if (ek == "loc_forbidden" || ek == "loc_unreliable") && res.code != "rate_limited" && res.code != "challenge" {
+			if (ek == "loc_forbidden" || ek == "loc_unreliable") && res.status >= 200 && res.status < 500 && res.code != "rate_limited" && res.code != "challenge" {
 				p.code = ek
 				return p
 			}

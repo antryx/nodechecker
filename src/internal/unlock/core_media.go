@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -112,7 +111,6 @@ func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 	licensed := probeNetflixWave(ctx, env, netflixLicensedPool)
 	probes = append(probes, licensed...)
 	if p, ok := bestNetflixAvailable(licensed); ok {
-		p = withNetflixWaveRegion(p, licensed)
 		return Result{
 			Status:       StatusUnlocked,
 			Region:       p.region,
@@ -133,7 +131,6 @@ func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 		owned := probeNetflixWave(ctx, env, netflixOwnedPool)
 		probes = append(probes, owned...)
 		if p, ok := bestNetflixAvailable(owned); ok {
-			p = withNetflixWaveRegion(p, probes)
 			return Result{
 				Status:       StatusUnlocked,
 				Region:       p.region,
@@ -214,21 +211,12 @@ func netflixUncertainReason(probes []netflixTitleProbe) (string, error) {
 func probeNetflixWave(ctx context.Context, env *SharedEnv, pool []netflixTitleSpec) []netflixTitleProbe {
 	waveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var redirectMu sync.Mutex
-	redirectRegion := ""
 	cli := &http.Client{
 		Transport: env.BaseTransport,
 		Timeout:   0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 4 || !isNetflixHTTPSURL(req.URL) {
 				return http.ErrUseLastResponse
-			}
-			if r := parseNetflixRegionURL(req.URL.String()); r != "" {
-				redirectMu.Lock()
-				if redirectRegion == "" {
-					redirectRegion = r
-				}
-				redirectMu.Unlock()
 			}
 			return nil
 		},
@@ -241,12 +229,9 @@ func probeNetflixWave(ctx context.Context, env *SharedEnv, pool []netflixTitleSp
 	for i, spec := range pool {
 		idx, spec := i, spec
 		goSafeSend(ch, indexedProbe{idx: idx, p: netflixTitleProbe{spec: spec, code: "neterr", err: fmt.Errorf("Netflix 探测异常")}}, func() indexedProbe {
+			// Region evidence belongs to the title response that produced it.
+			// Never copy a sibling's redirect region into this probe.
 			p := probeNetflixTitle(waveCtx, cli, spec)
-			redirectMu.Lock()
-			if p.region == "" && redirectRegion != "" {
-				p.region, p.regionSource = redirectRegion, "netflix_redirect"
-			}
-			redirectMu.Unlock()
 			return indexedProbe{idx: idx, p: p}
 		})
 	}
@@ -319,21 +304,23 @@ func netflixAllForbidden(probes []netflixTitleProbe) bool {
 	return true
 }
 
-func withNetflixWaveRegion(primary netflixTitleProbe, probes []netflixTitleProbe) netflixTitleProbe {
-	if primary.region != "" {
-		return primary
-	}
-	for _, p := range probes {
-		if p.region != "" {
-			primary.region, primary.regionSource = p.region, p.regionSource
-			return primary
-		}
-	}
-	return primary
-}
-
 func netflixWaveRegion(primary netflixTitleProbe, probes []netflixTitleProbe) string {
-	return withNetflixWaveRegion(primary, probes).region
+	if primary.region != "" {
+		return primary.region
+	}
+	// Aggregate diagnostics may use a region only when every observed title
+	// agrees. A single title's redirect is not evidence for another title.
+	region := ""
+	for _, p := range probes {
+		if p.region == "" {
+			continue
+		}
+		if region != "" && region != p.region {
+			return ""
+		}
+		region = p.region
+	}
+	return region
 }
 
 func netflixPositiveEvidence(p netflixTitleProbe) string {

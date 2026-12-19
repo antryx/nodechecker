@@ -506,24 +506,12 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 						qctx, cancel := context.WithTimeout(shared, 9*time.Second)
 						defer cancel()
 						entry.profile = e.buildIPProfile(qctx)
-						if entry.profile == nil || errors.Is(qctx.Err(), context.Canceled) || entry.profile.transportAborted {
-							// 发起节点的 unlockCtx 取消或传输被提前 Close() 时，绝不把残缺画像固化到进程缓存，
-							// 也不交给仍在等待的兄弟节点，由兄弟节点使用自身健康连接重新拉取。
-							entry.profile = nil
-							deleteProfile()
-						} else {
-							p := entry.profile
-							hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.HasPrefixOverview || p.FraudScore >= 0
-							// 必须有真实的归属判定依据（登记国 / 广播标记 / CDN / 公共 DNS）才长期留存。
-							// 仅 HasWHOIS=true 但登记国缺失（如 EU/AP 或限流半残响应）会把瞬时 429 造成的「未知」钉死整轮。
-							hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
-								isInfraProfile(p) ||
-								isPublicDNSIP(p.IP) || cdnASNs[p.ASN] != ""
-							if !hasAnySource || !hasAttrEvidence {
-								// 超时或缺少归属依据的半残画像不长期留存，同出口后续节点在限流窗口恢复后可重新拿到真值。
+							if !cacheableIPProfile(entry.profile) || errors.Is(qctx.Err(), context.Canceled) || errors.Is(qctx.Err(), context.DeadlineExceeded) {
+								// 发起节点的 unlockCtx 取消、传输中止或任何数据源超时时，绝不把残缺画像固化到进程缓存，
+								// 也不交给仍在等待的兄弟节点，由兄弟节点使用自身健康连接重新拉取。
+								entry.profile = nil
 								deleteProfile()
 							}
-						}
 					}()
 				}
 				select {
@@ -548,8 +536,9 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		}
 
 		e.ipProfileMu.Lock()
-		// 仅当至少一个数据源返回有效结果时才缓存到本节点实例；全失败时留空以便 detectWithRetry 重试。
-		if !timedOut && prof != nil && prof.Attribution != "" && prof.Attribution != "-" {
+		// Both cache layers use the same completeness rule. In particular, a
+		// timeout or source conflict must not become a sticky per-node result.
+		if !timedOut && fetchCtx.Err() == nil && cacheableIPProfile(prof) {
 			e.ipProfileData = prof
 		}
 		e.ipProfilePending = nil
@@ -558,6 +547,24 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		releaseFetchCtx()
 		return prof
 	}
+}
+
+// cacheableIPProfile is the shared admission rule for the per-node and
+// process-wide IP profile caches. Attribution evidence alone is insufficient:
+// a profile with a transport timeout, cancellation, or source conflict is only
+// a partial observation and must be retried by a later healthy connection.
+func cacheableIPProfile(p *IPProfile) bool {
+	if p == nil || p.SourceConflict || p.transportAborted || p.Attribution == "" || p.Attribution == "-" {
+		return false
+	}
+	hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.HasPrefixOverview ||
+		p.FraudScore >= 0 || p.HasScamalytics || p.HasStopForumSpam || p.HasTorList || isPublicDNSIP(p.IP)
+	if !hasAnySource {
+		return false
+	}
+	hasAttrEvidence := (p.LandingCountry != "" && (p.WHOISCountry != "" || p.HasRawBcast)) ||
+		isInfraProfile(p) || isPublicDNSIP(p.IP) || cdnASNs[p.ASN] != ""
+	return hasAttrEvidence
 }
 
 func ipProfileCacheKey(ip, country string) string {
@@ -1058,16 +1065,19 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	return p
 }
 
-// isTransportAbortErr 判断错误是否来自本地代理传输被提前 Close() 或外部取消
-// （而非对端 503/超时/限流），防止残缺画像或 Tor 列表失败被固化到进程缓存。
+// isTransportAbortErr 判断错误是否使本次画像不完整。除本地连接关闭和取消外，
+// DeadlineExceeded 也必须计为中止：任何数据源超时都不能被后续节点当作完整画像复用。
 func isTransportAbortErr(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, net.ErrClosed) {
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
-	return errors.Is(err, context.Canceled) && (ctx == nil || ctx.Err() == nil)
+	// Keep ctx in the signature at call sites: it documents that the error is
+	// evaluated against the profile request's lifetime, not a sibling's context.
+	_ = ctx
+	return false
 }
 
 // ipapiCoolingDown 判断该出口 IP 是否仍处于 ip-api 限流冷却窗口内。

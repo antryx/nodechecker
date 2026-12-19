@@ -293,18 +293,19 @@ func TestIPProfileCacheEvictsTransportAbortedProfile(t *testing.T) {
 		}
 	}
 
-	// 验证 isTransportAbortErr 准确区分 net.ErrClosed / 外部 context.Canceled 与自身上下文超时。
+	// 验证 isTransportAbortErr 将连接关闭、取消和DeadlineExceeded都视为不完整画像，
+	// 防止超时后的半残响应被后续节点复用。
 	liveCtx := context.Background()
 	if !isTransportAbortErr(liveCtx, net.ErrClosed) {
 		t.Fatal("net.ErrClosed must be treated as transport abort")
 	}
 	if !isTransportAbortErr(liveCtx, context.Canceled) {
-		t.Fatal("context.Canceled while attempt ctx live must be treated as transport abort")
+		t.Fatal("context.Canceled must be treated as transport abort")
 	}
 	expiredCtx, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancelExpired()
-	if isTransportAbortErr(expiredCtx, context.DeadlineExceeded) {
-		t.Fatal("deadline exceeded must not be treated as transport abort")
+	if !isTransportAbortErr(expiredCtx, context.DeadlineExceeded) {
+		t.Fatal("deadline exceeded must not be cached as a complete profile")
 	}
 	// 直接验证 sibling 遇 net.ErrClosed 标记后的缓存逐出逻辑。
 	scamErr, err := queryScamalyticsScoreErr(context.Background(), &http.Client{Transport: abortRT}, ip)

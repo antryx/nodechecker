@@ -263,7 +263,10 @@ func (e *SharedEnv) assessChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		e.chatGPTWebMu.Unlock()
 
 		d := e.probeChatGPTWeb(ctx)
-		cacheable := ctx.Err() == nil && (d.passed || d.shellOK || d.locked || d.blocked || !isTransientNetError(d.err))
+		// Unknown business errors are not durable node conclusions; leave them
+		// retryable instead of pinning them in the per-node singleflight cache.
+		cacheable := ctx.Err() == nil && (d.passed || d.shellOK || d.locked || d.blocked ||
+			(d.reason != "business_error" && !isTransientNetError(d.err)))
 		e.chatGPTWebMu.Lock()
 		if cacheable {
 			e.chatGPTWebData = d
@@ -380,7 +383,10 @@ func hasChatGPTChallenge(lower string) bool {
 }
 
 func looksLikeChatGPTDocument(lower string) bool {
-	if !strings.Contains(lower, "chatgpt") || hasStrongChatGPTChallenge(lower) {
+	// Challenge words may be embedded in the application's inline i18n or
+	// bootstrap payload. The caller must handle an actual challenge response
+	// separately; this predicate only recognizes the application shell shape.
+	if !strings.Contains(lower, "chatgpt") {
 		return false
 	}
 	for _, tok := range []string{"cdn.oaistatic.com", "__remixcontext", "__next_data__", `id="root"`, "<title>chatgpt", "auth.openai.com", "data-build="} {
@@ -397,6 +403,25 @@ func chatGPTLockedWebEvidence(kind string, source string) chatGPTWebEvidence {
 		reason = "ip_blocked"
 	}
 	return chatGPTWebEvidence{locked: true, reason: reason, err: fmt.Errorf("ChatGPT %s返回明确限制（%s）", source, reason)}
+}
+
+// chatGTPSessionErrorField reports a non-empty business error field in a
+// successful JSON envelope. Known success codes are not errors; in particular,
+// a session response may legitimately carry code=200 or code="OK".
+func chatGTPSessionErrorField(field string, raw json.RawMessage) bool {
+	s := strings.ToLower(strings.TrimSpace(string(raw)))
+	if s == "" || s == "null" {
+		return false
+	}
+	if field == "error" {
+		return s != `""` && s != "false"
+	}
+	switch s {
+	case "0", "200", `"0"`, `"200"`, `"ok"`, `"success"`, "false":
+		return false
+	default:
+		return true
+	}
 }
 
 func chatGPTBrowserSecHeaders() map[string]string {
@@ -456,8 +481,11 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	if code == http.StatusTooManyRequests {
 		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 网页会话接口 HTTP 429，边缘限流")}
 	}
-	// A successful JSON object can contain challenge strings in unrelated fields; cf-mitigated header is always authoritative.
-	if isCFMitigatedChallenge(hdr) || ((code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(lower)) {
+	// A successful JSON object or an application-shell HTML document can contain
+	// challenge strings in unrelated fields. cf-mitigated is always authoritative;
+	// full-text challenge matching is only safe for non-shell responses.
+	appShell := code == http.StatusOK && !json.Valid(body) && looksLikeChatGPTDocument(lower)
+	if isCFMitigatedChallenge(hdr) || ((code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(lower) && !appShell) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
 	}
 	if code == http.StatusOK {
@@ -465,19 +493,24 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		if json.Unmarshal(body, &obj) == nil && obj != nil {
 			// 200 合法 JSON：只检查 error / code 字段，不把正常负载里的普通字段当限制。
 			for _, field := range []string{"error", "code"} {
-				if raw, present := obj[field]; present && string(raw) != "null" {
+				if raw, present := obj[field]; present {
 					if kind, ok := chatGPTExplicitBlockKind(strings.ToLower(string(raw))); ok {
 						return chatGPTLockedWebEvidence(kind, "网页会话接口")
+					}
+					if chatGTPSessionErrorField(field, raw) {
+						return chatGPTWebEvidence{reason: "business_error", err: fmt.Errorf("ChatGPT 网页会话接口返回业务错误，无法确认可用性")}
 					}
 				}
 			}
 			return chatGPTWebEvidence{passed: true, reason: "session_ok"}
 		}
-		if kind, ok := chatGPTExplicitBlockKind(lower); ok {
-			return chatGPTLockedWebEvidence(kind, "网页会话接口")
-		}
-		if hasChatGPTChallenge(lower) {
-			return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
+		if !appShell {
+			if kind, ok := chatGPTExplicitBlockKind(lower); ok {
+				return chatGPTLockedWebEvidence(kind, "网页会话接口")
+			}
+			if hasChatGPTChallenge(lower) {
+				return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
+			}
 		}
 		// 200 但非 JSON：可能是端点形态变化，回退首页文档复核，不直接判锁定。
 	} else {
@@ -1455,6 +1488,15 @@ func applyClaudeRegion(r *Result, bootstrapCC, traceLoc string) {
 	}
 }
 
+// claudeUnresolvedStaticRegion reports whether a restricted edge region is
+// still unresolved. An API authentication response alone must not wash that
+// evidence white; only a backend country explicitly outside the static block
+// list can override it.
+func claudeUnresolvedStaticRegion(traceLoc, bootstrapCC string) bool {
+	return traceLoc != "" && claudeBlockedCountries[traceLoc] &&
+		(bootstrapCC == "" || claudeBlockedCountries[bootstrapCC])
+}
+
 // probeClaudeBootstrap 读取 Anthropic 后端 /api/bootstrap：
 //   - HTTP 200 JSON 提取 statsig.user.country 作为地区来源增强；
 //   - HTTP 403 且含结构化 permission_error / region_unavailable（无 cf-mitigated）作为明确锁区证据。
@@ -1661,6 +1703,18 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	// 否则 API 无结论时保留网页侧原始 challenge 原因。
 	if api.Status == StatusError {
 		return res
+	}
+	// A challenged page is not positive region evidence. If the edge region is
+	// still restricted and bootstrap did not independently clear it, API 401
+	// must produce a conflict rather than an unlocked result.
+	if api.Status == StatusUnlocked && claudeUnresolvedStaticRegion(traceLoc, bootstrapCC) {
+		conflict := Result{
+			Status: StatusError,
+			Reason: "region_conflict",
+			Err:    fmt.Errorf("Claude 边缘地区 %s 在受限名单，但 API 返回 401 且后端地区未确认支持", traceLoc),
+		}
+		applyClaudeRegion(&conflict, bootstrapCC, traceLoc)
+		return conflict
 	}
 	applyClaudeRegion(&api, bootstrapCC, traceLoc)
 	if api.Status == StatusUnlocked {
