@@ -25,6 +25,8 @@ import (
 )
 
 func TestB3ProbeColdConnectTargetHTTPBlockStatus(t *testing.T) {
+	// 任意非 2xx 响应都证明已经到达 HTTP 层；它们不能作为可用延迟样本，
+	// 但也不能仅因此跳过独立的落地/解锁/测速证据阶段。
 	for _, tc := range []struct {
 		code int
 		want bool
@@ -33,10 +35,10 @@ func TestB3ProbeColdConnectTargetHTTPBlockStatus(t *testing.T) {
 		{http.StatusNotFound, true},
 		{http.StatusTooManyRequests, true},
 		{http.StatusServiceUnavailable, true},
-		{http.StatusProxyAuthRequired, false},
-		{http.StatusInternalServerError, false},
-		{http.StatusBadGateway, false},
-		{http.StatusGatewayTimeout, false},
+		{http.StatusProxyAuthRequired, true},
+		{http.StatusInternalServerError, true},
+		{http.StatusBadGateway, true},
+		{http.StatusGatewayTimeout, true},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(tc.code)
@@ -53,6 +55,20 @@ func TestB3ProbeColdConnectTargetHTTPBlockStatus(t *testing.T) {
 		if ok || proven != tc.want {
 			t.Fatalf("status=%d got ok=%v proven=%v, want false/%v", tc.code, ok, proven, tc.want)
 		}
+	}
+}
+
+func TestB3ProbeColdConnectNoHTTPResponseDoesNotProveTunnel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Latency.ProbeURL = "http://127.0.0.1:1/unreachable"
+	cfg.Latency.FallbackProbeURL = cfg.Latency.ProbeURL
+	cfg.Latency.TimeoutMS = 200
+	pc := &proxyclient.Client{Transport: &http.Transport{}}
+	defer pc.Transport.CloseIdleConnections()
+	var rep NodeReport
+	_, _, ok, proven := (&Runner{cfg: cfg}).probeColdConnect(context.Background(), pc, &rep)
+	if ok || proven {
+		t.Fatalf("connection failure must not prove an HTTP tunnel: ok=%v proven=%v rep=%+v", ok, proven, rep)
 	}
 }
 

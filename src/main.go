@@ -466,10 +466,12 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 	if sink == nil || !sink.Enabled() {
 		return
 	}
-	alive, retried := 0, 0
+	alive, retried, cancelled := 0, 0, 0
 	for _, r := range reports {
 		if r.Alive {
 			alive++
+		} else if r.FailureKind == "cancelled" {
+			cancelled++
 		}
 		if r.Retried {
 			retried++
@@ -487,12 +489,13 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 		}
 	}
 	if err := sink.Close(debuglog.Summary{
-		Total:    len(reports),
-		Alive:    alive,
-		Dead:     len(reports) - alive,
-		Retried:  retried,
-		CSVPath:  outDir,
-		CSVFiles: csvFiles,
+		Total:     len(reports),
+		Alive:     alive,
+		Dead:      len(reports) - alive - cancelled,
+		Cancelled: cancelled,
+		Retried:   retried,
+		CSVPath:   outDir,
+		CSVFiles:  csvFiles,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 写入日志索引失败: %v\n", err)
 	}
@@ -513,13 +516,15 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 			if report, ok := byIndex[entry.Index]; ok {
 				if report.Alive {
 					summary.Alive++
+				} else if report.FailureKind == "cancelled" {
+					summary.Cancelled++
 				}
 				if report.Retried {
 					summary.Retried++
 				}
 			}
 		}
-		summary.Dead = summary.Total - summary.Alive
+		summary.Dead = summary.Total - summary.Alive - summary.Cancelled
 		if err := child.Close(summary); err != nil {
 			fmt.Fprintf(os.Stderr, "[警告] 写入来源日志索引失败: %v\n", err)
 		}

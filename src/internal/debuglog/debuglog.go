@@ -301,10 +301,15 @@ func (s *Sink) Close(summary Summary) error {
 		fmt.Sprintf("- 输入节点: %d", summary.Total),
 		fmt.Sprintf("- 可用节点: %d", summary.Alive),
 		fmt.Sprintf("- 失败节点: %d", summary.Dead),
+	}
+	if summary.Cancelled > 0 {
+		lines = append(lines, fmt.Sprintf("- 已取消节点: %d", summary.Cancelled))
+	}
+	lines = append(lines,
 		fmt.Sprintf("- 自动重测节点: %d", summary.Retried),
 		fmt.Sprintf("- %s: %s", csvLabel, summary.CSVPath),
 		"",
-	}
+	)
 	if len(summary.CSVFiles) > 0 {
 		lines = append(lines, "## 本次 CSV 文件", "")
 		for _, f := range summary.CSVFiles {
@@ -343,11 +348,12 @@ func (s *Sink) Close(summary Summary) error {
 
 // Summary 运行摘要（用于 index.md）
 type Summary struct {
-	Total   int
-	Alive   int
-	Dead    int
-	Retried int
-	CSVPath string
+	Total     int
+	Alive     int
+	Dead      int
+	Cancelled int // 未执行或被中断的节点，不计入失败节点
+	Retried   int
+	CSVPath   string
 	// CSVFiles 本次实际写出的每一份 CSV（根日志用它替代「只给一个目录」，
 	// 避免 debug 自动打开目录时用户点错文件）。
 	CSVFiles []string
