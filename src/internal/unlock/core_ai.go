@@ -397,6 +397,21 @@ func looksLikeChatGPTDocument(lower string) bool {
 	return false
 }
 
+var (
+	reChatGPTScriptBlock = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+	reChatGPTStyleBlock  = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
+	reChatGPTHTMLComment = regexp.MustCompile(`(?s)<!--.*?-->`)
+)
+
+// chatGPTDocumentVisibleText removes non-visible bootstrap payloads before
+// applying challenge/block vocabulary. A real challenge title or body remains
+// visible even when the response also contains application-shell markers.
+func chatGPTDocumentVisibleText(lower string) string {
+	text := reChatGPTScriptBlock.ReplaceAllString(lower, "")
+	text = reChatGPTStyleBlock.ReplaceAllString(text, "")
+	return reChatGPTHTMLComment.ReplaceAllString(text, "")
+}
+
 func chatGPTLockedWebEvidence(kind string, source string) chatGPTWebEvidence {
 	reason := "unsupported_region"
 	if kind == "ip" {
@@ -414,7 +429,12 @@ func chatGTPSessionErrorField(field string, raw json.RawMessage) bool {
 		return false
 	}
 	if field == "error" {
-		return s != `""` && s != "false"
+		switch s {
+		case `""`, "false", "0", `"0"`:
+			return false
+		default:
+			return true
+		}
 	}
 	switch s {
 	case "0", "200", `"0"`, `"200"`, `"ok"`, `"success"`, "false":
@@ -485,7 +505,11 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	// challenge strings in unrelated fields. cf-mitigated is always authoritative;
 	// full-text challenge matching is only safe for non-shell responses.
 	appShell := code == http.StatusOK && !json.Valid(body) && looksLikeChatGPTDocument(lower)
-	if isCFMitigatedChallenge(hdr) || ((code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(lower) && !appShell) {
+	challengeText := lower
+	if appShell {
+		challengeText = chatGPTDocumentVisibleText(lower)
+	}
+	if isCFMitigatedChallenge(hdr) || ((code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(challengeText)) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
 	}
 	if code == http.StatusOK {
@@ -504,13 +528,11 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 			}
 			return chatGPTWebEvidence{passed: true, reason: "session_ok"}
 		}
-		if !appShell {
-			if kind, ok := chatGPTExplicitBlockKind(lower); ok {
-				return chatGPTLockedWebEvidence(kind, "网页会话接口")
-			}
-			if hasChatGPTChallenge(lower) {
-				return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
-			}
+		if kind, ok := chatGPTExplicitBlockKind(challengeText); ok {
+			return chatGPTLockedWebEvidence(kind, "网页会话接口")
+		}
+		if hasChatGPTChallenge(challengeText) {
+			return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
 		}
 		// 200 但非 JSON：可能是端点形态变化，回退首页文档复核，不直接判锁定。
 	} else {
@@ -544,18 +566,20 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	}
 	docMitigated := isCFMitigatedChallenge(docHdr)
 	shell := docCode == http.StatusOK && !docMitigated && looksLikeChatGPTDocument(docLower)
+	docChallengeText := docLower
+	if shell {
+		docChallengeText = chatGPTDocumentVisibleText(docLower)
+	}
 	if docCode == http.StatusTooManyRequests {
 		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 首页 HTTP 429，边缘限流")}
 	}
-	if docMitigated || hasStrongChatGPTChallenge(docLower) {
+	if docMitigated || hasStrongChatGPTChallenge(docChallengeText) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 首页返回验证页")}
 	}
-	if !shell {
-		if kind, ok := chatGPTExplicitBlockKind(docLower); ok {
-			return chatGPTLockedWebEvidence(kind, "首页")
-		}
+	if kind, ok := chatGPTExplicitBlockKind(docChallengeText); ok {
+		return chatGPTLockedWebEvidence(kind, "首页")
 	}
-	if docCode == http.StatusForbidden || (!shell && hasChatGPTChallenge(docLower)) {
+	if docCode == http.StatusForbidden || hasChatGPTChallenge(docChallengeText) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页被验证或风控拦截（HTTP %d）", code, docCode)}
 	}
 	if shell {

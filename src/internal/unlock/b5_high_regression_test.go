@@ -40,6 +40,7 @@ func TestB5ChatGPTSessionBusinessErrorIsNotSuccess(t *testing.T) {
 		{name: "unknown code", body: `{"code":"upstream_busy"}`, wantStatus: StatusError, wantReason: "business_error"},
 		{name: "numeric success code", body: `{"code":200}`, wantStatus: StatusUnlocked, wantReason: "session_ok"},
 		{name: "named success code", body: `{"code":"OK"}`, wantStatus: StatusUnlocked, wantReason: "session_ok"},
+		{name: "zero error", body: `{"error":0}`, wantStatus: StatusUnlocked, wantReason: "session_ok"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			routes := chatGPTOKRoutes()
@@ -95,6 +96,41 @@ func TestB5ChatGPTAppShellDoesNotUseFullTextBlockWords(t *testing.T) {
 	got := detectChatGPTWeb(ctx, env)
 	if got.Status != StatusUnlocked || got.Reason != "document_only" || got.Note != "风控未验证" {
 		t.Fatalf("application shell was misclassified from inline words: %+v", got)
+	}
+}
+
+func TestB5ChatGPTAppShellDoesNotHideVisibleChallenge(t *testing.T) {
+	shellPrefix := `<html><head><title>ChatGPT</title><script src="https://cdn.oaistatic.com/app.js"></script></head><body>`
+	for _, tc := range []struct {
+		name    string
+		session chatGPTRoute
+		home    *chatGPTRoute
+	}{
+		{
+			name:    "session visible challenge",
+			session: chatGPTRoute{code: http.StatusOK, body: shellPrefix + `Just a moment... cf_chl</body></html>`},
+		},
+		{
+			name:    "home visible challenge",
+			session: chatGPTRoute{code: http.StatusNotFound, body: `Not Found`},
+			home:    &chatGPTRoute{code: http.StatusOK, body: shellPrefix + `Just a moment... cf_chl</body></html>`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes := chatGPTOKRoutes()
+			routes["chatgpt.com/api/auth/session"] = tc.session
+			if tc.home != nil {
+				routes["chatgpt.com/"] = *tc.home
+			}
+			env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
+			defer cleanup()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			got := detectChatGPTWeb(ctx, env)
+			if got.Status != StatusError || got.Reason != "challenge" {
+				t.Fatalf("visible challenge was hidden by the app shell: %+v", got)
+			}
+		})
 	}
 }
 
