@@ -1493,23 +1493,8 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 	triedExtra := false
 	if needExtraFirst {
 		triedExtra = true
-		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
-			var res []NodeEntry
-			for _, n := range extraNodes {
-				if scheme == "http" {
-					if _, hasTLS := n["tls"]; !hasTLS {
-						n["tls"] = false
-					}
-				}
-				if NormalizeNode(n) {
-					nameOverride := ""
-					if len(extraNodes) == 1 {
-						nameOverride = explicitName
-					}
-					res = append(res, mapToEntry(n, nameOverride, source))
-				}
-			}
-			if len(res) > 0 {
+		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil {
+			if res := nodesToEntries(extraNodes, scheme, explicitName, source); len(res) > 0 {
 				return res
 			}
 		}
@@ -1520,45 +1505,15 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		if needsMihomoLinkPatchStr(fixed) {
 			patchMihomoNodesFromLinks(stdNodes, []string{fixed})
 		}
-		var res []NodeEntry
-		for _, n := range stdNodes {
-			if scheme == "http" {
-				if _, hasTLS := n["tls"]; !hasTLS {
-					n["tls"] = false
-				}
-			}
-			if NormalizeNode(n) {
-				nameOverride := ""
-				if len(stdNodes) == 1 {
-					nameOverride = explicitName
-				}
-				res = append(res, mapToEntry(n, nameOverride, source))
-			}
-		}
-		if len(res) > 0 {
+		if res := nodesToEntries(stdNodes, scheme, explicitName, source); len(res) > 0 {
 			return res
 		}
 	}
 
 	// 3. 扩展转换兜底（若步骤 1 已尝试过则不重复调用）
 	if !triedExtra {
-		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
-			var res []NodeEntry
-			for _, n := range extraNodes {
-				if scheme == "http" {
-					if _, hasTLS := n["tls"]; !hasTLS {
-						n["tls"] = false
-					}
-				}
-				if NormalizeNode(n) {
-					nameOverride := ""
-					if len(extraNodes) == 1 {
-						nameOverride = explicitName
-					}
-					res = append(res, mapToEntry(n, nameOverride, source))
-				}
-			}
-			if len(res) > 0 {
+		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil {
+			if res := nodesToEntries(extraNodes, scheme, explicitName, source); len(res) > 0 {
 				return res
 			}
 		}
@@ -1857,6 +1812,29 @@ func mapsToEntries(nodes []map[string]any, source string) []NodeEntry {
 		out = append(out, mapToEntry(n, "", source))
 	}
 	return out
+}
+
+// nodesToEntries 把内核转换结果统一成 NodeEntry：http 链接补 tls=false、NormalizeNode 过滤，
+// 单节点时把显式名字当成节点名。三条转换兜底（扩展优先 / 标准 / 扩展收尾）共用同一套规则，
+// 避免同一段循环抄三遍后只改到其中一处。
+func nodesToEntries(nodes []map[string]any, scheme, explicitName, source string) []NodeEntry {
+	var res []NodeEntry
+	for _, n := range nodes {
+		if scheme == "http" {
+			if _, hasTLS := n["tls"]; !hasTLS {
+				n["tls"] = false
+			}
+		}
+		if !NormalizeNode(n) {
+			continue
+		}
+		nameOverride := ""
+		if len(nodes) == 1 {
+			nameOverride = explicitName
+		}
+		res = append(res, mapToEntry(n, nameOverride, source))
+	}
+	return res
 }
 
 func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {

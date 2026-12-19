@@ -215,6 +215,28 @@ func normalizeUncertainReason(r Result) string {
 	return "insufficient_evidence"
 }
 
+// settleUncertainReason 给「既没判定成解锁/锁定/跳过，也没有有效原始值」的结果补一个可统计的 Reason。
+// 并发批次（detectAllRisk）与逐平台重试两条路径共用，避免同一套归并规则写两遍后各自漂移。
+func settleUncertainReason(res *Result, attemptExpired bool) {
+	if res.Status == StatusUnlocked || res.Status == StatusLocked || res.Status == StatusSkipped {
+		return
+	}
+	if res.RawValue != "" && res.RawValue != "-" && res.RawValue != "未知" {
+		return
+	}
+	// 单平台时间窗耗尽而节点总预算仍存活时，即便底层把错误包成了非 Timeout 的 OpError，也应归为超时。
+	if attemptExpired {
+		switch res.Reason {
+		case "", "request_error", "http_error":
+			res.Reason = "timeout"
+			return
+		}
+	}
+	if res.Reason == "" {
+		res.Reason = normalizeUncertainReason(*res)
+	}
+}
+
 // PlatformDef 平台检测器定义
 type PlatformDef struct {
 	ID         string
@@ -711,14 +733,7 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 					}
 					return def.Detect(ctx, snapEnv)
 				}()
-				if res.Status != StatusUnlocked && res.Status != StatusLocked && res.Status != StatusSkipped &&
-					(res.RawValue == "" || res.RawValue == "-" || res.RawValue == "未知") {
-					if attemptExpired && (res.Reason == "" || res.Reason == "request_error" || res.Reason == "http_error") {
-						res.Reason = "timeout"
-					} else if res.Reason == "" {
-						res.Reason = normalizeUncertainReason(res)
-					}
-				}
+				settleUncertainReason(&res, attemptExpired)
 				record(def, res, fetchElapsed)
 			}
 		})
@@ -797,15 +812,7 @@ func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv,
 			attemptExpired = attemptCtx.Err() == context.DeadlineExceeded && parentCtx.Err() == nil
 		}()
 
-		if res.Status != StatusUnlocked && res.Status != StatusLocked && res.Status != StatusSkipped &&
-			(res.RawValue == "" || res.RawValue == "-" || res.RawValue == "未知") {
-			// 单平台时间窗耗尽而节点总预算仍存活时，即便底层把错误包成了非 Timeout 的 OpError，也应归为超时。
-			if attemptExpired && (res.Reason == "" || res.Reason == "request_error" || res.Reason == "http_error") {
-				res.Reason = "timeout"
-			} else if res.Reason == "" {
-				res.Reason = normalizeUncertainReason(res)
-			}
-		}
+		settleUncertainReason(&res, attemptExpired)
 
 		last = res
 		if res.Err == nil || !isTransientNetError(res.Err) {
