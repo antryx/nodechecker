@@ -57,8 +57,10 @@ func TestNodesToEntries(t *testing.T) {
 	})
 
 	t.Run("解析错误节点保留并带原因", func(t *testing.T) {
+		// 解析错误节点同样要先过 NormalizeNode（type/server/port 齐全），
+		// 只靠 mapToEntry 的 _node_checker_parse_error 分支保留原因。
 		nodes := []map[string]any{
-			{"type": "vmess", "name": "坏节点", "_node_checker_parse_error": "base64 解码失败"},
+			{"type": "vmess", "name": "坏节点", "server": "1.1.1.1", "port": 443, "_node_checker_parse_error": "base64 解码失败"},
 			{"type": "ss", "name": "ok", "server": "2.2.2.2", "port": 443},
 		}
 		got := nodesToEntries(nodes, "vmess", "", "src")

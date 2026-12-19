@@ -59,6 +59,7 @@ for f in csv/*.csv; do
 	total_rows=$((total_rows + rows))
 	total_alive=$((total_alive + alive))
 	pct=$(awk -v a="$alive" -v r="$rows" 'BEGIN { if (r>0) printf "%.0f%%", 100*a/r; else print "-" }')
+	[ "$bwmax" = "0.00" ] && bwmax="-"
 	printf '%-12s %6s %6s %8s %10s  %s\n' "$name" "$rows" "$alive" "$pct" "$bwmax" "$protos"
 done
 echo "------------------------------------------------------------------"
