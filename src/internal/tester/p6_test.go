@@ -122,7 +122,10 @@ func TestP6HeavySemSkipsDeadAndExcludesQueueWait(t *testing.T) {
 	deadTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
-	defer deadTarget.Close()
+	// 这个用例验证「真正无法建立连接」的死节点不会被重阶段阻塞。
+	// HTTP 500 已是已收到的目标响应，属于 B3 的独立证据路径，不能再用它
+	// 构造“未连通”的场景；关闭监听后，代理的 CONNECT 才会失败。
+	deadTarget.Close()
 	cfg.Latency.ProbeURL = deadTarget.URL + "/primary"
 	cfg.Latency.FallbackProbeURL = deadTarget.URL + "/fallback"
 
