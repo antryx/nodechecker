@@ -21,7 +21,7 @@ func TestWHOISCountryFallbackRequiresRangeRecord(t *testing.T) {
 
 	t.Run("parent_range_country_is_retained", func(t *testing.T) {
 		tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = w.Write([]byte(`{"data":{"records":[[{"key":"inetnum","value":"192.0.2.0/24"},{"key":"country","value":"US"},{"key":"netname","value":"PARENT"},{"key":"descr","value":"Parent range"}]],[{"key":"inetnum","value":"192.0.2.0/25"},{"key":"netname","value":"CHILD"}]]}}`))
+			_, _ = w.Write([]byte(`{"data":{"records":[[{"key":"inetnum","value":"192.0.2.0/24"},{"key":"country","value":"US"},{"key":"netname","value":"PARENT"},{"key":"descr","value":"Parent range"}],[{"key":"inetnum","value":"192.0.2.0/25"},{"key":"netname","value":"CHILD"}]]}}`))
 		}))
 		country, name, descr := queryRIPEStatWHOIS(context.Background(), &http.Client{Transport: tr}, "192.0.2.1")
 		if country != "US" || name != "CHILD" || descr != "Parent range" {

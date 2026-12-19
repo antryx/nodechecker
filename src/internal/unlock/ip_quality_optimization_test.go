@@ -683,7 +683,7 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 				mu.Unlock()
 				_, _ = io.WriteString(w, `{"ip":"`+target+`","country":"FI","org":"AS212238 Datacamp Limited"}`)
 			case "stat.ripe.net":
-				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"country","value":"FI"}]]}}`)
+				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"inetnum","value":"203.0.113.0 - 203.0.113.255"},{"key":"country","value":"FI"}]]}}`)
 			default:
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}
