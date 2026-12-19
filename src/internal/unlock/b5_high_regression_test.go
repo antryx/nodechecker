@@ -224,6 +224,35 @@ func TestB5IPProfileTimeoutIsNotCachedAndIsRetried(t *testing.T) {
 	}
 }
 
+func TestB5ChatGPTTraceRejectsForeignRedirect(t *testing.T) {
+	routes := chatGPTOKRoutes()
+	routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{
+		code: http.StatusFound,
+		headers: map[string]string{
+			"Location": "https://foreign.example/trace",
+		},
+	}
+	routes["foreign.example/trace"] = chatGPTRoute{code: http.StatusOK, body: "loc=US\n"}
+	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
+	defer cleanup()
+
+	loc, err := env.getChatGPTTrace(context.Background())
+	if err == nil || loc != "" {
+		t.Fatalf("foreign trace response was accepted: loc=%q err=%v", loc, err)
+	}
+	if env.chatGPTLoc != "" {
+		t.Fatalf("foreign trace response was cached as official region: %q", env.chatGPTLoc)
+	}
+
+	// A later official response must be able to retry instead of being hidden
+	// by the rejected redirect.
+	routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: http.StatusOK, body: "loc=DE\n"}
+	loc, err = env.getChatGPTTrace(context.Background())
+	if err != nil || loc != "DE" {
+		t.Fatalf("official retry failed: loc=%q err=%v", loc, err)
+	}
+}
+
 func TestB5ClaudeChallengeDoesNotWashRestrictedRegion(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

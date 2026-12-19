@@ -540,7 +540,7 @@ func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
 		e.chatGPTMu.Unlock()
 
 		cli := e.NewClient(3)
-		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://chatgpt.com/cdn-cgi/trace", nil, nil, 16*1024)
+		code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://chatgpt.com/cdn-cgi/trace", nil, nil, 16*1024)
 		loc := ""
 		var traceErr error
 		switch {
@@ -548,6 +548,8 @@ func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
 			traceErr = err
 		case code != http.StatusOK:
 			traceErr = fmt.Errorf("ChatGPT 服务边缘 trace HTTP %d", code)
+		case !isChatGPTTraceResponseURL(finalURL):
+			traceErr = fmt.Errorf("ChatGPT 服务边缘 trace 重定向到非预期主机")
 		default:
 			loc = parseCFTraceLoc(body)
 			if !validOpenAIRegion(loc) {
@@ -908,6 +910,19 @@ func parseCFTraceLoc(body []byte) string {
 		}
 	}
 	return ""
+}
+
+// isChatGPTTraceResponseURL ensures that a redirect cannot turn an arbitrary
+// response into Cloudflare region evidence for chatgpt.com.
+func isChatGPTTraceResponseURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.User != nil {
+		return false
+	}
+	port := u.Port()
+	return strings.EqualFold(u.Scheme, "https") &&
+		strings.EqualFold(u.Hostname(), "chatgpt.com") &&
+		(port == "" || port == "443")
 }
 
 // orNone 与 orDash 为结构化诊断字段提供稳定占位符；媒体检测器共用。
