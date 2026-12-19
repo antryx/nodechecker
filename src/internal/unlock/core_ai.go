@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -582,11 +583,13 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	if docCode == http.StatusForbidden || hasChatGPTChallenge(docChallengeText) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页被验证或风控拦截（HTTP %d）", code, docCode)}
 	}
+	if docTruncated {
+		// A truncated application shell is not a complete document-only
+		// proof. Check truncation before accepting shellOK.
+		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核响应超过读取上限被截断: %w", code, io.ErrUnexpectedEOF)}
+	}
 	if shell {
 		return chatGPTWebEvidence{shellOK: true, reason: "document_only"}
-	}
-	if docTruncated {
-		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核响应超过读取上限被截断", code)}
 	}
 	return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核 HTTP %d，未完成网页风控核验", code, docCode)}
 }

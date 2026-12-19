@@ -2,6 +2,7 @@ package unlock
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -131,6 +132,23 @@ func TestB5ChatGPTAppShellDoesNotHideVisibleChallenge(t *testing.T) {
 				t.Fatalf("visible challenge was hidden by the app shell: %+v", got)
 			}
 		})
+	}
+}
+
+func TestB5ChatGPTTruncatedHomeShellIsNotDocumentOnly(t *testing.T) {
+	routes := chatGPTOKRoutes()
+	routes["chatgpt.com/api/auth/session"] = chatGPTRoute{code: http.StatusNotFound, body: `Not Found`}
+	routes["chatgpt.com/"] = chatGPTRoute{
+		code: http.StatusOK,
+		body: `<html><head><title>ChatGPT</title><script src="https://cdn.oaistatic.com/app.js"></script></head><body><div id="root"></div>` +
+			strings.Repeat(" ", 768*1024),
+	}
+	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
+	defer cleanup()
+
+	got := env.assessChatGPTWeb(context.Background())
+	if got.shellOK || got.passed || got.reason != "session_unverified" || !errors.Is(got.err, io.ErrUnexpectedEOF) {
+		t.Fatalf("truncated home shell was accepted as complete evidence: %+v", got)
 	}
 }
 
