@@ -67,8 +67,8 @@ type Result struct {
 	// TimedOut 整体预算耗尽或被取消，剩余域名未处理。
 	TimedOut bool
 
-	// untrustedHints 在仅配置 DoH/DoT（无明文 IP DNS）时置 true：
-	// 预检仅依赖系统 DNS，与 Mihomo 解析来源不一致，不应抑制 tester 的备用探测。
+	// untrustedHints 在配置包含 DoH/DoT 或无效 DNS 条目时置 true：
+	// 预检不能用系统 DNS 覆盖正式拨号的解析选择，也不应抑制 tester 的备用探测。
 	untrustedHints bool
 }
 
@@ -215,7 +215,7 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 	targets, skipped := collectTargets(entries)
 	res := Result{
 		Skipped:        skipped,
-		untrustedHints: hasOnlyNonPlainDNS(opt.DNSServers),
+		untrustedHints: !hasOnlyPlainDNS(opt.DNSServers),
 	}
 	if len(targets) == 0 {
 		return res
@@ -296,12 +296,13 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 	return res
 }
 
-func hasOnlyNonPlainDNS(dnsServers []string) bool {
-	if len(dnsServers) == 0 {
-		return false
-	}
+// hasOnlyPlainDNS reports whether every configured upstream is a plain IP
+// DNS server. Mihomo rejects the whole list when any entry is invalid, and
+// DoH/DoT-only lists do not provide a trusted plain-DNS answer to pin. In
+// either case, system lookup results must not replace the dialer's choice.
+func hasOnlyPlainDNS(dnsServers []string) bool {
 	for _, s := range dnsServers {
-		if _, ok := plainDNSAddr(s); ok {
+		if _, ok := plainDNSAddr(s); !ok {
 			return false
 		}
 	}
