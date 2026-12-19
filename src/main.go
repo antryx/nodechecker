@@ -560,6 +560,8 @@ func deadReasonBucket(r tester.NodeReport) string {
 	}
 	msg := r.ErrorMsg
 	switch {
+	case strings.Contains(msg, "IPv6 入口"):
+		return "IPv6禁用"
 	case strings.Contains(msg, "认证失败"):
 		return "认证失败"
 	case strings.Contains(msg, "超时"):

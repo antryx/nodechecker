@@ -112,7 +112,9 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				entries, err := loadFromRemoteURL(t.url, cfg, budget.fetcher(cfg))
 				if err != nil {
 					g.Err = redact.Text(err.Error())
-					subWarns[t.idx] = fmt.Sprintf("订阅「%s」拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
+					// 不要给 URL 外包方括号/引号：main.go 打印前还会再跑一次 redact.Text，
+					// 紧贴 URL 的标点会被 URL 正则一并匹配、再被 URL() 吃掉，导致后半句丢失。
+					subWarns[t.idx] = fmt.Sprintf("订阅 %s 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
 					subGroups[t.idx] = g
 					return
 				}
