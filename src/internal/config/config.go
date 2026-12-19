@@ -256,6 +256,10 @@ const MaxNodeTimeoutSec = int(math.MaxInt64 / int64(time.Second))
 // MaxSpeedTimeoutSec 是 speedtest.timeout_sec 在 64 位时长换算下不溢出的最大正秒数。
 const MaxSpeedTimeoutSec = MaxNodeTimeoutSec
 
+// MaxUnlockRetries 同时保证 retries+1 和最大随机退避（i*250ms + 最多 249ms）不溢出 int64。
+// 校验会明确拒绝更大的值；运行时归一化是直接调用方的第二道边界。
+const MaxUnlockRetries int64 = (int64(math.MaxInt64) - int64(249*time.Millisecond)) / int64(250*time.Millisecond)
+
 // MaxSpeedDownloadMB 是 speedtest.download_mb 换算为字节时不溢出的最大正 MB 数。
 const MaxSpeedDownloadMB = int(math.MaxInt64 / (1024 * 1024))
 

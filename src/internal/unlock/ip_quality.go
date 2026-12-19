@@ -554,6 +554,12 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 	}
 }
 
+// validIPPureFraudScore is the single range contract for collection, risk
+// classification and optional numeric export. Invalid values remain unknown.
+func validIPPureFraudScore(score int) bool {
+	return score >= 0 && score <= 100
+}
+
 // cacheableNodeIPProfile admits a completed observation to this SharedEnv.
 // Unlike the process-wide cache, partial diagnoses and source conflicts are
 // useful to the other columns of the same node and must not trigger a refetch
@@ -571,7 +577,7 @@ func cacheableIPProfile(p *IPProfile) bool {
 		return false
 	}
 	hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.HasPrefixOverview ||
-		p.FraudScore >= 0 || p.HasScamalytics || p.HasStopForumSpam || p.HasTorList || isPublicDNSIP(p.IP)
+		validIPPureFraudScore(p.FraudScore) || p.HasScamalytics || p.HasStopForumSpam || p.HasTorList || isPublicDNSIP(p.IP)
 	if !hasAnySource {
 		return false
 	}
@@ -684,7 +690,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		if org := strings.TrimSpace(res.ASOrg); org != "" && asOrgPriority < 3 {
 			p.ASOrg, asOrgPriority = org, 3
 		}
-		if res.FraudScore != nil && *res.FraudScore >= 0 {
+		if res.FraudScore != nil && validIPPureFraudScore(*res.FraudScore) {
 			p.FraudScore = *res.FraudScore
 		}
 		if res.IsResidential != nil {
@@ -1068,7 +1074,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	wg2.Wait()
 	p.transportAborted = aborted.Load()
 
-	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && !p.HasPrefixOverview && p.FraudScore < 0 && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !isPublicDNSIP(p.IP) {
+	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && !p.HasPrefixOverview && !validIPPureFraudScore(p.FraudScore) && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !isPublicDNSIP(p.IP) {
 		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
 		p.Attribution = "-"
 		p.PrimaryType = "-"
@@ -1104,7 +1110,7 @@ func noteIPAPICooldown(exitIP string, ttlSec int) {
 }
 
 func exitCooldownActive(m *sync.Map, count *atomic.Int64, exitIP string) bool {
-	exitIP = strings.TrimSpace(exitIP)
+	exitIP = normalizeIPCacheKey(exitIP)
 	if exitIP == "" {
 		return false
 	}
@@ -1123,7 +1129,7 @@ func exitCooldownActive(m *sync.Map, count *atomic.Int64, exitIP string) bool {
 }
 
 func noteExitCooldown(m *sync.Map, count *atomic.Int64, exitIP string, ttlSec, maxSec int) {
-	exitIP = strings.TrimSpace(exitIP)
+	exitIP = normalizeIPCacheKey(exitIP)
 	if exitIP == "" {
 		return
 	}
@@ -1193,13 +1199,19 @@ func fetchIPAPI(ctx context.Context, cli *http.Client, targetURL string) (int, h
 	return resp.StatusCode, resp.Header, body, nil
 }
 
-// whoisCacheKey 仅合并同一 IP：登记子分配可能小于 IPv4 /24 或 IPv6 /48。
-func whoisCacheKey(ip string) string {
+// normalizeIPCacheKey merges IPv4 and IPv4-mapped IPv6 spellings while
+// rejecting invalid input instead of letting it become an independent key.
+func normalizeIPCacheKey(ip string) string {
 	addr, err := netip.ParseAddr(strings.TrimSpace(ip))
 	if err != nil {
 		return ""
 	}
 	return addr.Unmap().String()
+}
+
+// whoisCacheKey 仅合并同一 IP：登记子分配可能小于 IPv4 /24 或 IPv6 /48。
+func whoisCacheKey(ip string) string {
+	return normalizeIPCacheKey(ip)
 }
 
 func isProdProxyClient(cli *http.Client) bool {
@@ -1677,7 +1689,6 @@ func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (count
 		hasCountry              bool
 	}
 	var latestRange, latestWithCountry whoisRecord
-	var fallbackCountry string
 	for _, group := range res.Data.Records {
 		isInetRange := false
 		var rec whoisRecord
@@ -1693,9 +1704,6 @@ func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (count
 					if !rec.hasCountry {
 						rec.country = up
 						rec.hasCountry = true
-					}
-					if fallbackCountry == "" {
-						fallbackCountry = up
 					}
 				}
 			case "netname":
@@ -1728,9 +1736,6 @@ func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (count
 		if chosen.descr == "" {
 			chosen.descr = latestWithCountry.descr
 		}
-	}
-	if chosen.country == "" {
-		chosen.country = fallbackCountry
 	}
 	return chosen.country, chosen.netname, chosen.descr
 }
@@ -1854,7 +1859,10 @@ func EvaluateCleanIPModel(p *IPProfile) {
 	// -------------------------------------------------------------------------
 	// 第四步：拆分匿名属性与滥用信号（互不污染：欺诈分绝不推导代理，泛化「代理」不进新匿名列）
 	// -------------------------------------------------------------------------
-	ippureFraud := p.FraudScore
+	ippureFraud := -1
+	if validIPPureFraudScore(p.FraudScore) {
+		ippureFraud = p.FraudScore
+	}
 	scamFraud := -1
 	if p.HasScamalytics && p.ScamalyticsScore >= 0 && p.ScamalyticsScore <= 100 {
 		scamFraud = p.ScamalyticsScore
@@ -2144,7 +2152,7 @@ func riskCoverageCounts(p *IPProfile) (valid, total, general int) {
 	if addr, err := netip.ParseAddr(strings.TrimSpace(p.IP)); err == nil {
 		isIPv6 = addr.Unmap().Is6()
 	}
-	hasPure := p.FraudScore >= 0
+	hasPure := validIPPureFraudScore(p.FraudScore)
 	hasScam := p.HasScamalytics && p.ScamalyticsScore >= 0 && p.ScamalyticsScore <= 100
 	hasAPI := p.HasIPAPIRisk
 	hasSFS := p.HasStopForumSpam
@@ -2190,7 +2198,7 @@ func detectIPAnon(ctx context.Context, env *SharedEnv) Result {
 	if profileUnavailable(prof) {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
-	_, ev := riskEvidence(prof)
+	ev := riskEvidence(prof)
 	_, _, general := riskCoverageCounts(prof)
 	val := prof.AnonLabel
 	if val == "" {
@@ -2232,7 +2240,7 @@ func detectIPAbuse(ctx context.Context, env *SharedEnv) Result {
 	if profileUnavailable(prof) {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
-	_, ev := riskEvidence(prof)
+	ev := riskEvidence(prof)
 	_, _, general := riskCoverageCounts(prof)
 	val := prof.AbuseLabel
 	if val == "" {
@@ -2247,8 +2255,8 @@ func detectIPAbuse(ctx context.Context, env *SharedEnv) Result {
 		return Result{RawValue: val, Reason: "abuse_signal", Evidence: ev}
 	case "无":
 		if isInfraProfile(prof) {
-			hasAny := prof.FraudScore >= 0 || (prof.HasScamalytics && prof.ScamalyticsScore >= 0 && prof.ScamalyticsScore <= 100) || prof.HasIPAPIRisk || prof.HasStopForumSpam
-			hasFlagged := prof.FraudScore >= 85 || (prof.HasScamalytics && prof.ScamalyticsScore >= 85) || (prof.HasStopForumSpam && prof.SFSAppears && prof.SFSFrequency >= 3) || prof.RawProxy
+			hasAny := validIPPureFraudScore(prof.FraudScore) || (prof.HasScamalytics && prof.ScamalyticsScore >= 0 && prof.ScamalyticsScore <= 100) || prof.HasIPAPIRisk || prof.HasStopForumSpam
+			hasFlagged := (validIPPureFraudScore(prof.FraudScore) && prof.FraudScore >= 85) || (prof.HasScamalytics && prof.ScamalyticsScore >= 85) || (prof.HasStopForumSpam && prof.SFSAppears && prof.SFSFrequency >= 3) || prof.RawProxy
 			if hasFlagged || !hasAny {
 				return Result{RawValue: "无", Reason: "infra_exempt", Evidence: "基础设施单列（未叠加滥用标签）: " + ev}
 			}
@@ -2276,13 +2284,13 @@ func detectIPCoverage(ctx context.Context, env *SharedEnv) Result {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
 	valid, total, _ := riskCoverageCounts(prof)
-	_, ev := riskEvidence(prof)
+	ev := riskEvidence(prof)
 	return Result{RawValue: fmt.Sprintf("%d/%d源", valid, total), Evidence: ev}
 }
 
 func detectIPPureScore(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
-	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" || prof.FraudScore < 0 {
+	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" || !validIPPureFraudScore(prof.FraudScore) {
 		return Result{RawValue: "", AllowEmpty: true}
 	}
 	return Result{RawValue: strconv.Itoa(prof.FraudScore), AllowEmpty: true, Evidence: fmt.Sprintf("ippure(fraud=%d)", prof.FraudScore)}
@@ -2325,14 +2333,13 @@ func detectIPASN(ctx context.Context, env *SharedEnv) Result {
 	}
 }
 
-// riskEvidence 返回是否存在正面风险字段或基础设施依据，以及可读的分源证据与计票摘要（供 -debug trace 审计）。
-// 只有通用风险源（ippure / scamalytics / ip-api / stopforumspam）、torlist 命中或基础设施归属才能确认状态；
-// 单独的 torlist(hit=false) 不足以证明「无代理/无滥用」，仍返回 false 保持「-」。
-func riskEvidence(p *IPProfile) (bool, string) {
+// riskEvidence 返回可读的分源证据与计票摘要（供 -debug trace 审计）。
+// 单独的 torlist(hit=false) 不足以证明「无代理/无滥用」；调用方仍需保留自己的保守缺项处理。
+func riskEvidence(p *IPProfile) string {
 	var parts []string
 	generalSources := 0
 	flagged := 0
-	if p.FraudScore >= 0 {
+	if validIPPureFraudScore(p.FraudScore) {
 		parts = append(parts, fmt.Sprintf("ippure(fraud=%d)", p.FraudScore))
 		generalSources++
 		if p.FraudScore >= 75 {
@@ -2372,7 +2379,6 @@ func riskEvidence(p *IPProfile) (bool, string) {
 			flagged++
 		}
 	}
-	isInfra := isInfraProfile(p)
 	if p.PrimaryType == TypeCDN {
 		parts = append(parts, "infra(CDN)")
 	} else if p.PrimaryType == TypePublicDNS {
@@ -2386,8 +2392,5 @@ func riskEvidence(p *IPProfile) (bool, string) {
 	if totalSources > 0 {
 		summary += fmt.Sprintf(" | sources=%d, flagged=%d", totalSources, flagged)
 	}
-	if generalSources == 0 && !torHit && !isInfra {
-		return false, summary
-	}
-	return true, summary
+	return summary
 }

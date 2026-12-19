@@ -24,18 +24,19 @@ func localEnv(t *testing.T, status int, body string) (*SharedEnv, func()) {
 
 func TestNetflixLateErrorAndTruncation(t *testing.T) {
 	cases := []struct {
-		name          string
-		first, second string
-		status        int
-		want          Status
-		note          string
+		name                  string
+		first, second         string
+		status                int
+		want                  Status
+		note                  string
+		firstCode, secondCode string
 	}{
-		{"late non-original error and available second", strings.Repeat("x", 377107) + "Oh no!", netflixTestTitleHTML("__ID__"), 200, StatusUnlocked, ""},
-		{"late errors on both", strings.Repeat("x", 377107) + "Oh no!", strings.Repeat("x", 400000) + "Oh no!", 200, StatusError, ""},
-		{"truncated unknown", strings.Repeat("x", 2*1024*1024+1), "unknown", 200, StatusError, ""},
-		{"empty body unknown", "", "unknown", 200, StatusError, ""},
-		{"http 429 unknown", "rate limited", netflixTestTitleHTML("__ID__"), 429, StatusError, ""},
-		{"normal available", netflixTestTitleHTML("__ID__"), netflixTestTitleHTML("__ID__"), 200, StatusUnlocked, ""},
+		{"late non-original error and available second", strings.Repeat("x", 377107) + "Oh no!", netflixTestTitleHTML("__ID__"), 200, StatusUnlocked, "", "oh_no", "ok_meta"},
+		{"late errors on both", strings.Repeat("x", 377107) + "Oh no!", strings.Repeat("x", 400000) + "Oh no!", 200, StatusError, "", "oh_no", "oh_no"},
+		{"truncated unknown", strings.Repeat("x", maxNetflixBody+1), "unknown", 200, StatusError, "", "truncated", "no_og"},
+		{"empty body unknown", "", "unknown", 200, StatusError, "", "empty", "no_og"},
+		{"http 429 unknown", "rate limited", netflixTestTitleHTML("__ID__"), 429, StatusError, "", "rate_limited", "rate_limited"},
+		{"normal available", netflixTestTitleHTML("__ID__"), netflixTestTitleHTML("__ID__"), 200, StatusUnlocked, "", "ok_meta", "ok_meta"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,6 +61,15 @@ func TestNetflixLateErrorAndTruncation(t *testing.T) {
 			r := detectNetflix(ctx, env)
 			if r.Status != tc.want || r.Note != tc.note {
 				t.Fatalf("got %+v; want status %v note %q", r, tc.want, tc.note)
+			}
+			for _, probeCase := range []struct {
+				id   string
+				want string
+			}{{"70143836", tc.firstCode}, {"81040344", tc.secondCode}} {
+				p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id: probeCase.id, kind: netflixLicensedTitle})
+				if p.code != probeCase.want {
+					t.Fatalf("title %s code=%q status=%d err=%v, want %q", probeCase.id, p.code, p.status, p.err, probeCase.want)
+				}
 			}
 		})
 	}
@@ -124,8 +134,8 @@ func TestChatGPTWebRequiresRestrictionEvidence(t *testing.T) {
 	}
 }
 
-// TestCustomRedirectClientsRespectContextTimeout 校验自定义重定向客户端尊重 ctx 与 10s 硬上限：
-// 先用 50ms 短 ctx 验证会立刻放弃，再用 13s ctx 验证真实耗时落在 [10.2s, 13s) 区间（服务端故意睡 10.5s）。
+// TestCustomRedirectClientsRespectContextTimeout 校验自定义重定向客户端只受 ctx 时限，不设内部总超时：
+// 先用 50ms 短 ctx 验证会立刻放弃，再用 13s ctx 验证 10.5s 的响应不会被先前的 10s 硬上限截断。
 func TestCustomRedirectClientsRespectContextTimeout(t *testing.T) {
 	t.Run("Gemini", func(t *testing.T) {
 		t.Parallel()

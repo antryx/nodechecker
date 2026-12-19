@@ -582,6 +582,8 @@ func TestUncertainCategoryNormalization(t *testing.T) {
 		{Result{Status: StatusLocked}, ""},
 		{Result{Status: StatusSkipped, Err: context.Canceled}, ""},
 		{Result{Status: StatusError, RawValue: "未知"}, "证据不足"},
+		{Result{Status: StatusError, RawValue: "未核全", Reason: "risk_partial"}, "证据不足"},
+		{Result{Status: StatusError, RawValue: "无"}, ""},
 		{Result{Status: StatusError, RawValue: "-", Err: errIPIntelUnavailable}, "请求失败"},
 		{Result{Status: StatusError, Err: context.DeadlineExceeded}, "超时"},
 		{Result{Status: StatusError, Reason: "forbidden_ambiguous"}, "风控"},

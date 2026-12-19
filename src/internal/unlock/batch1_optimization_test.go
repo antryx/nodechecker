@@ -129,8 +129,8 @@ func TestRunAllTracedRiskFailureDoesNotRefetchPerColumn(t *testing.T) {
 	}
 }
 
-func TestNetflixWindowNeedsScanSkipsLargePositiveChunks(t *testing.T) {
-	if netflixWindowNeedsScan(`<head></head><div data-uia="episodes">isplayable og:video remind-me isupcoming`, minNetflixPositiveScan+4096) {
+func TestNetflixWindowNeedsScanSkipsPositiveChunks(t *testing.T) {
+	if netflixWindowNeedsScan(`<head></head><div data-uia="episodes">isplayable og:video remind-me isupcoming`) {
 		t.Fatal("positive-only chunk past minNetflixPositiveScan must not trigger full-buffer rescan")
 	}
 	for _, tok := range []string{
@@ -144,7 +144,7 @@ func TestNetflixWindowNeedsScanSkipsLargePositiveChunks(t *testing.T) {
 		"not available in your current region",
 		"netflix error",
 	} {
-		if !netflixWindowNeedsScan("prefix "+tok+" suffix", 1024) {
+		if !netflixWindowNeedsScan("prefix "+tok+" suffix") {
 			t.Errorf("expected token %q to trigger scan", tok)
 		}
 	}

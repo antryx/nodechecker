@@ -225,7 +225,7 @@ func TestNewCarrierASNClassifiedAsResidential(t *testing.T) {
 			ASN: c.asn, ASOrg: c.isp, ISPName: c.isp, OrgName: c.isp,
 			ReverseDNS: "static-1-2-3-4.example.net", // 无家宽关键词，靠 ASN 判定
 			HasIPPure:  true, HasIPAPI: true, HasWHOIS: true,
-			RawRes: true, FraudScore: 0,
+			FraudScore: 0,
 		}
 		EvaluateCleanIPModel(&p)
 		card := cleanIPCard(&p)
@@ -235,6 +235,20 @@ func TestNewCarrierASNClassifiedAsResidential(t *testing.T) {
 		if strings.Contains(card, "CDN") {
 			t.Errorf("AS%d (%s) 不应判为 CDN，实际 %q", c.asn, c.isp, card)
 		}
+	}
+
+	const unregisteredASN = 4230000
+	if knownCarrierISPASNs[unregisteredASN] {
+		t.Fatalf("negative-control ASN %d is unexpectedly registered as carrier", unregisteredASN)
+	}
+	negative := IPProfile{
+		IP: "1.2.3.4", LandingCountry: "AU", WHOISCountry: "AU",
+		ASN: unregisteredASN, ASOrg: "Example Network", ISPName: "Example Network", OrgName: "Example Network",
+		ReverseDNS: "static-1-2-3-4.example.net", HasIPAPI: true, HasWHOIS: true, FraudScore: 0,
+	}
+	EvaluateCleanIPModel(&negative)
+	if negative.PrimaryType == TypeResidential {
+		t.Fatalf("unregistered ASN became residential without other positive evidence: %+v", negative)
 	}
 }
 

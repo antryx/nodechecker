@@ -180,6 +180,14 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[错误] inputs.sub_timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒）\n", cfg.Inputs.SubTimeoutSec, config.MaxNodeTimeoutSec)
 		os.Exit(1)
 	}
+	if cfg.Unlock.TimeoutSec > config.MaxNodeTimeoutSec {
+		fmt.Fprintf(os.Stderr, "[错误] unlock.timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒）\n", cfg.Unlock.TimeoutSec, config.MaxNodeTimeoutSec)
+		os.Exit(1)
+	}
+	if int64(cfg.Unlock.Retries) > config.MaxUnlockRetries {
+		fmt.Fprintf(os.Stderr, "[错误] unlock.retries (%d) 超出安全退避范围（最大 %d）\n", cfg.Unlock.Retries, config.MaxUnlockRetries)
+		os.Exit(1)
+	}
 	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 
 	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常

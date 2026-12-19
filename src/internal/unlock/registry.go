@@ -19,6 +19,8 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/biter777/countries"
+
+	"github.com/antryx/nodechecker/internal/config"
 )
 
 // Status 解锁检测状态
@@ -108,7 +110,7 @@ func (r Result) csvViewerRegion() string {
 // 供 -debug 诊断日志区分「证据不足」与「传输失败、已取消」，避免把网络抖动误判成锁区。
 func (r Result) Outcome() string {
 	if r.RawValue != "" {
-		if r.RawValue == "-" || r.RawValue == "未知" {
+		if r.RawValue == "-" || r.RawValue == "未知" || r.RawValue == "未核全" {
 			return "unknown"
 		}
 		return "observed"
@@ -138,7 +140,7 @@ func (r Result) UncertainCategory() string {
 	if r.Status == StatusUnlocked || r.Status == StatusLocked || r.Status == StatusSkipped {
 		return ""
 	}
-	if r.RawValue != "" && r.RawValue != "-" && r.RawValue != "未知" {
+	if r.RawValue != "" && r.RawValue != "-" && r.RawValue != "未知" && r.RawValue != "未核全" {
 		return ""
 	}
 	if errors.Is(r.Err, context.Canceled) {
@@ -601,7 +603,10 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	}
 	if timeoutSec <= 0 {
 		timeoutSec = 10
+	} else if timeoutSec > config.MaxNodeTimeoutSec {
+		timeoutSec = config.MaxNodeTimeoutSec
 	}
+	retries = normalizeUnlockRetries(retries)
 
 	sem := make(chan struct{}, concurrent)
 	var mu sync.Mutex
@@ -735,28 +740,60 @@ func detectSafely(ctx context.Context, def PlatformDef, env *SharedEnv, timeout 
 // 对快失败（ECONNRESET/EOF）仍保留完整 retries 预算。
 const maxTimeoutRetries = 1
 
+func normalizeUnlockRetries(retries int) int {
+	if retries < 0 {
+		return 0
+	}
+	maxRetries := config.MaxUnlockRetries
+	if int64(retries) > maxRetries {
+		return int(maxRetries)
+	}
+	return retries
+}
+
+func markRetryCancelled(last Result) Result {
+	const note = "重试未开始：父级已取消"
+	if last.Note == "" {
+		last.Note = note
+	} else if !strings.Contains(last.Note, note) {
+		last.Note += "；" + note
+	}
+	return last
+}
+
 func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) Result {
 	var last Result
+	retries = normalizeUnlockRetries(retries)
 	attempts := max(retries+1, 1)
 	timeoutRetries := 0
 
 	for i := range attempts {
 		if err := parentCtx.Err(); err != nil {
+			if i > 0 && last.Err != nil {
+				return markRetryCancelled(last)
+			}
 			return Result{Status: StatusSkipped, Err: err}
 		}
 		if i > 0 {
-			backoff := time.Duration(i*250)*time.Millisecond + time.Duration(rand.IntN(250))*time.Millisecond
+			backoff := time.Duration(i)*250*time.Millisecond + time.Duration(rand.IntN(250))*time.Millisecond
 			select {
 			case <-parentCtx.Done():
+				if last.Err != nil {
+					return markRetryCancelled(last)
+				}
 				return Result{Status: StatusSkipped, Err: parentCtx.Err()}
 			case <-time.After(backoff):
 			}
 		}
 
-		attemptCtx, cancel := context.WithTimeout(parentCtx, timeout)
-		res := def.Detect(attemptCtx, env)
-		attemptExpired := attemptCtx.Err() == context.DeadlineExceeded && parentCtx.Err() == nil
-		cancel()
+		var res Result
+		var attemptExpired bool
+		func() {
+			attemptCtx, cancel := context.WithTimeout(parentCtx, timeout)
+			defer cancel()
+			res = def.Detect(attemptCtx, env)
+			attemptExpired = attemptCtx.Err() == context.DeadlineExceeded && parentCtx.Err() == nil
+		}()
 
 		if res.Status != StatusUnlocked && res.Status != StatusLocked && res.Status != StatusSkipped &&
 			(res.RawValue == "" || res.RawValue == "-" || res.RawValue == "未知") {
@@ -912,17 +949,28 @@ func parseCFTraceLoc(body []byte) string {
 	return ""
 }
 
-// isChatGPTTraceResponseURL ensures that a redirect cannot turn an arbitrary
-// response into Cloudflare region evidence for chatgpt.com.
-func isChatGPTTraceResponseURL(raw string) bool {
+// isExpectedHTTPSResponseURL ensures that a redirect cannot turn an arbitrary
+// response into evidence for a different origin. Userinfo and non-default ports
+// are rejected as well, so lookalike hosts cannot impersonate the endpoint.
+func isExpectedHTTPSResponseURL(raw, hostname string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u == nil || u.User != nil {
 		return false
 	}
 	port := u.Port()
 	return strings.EqualFold(u.Scheme, "https") &&
-		strings.EqualFold(u.Hostname(), "chatgpt.com") &&
+		strings.EqualFold(u.Hostname(), hostname) &&
 		(port == "" || port == "443")
+}
+
+// isChatGPTTraceResponseURL ensures that a redirect cannot turn an arbitrary
+// response into Cloudflare region evidence for chatgpt.com.
+func isChatGPTTraceResponseURL(raw string) bool {
+	return isExpectedHTTPSResponseURL(raw, "chatgpt.com")
+}
+
+func isChatGPTComplianceResponseURL(raw string) bool {
+	return isExpectedHTTPSResponseURL(raw, "api.openai.com")
 }
 
 // orNone 与 orDash 为结构化诊断字段提供稳定占位符；媒体检测器共用。

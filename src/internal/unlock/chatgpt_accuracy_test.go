@@ -373,12 +373,21 @@ func TestChatGPTWebChallengeNotRetriedByDetectWithRetry(t *testing.T) {
 	}, nil)
 	defer cleanup()
 	def, _ := GetPlatform("chatgpt_web")
+	originalDetect := def.Detect
+	var detectCalls atomic.Int32
+	def.Detect = func(ctx context.Context, detectEnv *SharedEnv) Result {
+		detectCalls.Add(1)
+		return originalDetect(ctx, detectEnv)
+	}
 	got := detectWithRetry(context.Background(), def, env, 2*time.Second, 2)
 	if got.Status != StatusError || got.Reason != "challenge" || got.UncertainCategory() != "风控" {
 		t.Fatalf("unexpected challenge result: %+v", got)
 	}
+	if n := detectCalls.Load(); n != 1 {
+		t.Fatalf("challenge must not enter a second Detect attempt: calls=%d", n)
+	}
 	if n := sessionCalls.Load(); n != 1 {
-		t.Fatalf("challenge must not burn retries: calls=%d", n)
+		t.Fatalf("challenge must also make only one network request: calls=%d", n)
 	}
 }
 

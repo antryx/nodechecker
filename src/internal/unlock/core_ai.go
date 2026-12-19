@@ -148,21 +148,25 @@ func (e *SharedEnv) assessChatGPTRegion(ctx context.Context) chatGPTRegionEviden
 
 func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidence {
 	type complianceResp struct {
-		code int
-		hdr  http.Header
-		body []byte
-		err  error
+		code     int
+		hdr      http.Header
+		body     []byte
+		finalURL string
+		err      error
 	}
 	ch := make(chan complianceResp, 1)
 	goSafeSend(ch, complianceResp{err: fmt.Errorf("合规探测异常")}, func() complianceResp {
 		cli := e.NewClient(3)
-		code, hdr, body, _, err := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
-		return complianceResp{code: code, hdr: hdr, body: body, err: err}
+		code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
+		return complianceResp{code: code, hdr: hdr, body: body, finalURL: finalURL, err: err}
 	})
 	traceRegion, traceErr := e.getChatGPTTrace(ctx)
 	resp := <-ch
 	if resp.err != nil {
 		return chatGPTRegionEvidence{reason: "request_error", err: resp.err}
+	}
+	if !isChatGPTComplianceResponseURL(resp.finalURL) {
+		return chatGPTRegionEvidence{reason: "foreign_redirect", err: fmt.Errorf("ChatGPT 合规接口重定向到非预期主机")}
 	}
 
 	lower := strings.ToLower(string(resp.body))

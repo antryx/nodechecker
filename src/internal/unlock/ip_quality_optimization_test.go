@@ -93,6 +93,41 @@ func TestScamalyticsSeparatedFromIPPure(t *testing.T) {
 			t.Fatalf("expected -1 for out-of-range score, got %d", got)
 		}
 	})
+
+	t.Run("ippure_out_of_range_ignored_at_collection_and_export", func(t *testing.T) {
+		const ip = "198.51.100.104"
+		ipProfileCache.Delete(ip + "|US")
+		resetTorExitListCache()
+		t.Cleanup(func() {
+			ipProfileCache.Delete(ip + "|US")
+			resetTorExitListCache()
+		})
+		tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Host {
+			case "my.ippure.com":
+				_, _ = io.WriteString(w, `{"ip":"`+ip+`","countryCode":"US","fraudScore":101,"isResidential":false}`)
+			case "stat.ripe.net":
+				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"inetnum","value":"192.0.2.0/24"},{"key":"country","value":"US"}]]}}`)
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}))
+		env := &SharedEnv{BaseTransport: tr, LandingIP: ip, LandingCountry: "US", IPApiURL: "off", IPHTTPSURL: "off"}
+		p := env.buildIPProfile(context.Background())
+		if p.FraudScore != -1 {
+			t.Fatalf("out-of-range IPPure score was retained: %+v", p)
+		}
+		res := detectIPPureScore(context.Background(), &SharedEnv{ipProfileData: p})
+		if !res.AllowEmpty || res.RawValue != "" || strings.Contains(res.Evidence, "ippure(") {
+			t.Fatalf("out-of-range IPPure score reached export: %+v", res)
+		}
+
+		manual := &IPProfile{IP: ip, Attribution: AttrNative, FraudScore: 101}
+		res = detectIPPureScore(context.Background(), &SharedEnv{ipProfileData: manual})
+		if !res.AllowEmpty || res.RawValue != "" {
+			t.Fatalf("export accepted an invalid manually constructed score: %+v", res)
+		}
+	})
 }
 
 func TestRiskBadgeCorroborationAndAbuseSemantics(t *testing.T) {

@@ -271,6 +271,25 @@ func TestB5ChatGPTTraceRejectsForeignRedirect(t *testing.T) {
 	}
 }
 
+func TestB5ChatGPTComplianceRejectsForeignRedirect(t *testing.T) {
+	routes := chatGPTOKRoutes()
+	routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{
+		code: http.StatusFound,
+		headers: map[string]string{
+			"Location": "https://foreign.example/compliance",
+		},
+	}
+	routes["foreign.example/compliance"] = chatGPTRoute{code: http.StatusOK, body: `{"country":"HK"}`}
+	routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: http.StatusServiceUnavailable}
+	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
+	defer cleanup()
+
+	got := env.probeChatGPTRegion(context.Background())
+	if got.locked || got.reason != "foreign_redirect" || got.err == nil {
+		t.Fatalf("foreign compliance response was accepted as region evidence: %+v", got)
+	}
+}
+
 func TestB5ClaudeChallengeDoesNotWashRestrictedRegion(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

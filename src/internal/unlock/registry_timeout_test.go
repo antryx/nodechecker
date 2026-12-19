@@ -28,6 +28,13 @@ func TestNewClientRespectsContextTimeout(t *testing.T) {
 	// 传入重定向次数上限；实际请求时间窗由 ctx 控制。
 	// 关键：不能由客户端固定超时覆盖 ctx。
 	cli := env.NewClient(3)
+	if cli.Timeout != 0 {
+		t.Fatalf("NewClient introduced an internal total timeout: %v", cli.Timeout)
+	}
+	browserCLI := env.NewBrowserClient(3)
+	if browserCLI.Timeout != 0 {
+		t.Fatalf("NewBrowserClient introduced an internal total timeout: %v", browserCLI.Timeout)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
