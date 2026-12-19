@@ -75,9 +75,9 @@ func TestSIP008V2RayPluginExplicitTLSFalse(t *testing.T) {
 
 func TestSingBoxShadowsocksPluginUsesSIP008Semantics(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		plugin   string
-		opts     any
+		name      string
+		plugin    string
+		opts      any
 		wantError bool
 	}{
 		{name: "string options", plugin: "v2ray-plugin", opts: "tls=false;host=example.com"},
