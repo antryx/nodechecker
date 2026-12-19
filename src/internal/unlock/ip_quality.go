@@ -1595,8 +1595,9 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 		}
 		goSafe(func() {
 			var (
-				parsed  map[netip.Addr]struct{}
-				aborted bool
+				parsed     map[netip.Addr]struct{}
+				aborted    bool
+				usedShared bool
 			)
 			completed := false
 			defer func() {
@@ -1625,10 +1626,17 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 				// 若直连受限再回退到当前节点代理，且不让单节点取消污染全局失败冷却。
 				parsed, _ = fetchTorExitListDetailed(context.Background(), directTorListClient)
 				if parsed == nil {
+					usedShared = true
 					parsed, aborted = fetchTorExitListDetailed(sharedCtx, cli)
 				}
 			} else {
+				usedShared = true
 				parsed, aborted = fetchTorExitListDetailed(sharedCtx, cli)
+			}
+			if usedShared && sharedCtx.Err() != nil {
+				// Do not publish a response from a request whose owner budget
+				// has already ended, even if a custom transport returns late.
+				parsed, aborted = nil, true
 			}
 			completed = true
 		})
