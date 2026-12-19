@@ -1559,7 +1559,7 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 	if !addr.Is4() || checkIsBogon(addr.String()) {
 		return false, false
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; ; attempt++ {
 		now := time.Now()
 		torExitCache.mu.Lock()
 		if now.Before(torExitCache.expiresAt) {
@@ -1568,6 +1568,12 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 				torExitCache.mu.Unlock()
 				return true, ok
 			}
+			torExitCache.mu.Unlock()
+			return false, false
+		}
+		// The final iteration still checks the published cache above. Only
+		// then stop; otherwise a successful second attempt can be discarded.
+		if attempt >= 2 {
 			torExitCache.mu.Unlock()
 			return false, false
 		}
@@ -1592,6 +1598,28 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 				parsed  map[netip.Addr]struct{}
 				aborted bool
 			)
+			completed := false
+			defer func() {
+				torExitCache.mu.Lock()
+				if completed {
+					if len(parsed) >= torExitListMinAddrs {
+						torExitCache.loaded = true
+						torExitCache.addrs = parsed
+						torExitCache.expiresAt = time.Now().Add(torExitListTTL)
+					} else if !aborted {
+						torExitCache.loaded = false
+						torExitCache.addrs = nil
+						torExitCache.expiresAt = time.Now().Add(torExitListFailTTL)
+					}
+				}
+				// A panic must release waiters too, but must not turn an
+				// incomplete fetch into a global failure cooldown.
+				if torExitCache.inflight == ch {
+					torExitCache.inflight = nil
+				}
+				close(ch)
+				torExitCache.mu.Unlock()
+			}()
 			if isProdProxyClient(cli) {
 				// 公共列表不含任何被测节点 IP：优先直连拉取，避免被首节点生命周期拖累；
 				// 若直连受限再回退到当前节点代理，且不让单节点取消污染全局失败冷却。
@@ -1602,19 +1630,7 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 			} else {
 				parsed, aborted = fetchTorExitListDetailed(sharedCtx, cli)
 			}
-			torExitCache.mu.Lock()
-			if len(parsed) >= torExitListMinAddrs {
-				torExitCache.loaded = true
-				torExitCache.addrs = parsed
-				torExitCache.expiresAt = time.Now().Add(torExitListTTL)
-			} else if !aborted {
-				torExitCache.loaded = false
-				torExitCache.addrs = nil
-				torExitCache.expiresAt = time.Now().Add(torExitListFailTTL)
-			}
-			torExitCache.inflight = nil
-			close(ch)
-			torExitCache.mu.Unlock()
+			completed = true
 		})
 
 		select {
@@ -1637,7 +1653,10 @@ func fetchTorExitListDetailed(parentCtx context.Context, cli *http.Client) (map[
 	defer cancel()
 	code, body, _, err := doRequestRead(qctx, cli, http.MethodGet, "https://check.torproject.org/torbulkexitlist", nil, nil, torExitListMaxBytes)
 	if err != nil {
-		aborted := errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || errors.Is(parentCtx.Err(), context.Canceled)
+		// Both cancellation and deadline expiry of the owner context make
+		// this observation incomplete. A sibling's expired budget must not
+		// become a process-wide Tor-list failure cooldown.
+		aborted := isTransportAbortErr(parentCtx, err) || parentCtx.Err() != nil
 		return nil, aborted
 	}
 	if code != http.StatusOK {

@@ -182,14 +182,77 @@ func TestTorExitListDirectClientAndAbortDoesNotPoisonCache(t *testing.T) {
 		}, nil
 	})}
 
-	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); loaded || hit {
-		t.Fatalf("aborted fetch must return uncovered, got loaded=%v hit=%v", loaded, hit)
+	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); !loaded || !hit {
+		t.Fatalf("caller must receive the successful retry result, got loaded=%v hit=%v", loaded, hit)
 	}
 	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); !loaded || !hit {
-		t.Fatalf("aborted fetch must not stamp fail cooldown; second fetch got loaded=%v hit=%v", loaded, hit)
+		t.Fatalf("aborted fetch must not stamp fail cooldown; cached result got loaded=%v hit=%v", loaded, hit)
 	}
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("expected 2 fetch attempts after aborted first fetch, got %d", got)
+	}
+}
+
+func TestTorExitListPanicReleasesFlightWithoutFailCooldown(t *testing.T) {
+	resetTorExitListCache()
+	t.Cleanup(resetTorExitListCache)
+
+	var lines []string
+	for i := 1; i <= 12; i++ {
+		lines = append(lines, fmt.Sprintf("185.220.101.%d", i))
+	}
+	body := strings.Join(lines, "\n") + "\n"
+	var hits atomic.Int32
+	cli := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if hits.Add(1) == 1 {
+			panic("tor list test panic")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})}
+
+	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); !loaded || !hit {
+		t.Fatalf("panic must release the flight and allow a healthy retry: loaded=%v hit=%v", loaded, hit)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("panic retry fetch count=%d, want 2", got)
+	}
+}
+
+func TestTorExitListParentDeadlineDoesNotStartFailCooldown(t *testing.T) {
+	resetTorExitListCache()
+	t.Cleanup(resetTorExitListCache)
+
+	var lines []string
+	for i := 1; i <= 12; i++ {
+		lines = append(lines, fmt.Sprintf("185.220.101.%d", i))
+	}
+	body := strings.Join(lines, "\n") + "\n"
+	var hits atomic.Int32
+	cli := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if hits.Add(1) == 1 {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})}
+
+	parent, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if loaded, hit := queryTorExitListCached(context.Background(), parent, cli, "185.220.101.5"); loaded || hit {
+		t.Fatalf("expired owner must not produce a Tor result: loaded=%v hit=%v", loaded, hit)
+	}
+	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); !loaded || !hit {
+		t.Fatalf("owner deadline poisoned the global fail cooldown: loaded=%v hit=%v", loaded, hit)
 	}
 }
 
