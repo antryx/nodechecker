@@ -395,7 +395,9 @@ func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
 		//   · 未包 ctx 超时的调用点（如 GetGoogleCountry）仍受外层 ctx 保护
 		Timeout: 0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
+			// via includes the initial request. Allow exactly maxRedirects
+			// redirects; stopping at >= would permit only maxRedirects-1.
+			if len(via) > maxRedirects {
 				return http.ErrUseLastResponse
 			}
 			return nil

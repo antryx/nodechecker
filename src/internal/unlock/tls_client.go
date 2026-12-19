@@ -231,7 +231,7 @@ func (e *SharedEnv) NewBrowserClient(maxRedirects int) *http.Client {
 		Transport: e.BrowserTransport(),
 		Timeout:   0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
+			if len(via) > maxRedirects {
 				return http.ErrUseLastResponse
 			}
 			return nil

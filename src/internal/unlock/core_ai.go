@@ -665,14 +665,9 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 }
 
 func validOpenAIRegion(region string) bool {
-	if len(region) != 2 {
-		return false
-	}
-	region = strings.ToUpper(region)
-	if region == "XX" {
-		return false // Cloudflare 未知地区占位码，不能当作有效国家
-	}
-	return region[0] >= 'A' && region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z'
+	// A two-letter shape is not enough: ZZ and other unassigned codes must
+	// not become positive region evidence.
+	return validISOAlpha2(region)
 }
 
 const geminiAnonConsentCookie = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20220301-11-p0.en+FX+700"
