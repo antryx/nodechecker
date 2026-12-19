@@ -602,7 +602,9 @@ func parseDisneySessionJSON(body []byte, priorMinted bool) (disneySessionView, b
 		} else if st == "ok" {
 			if v.CountryState == "ok" && v.Country != cc {
 				v.CountryState = "conflict"
-			} else if v.CountryState == "empty" {
+			} else if v.CountryState == "empty" || v.CountryState == "nonstd" {
+				// A malformed placeholder is not a country conflict. Replace it
+				// when the same session later provides a valid ISO country.
 				v.Country, v.CountryState = cc, st
 			}
 		} else if st == "nonstd" && v.CountryState == "empty" {
@@ -1022,6 +1024,9 @@ func probeDisneyLegacy(ctx context.Context, cli *http.Client, key, keySrc, clien
 		}
 	} else if dres.code == "ok" {
 		dev.code = "invalid_json"
+		if dres.truncated {
+			dev.code, dev.err = "truncated", io.ErrUnexpectedEOF
+		}
 		return
 	}
 	if ek := dev.errKind; ek == "auth_client" {
@@ -1120,6 +1125,9 @@ func parseDisneyTokenExchange(res disneyHTTP, keySrc string) disneyAPIProbe {
 		}
 	} else if res.code == "ok" {
 		p.code = "invalid_json"
+		if res.truncated {
+			p.code, p.err = "truncated", io.ErrUnexpectedEOF
+		}
 		return p
 	}
 	switch res.code {
@@ -1184,7 +1192,7 @@ func (p disneyWebProbe) corroboratedUnavailable() bool {
 }
 
 func (p disneyWebProbe) supportedMarketHint() bool {
-	return p.code == "ok" && p.identity && !p.strongUnavailable() && p.cc() != "" && p.cnbl != "2"
+	return p.code == "ok" && p.identity && !p.strongUnavailable() && !p.previewPath && !p.embedFalse && p.cc() != "" && p.cnbl != "2"
 }
 
 func (p disneyWebProbe) diagToken() string {
@@ -1552,6 +1560,28 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 		apis = append(apis, disneyWeightedProbe{p: s.pub, isPub: true, weight: 2})
 	}
 
+	// Keep the cause attached to the evidence category that produced the
+	// final reason. A high-weight timeout on one probe must not turn a 429 or
+	// challenge verdict into a retryable timeout on another probe.
+	causeFor := func(codes ...string) error {
+		wanted := make(map[string]bool, len(codes))
+		for _, code := range codes {
+			wanted[code] = true
+		}
+		var cause error
+		weight := -1
+		for i := range apis {
+			item := &apis[i]
+			if item.p.err != nil && wanted[item.p.code] && item.weight > weight {
+				cause, weight = item.p.err, item.weight
+			}
+		}
+		if s.web.err != nil && wanted[s.web.code] && weight < 1 {
+			cause = s.web.err
+		}
+		return cause
+	}
+
 	validCCs := map[string]bool{}
 	for i := range apis {
 		item := &apis[i]
@@ -1660,6 +1690,11 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 				Evidence: "Disney+ 匿名设备会话成立，但只读接口明确按位置/出口拒绝该令牌",
 			})
 		}
+		if sawConflict {
+			// Cross-API country/support conflicts remain unknown even when the
+			// marketing page also fails; the page cannot resolve that conflict.
+			return uncertain("region_conflict", "Disney+ 多腿会话地区或支持状态不一致", firstCause)
+		}
 		if s.web.strongUnavailable() {
 			if pubOK {
 				return attach(Result{
@@ -1668,9 +1703,6 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 				})
 			}
 			return uncertain("region_conflict", "Disney+ 设备会话与网页不可用信号互斥，缺少只读接口印证", firstCause)
-		}
-		if sawConflict {
-			return uncertain("region_conflict", "Disney+ 多腿会话地区或支持状态不一致", firstCause)
 		}
 		return attach(Result{
 			Status: StatusUnlocked, Region: cc, RegionSource: regionSource(cc),
@@ -1724,23 +1756,24 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 	apiNet := rank["net"] >= 2
 	switch {
 	case rank["challenge"] >= 2 || (rank["challenge"] == 1 && rank["net"] < 2 && rank["auth"] < 2 && rank["business"] < 2 && !sawNoGrant && !sawNoRegion):
-		return uncertain("challenge", "Disney+ 返回 WAF/人机校验页，无法确认地区可用性", firstCause)
+		return uncertain("challenge", "Disney+ 返回 WAF/人机校验页，无法确认地区可用性", causeFor("challenge"))
 	case rank["rate"] >= 1:
-		return uncertain("rate_limited", "Disney+ 请求过于频繁（429/限流）", firstCause)
+		return uncertain("rate_limited", "Disney+ 请求过于频繁（429/限流）", causeFor("rate_limited"))
 	case rank["redirect"] >= 2 || (rank["redirect"] == 1 && rank["net"] < 2 && rank["auth"] < 2):
-		return uncertain("foreign_redirect", "Disney+ 请求发生外站、非 HTTPS 或循环跳转", firstCause)
+		return uncertain("foreign_redirect", "Disney+ 请求发生外站、非 HTTPS 或循环跳转", causeFor("redirect", "foreign_redirect", "loop"))
 	case apiNet && firstCause != nil:
 		reason, summary := "request_error", "Disney+ 接口传输失败或响应截断"
-		if isDisneyTimeout(ctx, firstCause) {
+		netCause := causeFor("neterr", "timeout", "truncated")
+		if isDisneyTimeout(ctx, netCause) {
 			reason, summary = "timeout", "Disney+ 接口探测超时"
 		}
-		return uncertain(reason, summary, firstCause)
+		return uncertain(reason, summary, netCause)
 	case rank["auth"] >= 2:
-		return uncertain("client_auth_error", "Disney+ 匿名客户端凭证被拒或已轮换（非地区结论）", firstCause)
+		return uncertain("client_auth_error", "Disney+ 匿名客户端凭证被拒或已轮换（非地区结论）", causeFor("client_auth"))
 	case rank["forbid_http"] >= 2 || (rank["forbid_http"] == 1 && rank["http"] < 2 && !sawNoGrant && !sawNoRegion):
-		return uncertain("forbidden_ambiguous", "Disney+ 返回无结构化地区证据的 403", firstCause)
+		return uncertain("forbidden_ambiguous", "Disney+ 返回无结构化地区证据的 403", causeFor("forbidden"))
 	case rank["http"] >= 2:
-		return uncertain("http_error", "Disney+ 接口返回异常 HTTP 状态", firstCause)
+		return uncertain("http_error", "Disney+ 接口返回异常 HTTP 状态", causeFor("http_error"))
 	case sawNonstd:
 		return uncertain("invalid_region", "Disney+ 会话国家码不是严格 ISO-2", firstCause)
 	case sawUnsupportedNoCC && (s.web.previewPath || s.web.unavailPath || s.web.cnbl == "2"):
@@ -1753,22 +1786,23 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 		return uncertain("coming_soon", "Disney+ 仅见预热/即将上线信号，未获受支持会话或明确封锁", firstCause)
 	case rank["net"] >= 1 && firstCause != nil:
 		reason, summary := "request_error", "Disney+ 探测传输失败"
-		if isDisneyTimeout(ctx, firstCause) {
+		netCause := causeFor("neterr", "timeout", "truncated")
+		if isDisneyTimeout(ctx, netCause) {
 			reason, summary = "timeout", "Disney+ 探测超时"
 		}
-		return uncertain(reason, summary, firstCause)
+		return uncertain(reason, summary, netCause)
 	case rank["challenge"] == 1:
-		return uncertain("challenge", "Disney+ 返回验证页，无法确认可用性", firstCause)
+		return uncertain("challenge", "Disney+ 返回验证页，无法确认可用性", causeFor("challenge"))
 	case rank["auth"] == 1:
-		return uncertain("client_auth_error", "Disney+ 匿名客户端鉴权未通过，无法确认地区", firstCause)
+		return uncertain("client_auth_error", "Disney+ 匿名客户端鉴权未通过，无法确认地区", causeFor("client_auth"))
 	case rank["forbid_http"] == 1:
-		return uncertain("forbidden_ambiguous", "Disney+ 返回无地区结论的 403", firstCause)
+		return uncertain("forbidden_ambiguous", "Disney+ 返回无地区结论的 403", causeFor("forbidden"))
 	case rank["http"] == 1 || rank["redirect"] == 1:
-		return uncertain("http_error", "Disney+ 网页或接口返回异常 HTTP", firstCause)
+		return uncertain("http_error", "Disney+ 网页或接口返回异常 HTTP", causeFor("http_error", "redirect", "foreign_redirect", "loop"))
 	case rank["business"] >= 1:
-		return uncertain("business_error", "Disney+ GraphQL/参数返回无法定性的业务错误", firstCause)
+		return uncertain("business_error", "Disney+ GraphQL/参数返回无法定性的业务错误", causeFor("bad_request"))
 	case rank["invalid"] >= 1:
-		return uncertain("invalid_response", "Disney+ 响应不是完整有效 JSON", firstCause)
+		return uncertain("invalid_response", "Disney+ 响应不是完整有效 JSON", causeFor("invalid_json"))
 	default:
 		return uncertain("insufficient_evidence", "Disney+ 匿名地区证据不足", firstCause)
 	}
