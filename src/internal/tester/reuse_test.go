@@ -60,7 +60,11 @@ func TestRunAllReusesIdenticalEndpointsOneToOne(t *testing.T) {
 		},
 	}
 
-	reports := NewRunner(cfg).RunAll(context.Background(), entries, nil)
+	runner := NewRunner(cfg)
+	reports := runner.RunAll(context.Background(), entries, nil)
+	if got := runner.ReusedRowCount(); got != 1 {
+		t.Fatalf("identical endpoint rows were not reused exactly once: ReusedRowCount=%d", got)
+	}
 
 	if len(reports) != 3 {
 		t.Fatalf("strict 1:1 broken: got %d reports for 3 entries", len(reports))

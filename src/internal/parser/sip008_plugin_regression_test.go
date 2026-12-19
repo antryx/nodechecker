@@ -114,6 +114,50 @@ func TestSingBoxShadowsocksPluginUsesSIP008Semantics(t *testing.T) {
 	}
 }
 
+func TestGeneralSIP008PluginObjectMatchesString(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		opts      any
+		wantError bool
+	}{
+		{name: "string", opts: "tls=false;host=example.com"},
+		{name: "object", opts: map[string]any{"tls": false, "host": "example.com"}},
+		{name: "unknown", opts: "foo=bar", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plugin := "v2ray-plugin"
+			if tc.wantError {
+				plugin = "unsupported-plugin"
+			}
+			nodes := ConvertGeneralJSONArray([]any{map[string]any{
+				"server": "example.com", "server_port": 443, "method": "aes-128-gcm", "password": "pass",
+				"plugin": plugin, "plugin_opts": tc.opts,
+			}})
+			entries := mapsToEntries(nodes, "general-sip008")
+			if len(entries) != 1 {
+				t.Fatalf("entries=%+v", entries)
+			}
+			if tc.wantError {
+				if entries[0].ParseError == "" {
+					t.Fatalf("unknown plugin was accepted: %+v", entries[0])
+				}
+				return
+			}
+			if entries[0].ParseError != "" {
+				t.Fatalf("valid plugin rejected: %+v", entries[0])
+			}
+			opts, ok := entries[0].RawConfig["plugin-opts"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing plugin options: %+v", entries[0].RawConfig)
+			}
+			tlsEnabled, isBool := opts["tls"].(bool)
+			if !isBool || tlsEnabled || opts["host"] != "example.com" {
+				t.Fatalf("plugin options not preserved: %+v", opts)
+			}
+		})
+	}
+}
+
 func TestSIP008V2RayPluginTLSOptions(t *testing.T) {
 	for _, tc := range []struct {
 		option string

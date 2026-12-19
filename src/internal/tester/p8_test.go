@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/antryx/nodechecker/internal/config"
@@ -28,7 +29,7 @@ func TestP8SpeedSuccessMarksAliveWhenLatencyDisabledSkip(t *testing.T) {
 	defer dlSrv.Close()
 
 	cfg := config.DefaultConfig()
-	cfg.Latency.Enabled = true
+	cfg.Latency.Enabled = false
 	cfg.Latency.ProbeURL = dlSrv.URL + "/probe"
 	cfg.Latency.FallbackProbeURL = dlSrv.URL + "/probe"
 	cfg.Latency.TimeoutMS = 1000
@@ -41,12 +42,17 @@ func TestP8SpeedSuccessMarksAliveWhenLatencyDisabledSkip(t *testing.T) {
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = false
 
+	// Use a loopback-only proxy so hard-coded landing-geo URLs cannot
+	// independently satisfy Alive before the speed measurement runs.
+	pHost, pPort := startLocalHTTPProxy(t)
 	entry := parser.NodeEntry{
-		Index:     1,
-		Name:      "direct-speed",
-		Type:      "direct",
-		Server:    "127.0.0.1:1",
-		RawConfig: map[string]any{"name": "direct-speed", "type": "direct"},
+		Index:  1,
+		Name:   "speed-through-local-proxy",
+		Type:   "http",
+		Server: pHost + ":" + strconv.Itoa(pPort),
+		RawConfig: map[string]any{
+			"name": "speed-through-local-proxy", "type": "http", "server": pHost, "port": pPort,
+		},
 	}
 	runner := NewRunner(cfg)
 	rep := runner.testSingleNode(context.Background(), entry)

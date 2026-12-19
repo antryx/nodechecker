@@ -41,6 +41,10 @@ func startLocalHTTPProxyOnlyFor(t *testing.T, allowHost string) (host string, po
 					hang(w, r)
 					return
 				}
+				if !isLoopbackTestHost(r.Host) {
+					http.Error(w, "test proxy refuses non-loopback CONNECT", http.StatusBadGateway)
+					return
+				}
 				destConn, dialErr := net.Dial("tcp", r.Host)
 				if dialErr != nil {
 					http.Error(w, dialErr.Error(), http.StatusServiceUnavailable)
@@ -67,6 +71,10 @@ func startLocalHTTPProxyOnlyFor(t *testing.T, allowHost string) (host string, po
 			}
 			if r.URL.Host != allowHost {
 				hang(w, r)
+				return
+			}
+			if !isLoopbackTestHost(r.URL.Host) {
+				http.Error(w, "test proxy refuses non-loopback request", http.StatusBadGateway)
 				return
 			}
 			outReq, reqErr := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), r.Body)
