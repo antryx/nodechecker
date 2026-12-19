@@ -115,12 +115,15 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 				if errors.Is(f.err, errNotH2) {
 					return rt.roundTripH1(req, addr, host, nil)
 				}
+				if req.Context().Err() != nil {
+					return nil, req.Context().Err()
+				}
 				// 领跑者的 ctx 取消或超时不影响仍存活的等待者重试建连。
-				if (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) && req.Context().Err() == nil && attempt == 0 {
-					// The leader's context belongs to another request. Retry
-					// with this waiter's own context instead of leaking its
-					// cancellation to an otherwise healthy waiter.
-					continue
+				if errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded) {
+					if attempt == 0 {
+						continue
+					}
+					return nil, errH2FlightAborted
 				}
 				return nil, f.err
 			}
@@ -159,6 +162,15 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 		conn, proto, err := rt.dial(req.Context(), addr, host)
 		if err != nil {
 			finishFlight(nil, err)
+			if req.Context().Err() != nil {
+				return nil, req.Context().Err()
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				if attempt == 0 {
+					continue
+				}
+				return nil, errH2FlightAborted
+			}
 			return nil, err
 		}
 
@@ -183,7 +195,7 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 		finishFlight(nil, errNotH2)
 		return rt.roundTripH1(req, addr, host, conn)
 	}
-	return nil, context.Canceled
+	return nil, errH2FlightAborted
 }
 
 func (rt *browserRoundTripper) roundTripH1(req *http.Request, addr, host string, preConn net.Conn) (*http.Response, error) {

@@ -447,6 +447,26 @@ func TestBrowserRoundTripperH2Singleflight(t *testing.T) {
 	}
 }
 
+func TestBrowserRoundTripperDoesNotLeakCancellationAfterRebuilds(t *testing.T) {
+	var dials atomic.Int32
+	rt := newBrowserRoundTripper(&http.Transport{})
+	rt.dialFn = func(ctx context.Context, addr, host string) (net.Conn, string, error) {
+		dials.Add(1)
+		return nil, "", context.Canceled
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.test/page", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rt.RoundTrip(req)
+	if !errors.Is(err, errH2FlightAborted) || errors.Is(err, context.Canceled) {
+		t.Fatalf("healthy request received a cancellation instead of transport failure: %v", err)
+	}
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dial attempts=%d, want bounded retry of 2", got)
+	}
+}
+
 func TestBrowserRoundTripperWaiterRetriesWhenLeaderCanceled(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
