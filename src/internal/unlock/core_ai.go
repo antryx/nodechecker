@@ -1205,9 +1205,54 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 	if !validCountry {
 		return conflict("invalid_region", fmt.Errorf("Gemini 页面地区代码无效"))
 	}
-	if appParsed && rootParsed && appCand != rootCand && geminiBlockedAlpha3[appCand] != geminiBlockedAlpha3[rootCand] {
-		// 双页在「是否受限」上互斥：即便 policies 支持其中一页，也说明另一页取数受实验/静态表干扰。
-		return conflict("contradictory_pages", fmt.Errorf("Gemini /app(%s) 与 /(%s) 在受限属性上冲突", appCand, rootCand))
+	if appParsed && rootParsed && appCand != rootCand {
+		if geminiBlockedAlpha3[appCand] != geminiBlockedAlpha3[rootCand] {
+			// 双页在「是否受限」上互斥：即便 policies 支持其中一页，也说明另一页取数受实验/静态表干扰。
+			return conflict("contradictory_pages", fmt.Errorf("Gemini /app(%s) 与 /(%s) 在受限属性上冲突", appCand, rootCand))
+		}
+		// 两页国家不同不能仅因同属支持/受限而任选其一。独立信号必须全部指向
+		// 同一个候选国，才能继续沿用该页的功能标记和地区结论。
+		confirmed := ""
+		for _, candidate := range []string{appCand, rootCand} {
+			candidateCC := ""
+			if c, ok := exactISOAlpha3(candidate); ok {
+				candidateCC = c.Alpha2()
+			}
+			matched, consistent := false, true
+			for _, signal := range []string{cross.googleA3, cross.googleCC, cross.cfCC} {
+				if signal == "" {
+					continue
+				}
+				if signal == candidate || (candidateCC != "" && signal == candidateCC) {
+					matched = true
+				} else {
+					consistent = false
+				}
+			}
+			if matched && consistent {
+				if confirmed != "" && confirmed != candidate {
+					confirmed = ""
+					break
+				}
+				confirmed = candidate
+			}
+		}
+		if confirmed == "" {
+			return conflict("region_conflict", fmt.Errorf("Gemini /app(%s) 与 /(%s) 的国家证据不一致", appCand, rootCand))
+		}
+		if confirmed != cand {
+			cand = confirmed
+			if confirmed == rootCand {
+				primary, secondary = root, app
+				src = rootSrc
+			} else {
+				primary, secondary = app, root
+				src = appSrc
+			}
+			if c, ok := exactISOAlpha3(cand); ok {
+				country, candCC = c, c.Alpha2()
+			}
+		}
 	}
 
 	switch src {

@@ -279,6 +279,101 @@ func TestGeminiMultiValueAndCrossPageConflicts(t *testing.T) {
 		}
 	})
 
+	t.Run("different supported page countries need independent confirmation", func(t *testing.T) {
+		env, cleanup := geminiTestEnv(t, geminiTestRoutes{
+			landing: "US",
+			gemini: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/app" {
+					_, _ = io.WriteString(w, geminiShellDoc("USA", "false", "false"))
+					return
+				}
+				_, _ = io.WriteString(w, geminiShellDoc("DEU", "false", "false"))
+			},
+		})
+		defer cleanup()
+		got := detectGemini(context.Background(), env)
+		if got.Status != StatusError || got.Reason != "region_conflict" || got.Region != "" {
+			t.Fatalf("unconfirmed cross-page countries must not select one: %+v", got)
+		}
+	})
+
+	t.Run("independent signal can confirm one supported page country", func(t *testing.T) {
+		env, cleanup := geminiTestEnv(t, geminiTestRoutes{
+			landing:  "US",
+			policies: policiesBody("USA"),
+			gemini: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/app" {
+					_, _ = io.WriteString(w, geminiShellDoc("USA", "false", "false"))
+					return
+				}
+				_, _ = io.WriteString(w, geminiShellDoc("DEU", "false", "false"))
+			},
+		})
+		defer cleanup()
+		got := detectGemini(context.Background(), env)
+		if got.Status != StatusUnlocked || got.Region != "USA" || got.Reason != "gemini_region_corroborated" {
+			t.Fatalf("independent confirmation should select the matching country: %+v", got)
+		}
+	})
+
+	t.Run("different restricted page countries need consistent independent evidence", func(t *testing.T) {
+		env, cleanup := geminiTestEnv(t, geminiTestRoutes{
+			landing:  "RU",
+			policies: policiesBody("RUS"),
+			trace:    traceBody("CN"),
+			gemini: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/app" {
+					_, _ = io.WriteString(w, geminiShellDoc("CHN", "false", "false"))
+					return
+				}
+				_, _ = io.WriteString(w, geminiShellDoc("RUS", "false", "false"))
+			},
+		})
+		defer cleanup()
+		got := detectGemini(context.Background(), env)
+		if got.Status != StatusError || got.Reason != "region_conflict" || got.Region != "" {
+			t.Fatalf("conflicting restricted countries and signals must stay unknown: %+v", got)
+		}
+	})
+
+	t.Run("consistent independent evidence selects the restricted page country", func(t *testing.T) {
+		env, cleanup := geminiTestEnv(t, geminiTestRoutes{
+			landing:  "RU",
+			policies: policiesBody("RUS"),
+			trace:    traceBody("RU"),
+			gemini: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/app" {
+					_, _ = io.WriteString(w, geminiShellDoc("CHN", "false", "false"))
+					return
+				}
+				_, _ = io.WriteString(w, geminiShellDoc("RUS", "false", "false"))
+			},
+		})
+		defer cleanup()
+		got := detectGemini(context.Background(), env)
+		if got.Status != StatusLocked || got.Region != "RUS" || got.PageRegion != "RUS" {
+			t.Fatalf("consistent signals should select RUS rather than the first page: %+v", got)
+		}
+	})
+
+	t.Run("different restricted page countries without confirmation stay unknown", func(t *testing.T) {
+		env, cleanup := geminiTestEnv(t, geminiTestRoutes{
+			landing: "RU",
+			gemini: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/app" {
+					_, _ = io.WriteString(w, geminiShellDoc("CHN", "false", "false"))
+					return
+				}
+				_, _ = io.WriteString(w, geminiShellDoc("RUS", "false", "false"))
+			},
+		})
+		defer cleanup()
+		got := detectGemini(context.Background(), env)
+		if got.Status != StatusError || got.Reason != "region_conflict" || got.Region != "" {
+			t.Fatalf("unconfirmed restricted page countries must not select one: %+v", got)
+		}
+	})
+
 	t.Run("invalid alpha3 preserved in page region", func(t *testing.T) {
 		env, cleanup := geminiTestEnv(t, geminiTestRoutes{
 			landing: "US",
