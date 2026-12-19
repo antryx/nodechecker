@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -326,9 +327,9 @@ func TestNetflixSameHostRedirectLocaleAndOwnedSkip(t *testing.T) {
 func TestNetflixSummaryErrorKeepsTransientRetryWithoutLeakingRawError(t *testing.T) {
 	secretURL := "https://proxy-secret.invalid:443"
 	transportErr := fmt.Errorf("dial %s: %w", secretURL, io.ErrUnexpectedEOF)
-	tr := b5RoundTripFunc(func(*http.Request) (*http.Response, error) {
+	tr := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
 		return nil, transportErr
-	})
+	}}
 	got := detectNetflix(context.Background(), &SharedEnv{BaseTransport: tr})
 	if got.Status != StatusError || got.Reason != "request_error" {
 		t.Fatalf("want StatusError/request_error, got %+v", got)
