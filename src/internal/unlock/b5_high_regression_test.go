@@ -190,13 +190,13 @@ func TestB5IPProfileTimeoutIsNotCachedAndIsRetried(t *testing.T) {
 
 func TestB5ClaudeChallengeDoesNotWashRestrictedRegion(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		bootstrapCode  int
-		bootstrapBody  string
-		wantStatus     Status
-		wantReason     string
-		wantRegion     string
-		wantSource     string
+		name          string
+		bootstrapCode int
+		bootstrapBody string
+		wantStatus    Status
+		wantReason    string
+		wantRegion    string
+		wantSource    string
 	}{
 		{name: "bootstrap still restricted", bootstrapCode: http.StatusOK, bootstrapBody: `{"statsig":{"user":{"country":"HK"}}}`, wantStatus: StatusError, wantReason: "region_conflict", wantRegion: "HK", wantSource: "claude_bootstrap"},
 		{name: "bootstrap unavailable", bootstrapCode: http.StatusForbidden, bootstrapBody: `Forbidden`, wantStatus: StatusError, wantReason: "region_conflict", wantRegion: "HK", wantSource: "claude_trace"},
@@ -204,10 +204,10 @@ func TestB5ClaudeChallengeDoesNotWashRestrictedRegion(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			routes := map[string]chatGPTRoute{
-				"claude.ai/cdn-cgi/trace":       {code: http.StatusOK, body: "loc=HK\n"},
-				"claude.ai/login":               {code: http.StatusForbidden, body: `Just a moment... cf_chl`, headers: map[string]string{"cf-mitigated": "challenge"}},
-				"claude.ai/api/bootstrap":       {code: tc.bootstrapCode, body: tc.bootstrapBody},
-				"api.anthropic.com/v1/models":  {code: http.StatusUnauthorized, body: `{"type":"error","error":{"type":"authentication_error"}}`},
+				"claude.ai/cdn-cgi/trace":     {code: http.StatusOK, body: "loc=HK\n"},
+				"claude.ai/login":             {code: http.StatusForbidden, body: `Just a moment... cf_chl`, headers: map[string]string{"cf-mitigated": "challenge"}},
+				"claude.ai/api/bootstrap":     {code: tc.bootstrapCode, body: tc.bootstrapBody},
+				"api.anthropic.com/v1/models": {code: http.StatusUnauthorized, body: `{"type":"error","error":{"type":"authentication_error"}}`},
 			}
 			env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
 			defer cleanup()

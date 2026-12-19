@@ -506,12 +506,16 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 						qctx, cancel := context.WithTimeout(shared, 9*time.Second)
 						defer cancel()
 						entry.profile = e.buildIPProfile(qctx)
-							if !cacheableIPProfile(entry.profile) || errors.Is(qctx.Err(), context.Canceled) || errors.Is(qctx.Err(), context.DeadlineExceeded) {
-								// 发起节点的 unlockCtx 取消、传输中止或任何数据源超时时，绝不把残缺画像固化到进程缓存，
-								// 也不交给仍在等待的兄弟节点，由兄弟节点使用自身健康连接重新拉取。
-								entry.profile = nil
-								deleteProfile()
-							}
+						if entry.profile == nil || errors.Is(qctx.Err(), context.Canceled) || errors.Is(qctx.Err(), context.DeadlineExceeded) || entry.profile.transportAborted {
+							// 发起节点的 unlockCtx 取消、传输中止或任何数据源超时时，绝不把残缺画像固化到进程缓存，
+							// 也不交给仍在等待的兄弟节点，由兄弟节点使用自身健康连接重新拉取。
+							entry.profile = nil
+							deleteProfile()
+						} else if !cacheableIPProfile(entry.profile) {
+							// 缺少长期归属证据时只逐出共享缓存；当前调用仍可拿到这份
+							// 半残诊断，避免把“未缓存”误改成“本次结果无效”。
+							deleteProfile()
+						}
 					}()
 				}
 				select {
@@ -536,9 +540,10 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		}
 
 		e.ipProfileMu.Lock()
-		// Both cache layers use the same completeness rule. In particular, a
-		// timeout or source conflict must not become a sticky per-node result.
-		if !timedOut && fetchCtx.Err() == nil && cacheableIPProfile(prof) {
+		// A completed profile (including a source conflict or a partial diagnosis)
+		// is reusable by the other columns of this node. Transport aborts are not
+		// complete observations and must be retried on the next call.
+		if !timedOut && fetchCtx.Err() == nil && cacheableNodeIPProfile(prof) {
 			e.ipProfileData = prof
 		}
 		e.ipProfilePending = nil
@@ -549,10 +554,18 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 	}
 }
 
-// cacheableIPProfile is the shared admission rule for the per-node and
-// process-wide IP profile caches. Attribution evidence alone is insufficient:
-// a profile with a transport timeout, cancellation, or source conflict is only
-// a partial observation and must be retried by a later healthy connection.
+// cacheableNodeIPProfile admits a completed observation to this SharedEnv.
+// Unlike the process-wide cache, partial diagnoses and source conflicts are
+// useful to the other columns of the same node and must not trigger a refetch
+// for every column. A transport abort is never cached here either.
+func cacheableNodeIPProfile(p *IPProfile) bool {
+	return p != nil && !p.transportAborted && p.Attribution != "" && p.Attribution != "-"
+}
+
+// cacheableIPProfile is the admission rule for the process-wide IP profile
+// cache. Attribution evidence alone is insufficient: a profile with a
+// transport timeout, cancellation, or source conflict is only a partial
+// observation and must be retried by a later healthy connection.
 func cacheableIPProfile(p *IPProfile) bool {
 	if p == nil || p.SourceConflict || p.transportAborted || p.Attribution == "" || p.Attribution == "-" {
 		return false

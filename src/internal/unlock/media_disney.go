@@ -1102,6 +1102,10 @@ func parseDisneyTokenExchange(res disneyHTTP, keySrc string) disneyAPIProbe {
 				p.code = res.code
 			case res.code == "forbidden":
 				p.code = "forbidden"
+			case res.status >= 500:
+				// A server failure cannot turn a body error into a definitive
+				// client/location response. Keep it retryable as an HTTP error.
+				p.code = "http_error"
 			default:
 				p.code = "bad_request"
 			}
