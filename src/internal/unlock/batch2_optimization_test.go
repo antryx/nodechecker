@@ -184,12 +184,14 @@ func TestDetectClaudeBootstrapGraceWindow(t *testing.T) {
 
 func TestDetectDisneyWebGraceWindow(t *testing.T) {
 	var webCanceled atomic.Bool
+	webCancelObserved := make(chan struct{}, 1)
 	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Host {
 		case "www.disneyplus.com":
 			select {
 			case <-r.Context().Done():
 				webCanceled.Store(true)
+				webCancelObserved <- struct{}{}
 			case <-time.After(4 * time.Second):
 			}
 		case "disney.api.edge.bamgrid.com":
@@ -209,7 +211,15 @@ func TestDetectDisneyWebGraceWindow(t *testing.T) {
 	if elapsed > 2800*time.Millisecond {
 		t.Fatalf("disney web grace window did not cut slow web page: elapsed=%v", elapsed)
 	}
-	if !webCanceled.Load() {
+	// The client may receive cancellation before the server handler is
+	// scheduled to observe it. Wait for that observation instead of assuming
+	// the two goroutines complete in a deterministic order.
+	select {
+	case <-webCancelObserved:
+		if !webCanceled.Load() {
+			t.Fatal("Disney web cancellation notification was not backed by the observed flag")
+		}
+	case <-time.After(time.Second):
 		t.Fatal("expected slow disney web request to be canceled")
 	}
 }

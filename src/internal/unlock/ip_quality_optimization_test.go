@@ -93,6 +93,41 @@ func TestScamalyticsSeparatedFromIPPure(t *testing.T) {
 			t.Fatalf("expected -1 for out-of-range score, got %d", got)
 		}
 	})
+
+	t.Run("ippure_out_of_range_ignored_at_collection_and_export", func(t *testing.T) {
+		const ip = "198.51.100.104"
+		ipProfileCache.Delete(ip + "|US")
+		resetTorExitListCache()
+		t.Cleanup(func() {
+			ipProfileCache.Delete(ip + "|US")
+			resetTorExitListCache()
+		})
+		tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Host {
+			case "my.ippure.com":
+				_, _ = io.WriteString(w, `{"ip":"`+ip+`","countryCode":"US","fraudScore":101,"isResidential":false}`)
+			case "stat.ripe.net":
+				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"inetnum","value":"192.0.2.0/24"},{"key":"country","value":"US"}]]}}`)
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+		}))
+		env := &SharedEnv{BaseTransport: tr, LandingIP: ip, LandingCountry: "US", IPApiURL: "off", IPHTTPSURL: "off"}
+		p := env.buildIPProfile(context.Background())
+		if p.FraudScore != -1 {
+			t.Fatalf("out-of-range IPPure score was retained: %+v", p)
+		}
+		res := detectIPPureScore(context.Background(), &SharedEnv{ipProfileData: p})
+		if !res.AllowEmpty || res.RawValue != "" || strings.Contains(res.Evidence, "ippure(") {
+			t.Fatalf("out-of-range IPPure score reached export: %+v", res)
+		}
+
+		manual := &IPProfile{IP: ip, Attribution: AttrNative, FraudScore: 101}
+		res = detectIPPureScore(context.Background(), &SharedEnv{ipProfileData: manual})
+		if !res.AllowEmpty || res.RawValue != "" {
+			t.Fatalf("export accepted an invalid manually constructed score: %+v", res)
+		}
+	})
 }
 
 func TestRiskBadgeCorroborationAndAbuseSemantics(t *testing.T) {
@@ -566,6 +601,9 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 		if got := resolveIPAPIURL("https://example.com/api/{ip}", "2606:4700:7::"); got != "https://example.com/api/2606:4700:7::" {
 			t.Fatalf("placeholder rewrite failed: %q", got)
 		}
+		if got := resolveIPAPIURL("https://example.com/api/{ip}", ""); got != "" {
+			t.Fatalf("template missing ip must skip ipapi: %q", got)
+		}
 		if got := resolveIPInfoURL("https://ipinfo.io/json", "107.149.35.142"); got != "https://ipinfo.io/107.149.35.142/json" {
 			t.Fatalf("unexpected ipinfo v4 rewrite: %q", got)
 		}
@@ -580,6 +618,21 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 		}
 		if got := resolveIPInfoURL("https://ipinfo.test/json", "1.2.3.4"); got != "https://ipinfo.test/json" {
 			t.Fatalf("custom ipinfo host must not be rewritten: %q", got)
+		}
+	})
+
+	t.Run("ipapi_template_without_target_is_not_requested", func(t *testing.T) {
+		var templateHits atomic.Int32
+		tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host == "example.com" {
+				templateHits.Add(1)
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		env := &SharedEnv{BaseTransport: tr, IPApiURL: "https://example.com/api/{ip}", IPHTTPSURL: "off"}
+		_ = env.buildIPProfile(context.Background())
+		if got := templateHits.Load(); got != 0 {
+			t.Fatalf("unresolved {ip} template reached the network %d times", got)
 		}
 	})
 
@@ -648,7 +701,7 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 				mu.Unlock()
 				_, _ = io.WriteString(w, `{"ip":"`+target+`","country":"FI","org":"AS212238 Datacamp Limited"}`)
 			case "stat.ripe.net":
-				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"country","value":"FI"}]]}}`)
+				_, _ = io.WriteString(w, `{"data":{"records":[[{"key":"inetnum","value":"203.0.113.0 - 203.0.113.255"},{"key":"country","value":"FI"}]]}}`)
 			default:
 				w.WriteHeader(http.StatusServiceUnavailable)
 			}

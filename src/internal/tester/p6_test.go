@@ -122,7 +122,10 @@ func TestP6HeavySemSkipsDeadAndExcludesQueueWait(t *testing.T) {
 	deadTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
-	defer deadTarget.Close()
+	// 这个用例验证「真正无法建立连接」的死节点不会被重阶段阻塞。
+	// HTTP 500 已是已收到的目标响应，属于 B3 的独立证据路径，不能再用它
+	// 构造“未连通”的场景；关闭监听后，代理的 CONNECT 才会失败。
+	deadTarget.Close()
 	cfg.Latency.ProbeURL = deadTarget.URL + "/primary"
 	cfg.Latency.FallbackProbeURL = deadTarget.URL + "/fallback"
 
@@ -143,8 +146,13 @@ func TestP6HeavySemSkipsDeadAndExcludesQueueWait(t *testing.T) {
 			"port":   pPort,
 		},
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 	start := time.Now()
-	rep := runner.testSingleNodeSafely(context.Background(), deadEntry)
+	rep := runner.testSingleNodeSafely(ctx, deadEntry)
+	if ctx.Err() != nil {
+		t.Fatalf("dead-node semaphore check reached its test deadline: %v", ctx.Err())
+	}
 	if rep.Alive {
 		t.Fatalf("expected dead report, got %+v", rep)
 	}
@@ -181,9 +189,12 @@ func TestP6HeavySemSkipsDeadAndExcludesQueueWait(t *testing.T) {
 			"port":   pPort,
 		},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	rep2 := runner2.testSingleNodeSafely(ctx, liveEntry)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel2()
+	rep2 := runner2.testSingleNodeSafely(ctx2, liveEntry)
+	if ctx2.Err() != nil {
+		t.Fatalf("queue-wait check reached its test deadline: %v", ctx2.Err())
+	}
 	if !rep2.Alive || rep2.P95Samples != 3 || rep2.Truncated {
 		t.Fatalf("queue wait ate node budget or failed: alive=%v samples=%d truncated=%v err=%q", rep2.Alive, rep2.P95Samples, rep2.Truncated, rep2.ErrorMsg)
 	}

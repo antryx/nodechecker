@@ -19,13 +19,19 @@ on:
   push:
     paths:
       - 'src/**'
+      - 'scripts/**'
+      - 'run.bat'
       - 'config.yaml' # 根目录 config.yaml 必须与 config.DefaultConfig() 一致（有测试守护）
       - '.github/workflows/go-ci.yml'
+      - '.github/workflows/node-checker-run.yml'
   pull_request:
     paths:
       - 'src/**'
+      - 'scripts/**'
+      - 'run.bat'
       - 'config.yaml' # 根目录 config.yaml 必须与 config.DefaultConfig() 一致（有测试守护）
       - '.github/workflows/go-ci.yml'
+      - '.github/workflows/node-checker-run.yml'
 
 # 最小权限：顶层只读；仅 test 任务需要向失败报告创建 issue 时，在任务级授予 issues: write
 permissions:

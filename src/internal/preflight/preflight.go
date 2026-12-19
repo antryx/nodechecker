@@ -67,8 +67,8 @@ type Result struct {
 	// TimedOut 整体预算耗尽或被取消，剩余域名未处理。
 	TimedOut bool
 
-	// untrustedHints 在仅配置 DoH/DoT（无明文 IP DNS）时置 true：
-	// 预检仅依赖系统 DNS，与 Mihomo 解析来源不一致，不应抑制 tester 的备用探测。
+	// untrustedHints 在配置包含 DoH/DoT 或无效 DNS 条目时置 true：
+	// 预检不能用系统 DNS 覆盖正式拨号的解析选择，也不应抑制 tester 的备用探测。
 	untrustedHints bool
 }
 
@@ -203,6 +203,7 @@ var udpTypes = map[string]bool{
 	"wireguard": true,
 	"wg":        true,
 	"masque":    true,
+	"mieru":     true,
 }
 
 type hostTarget struct {
@@ -214,7 +215,7 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 	targets, skipped := collectTargets(entries)
 	res := Result{
 		Skipped:        skipped,
-		untrustedHints: hasOnlyNonPlainDNS(opt.DNSServers),
+		untrustedHints: !hasOnlyPlainDNS(opt.DNSServers),
 	}
 	if len(targets) == 0 {
 		return res
@@ -271,10 +272,15 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 					mu.Unlock()
 					continue
 				}
-				if err := pinHost(t.host, alive); err == nil {
-					mu.Lock()
-					res.Pinned++
-					mu.Unlock()
+				// DoH/DoT-only configurations do not have a trusted plain-DNS
+				// answer to pin. System lookup results must not replace the DNS
+				// choice used by the actual dialer.
+				if !res.untrustedHints {
+					if err := pinHost(t.host, alive); err == nil {
+						mu.Lock()
+						res.Pinned++
+						mu.Unlock()
+					}
 				}
 			}
 		}()
@@ -290,16 +296,37 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 	return res
 }
 
-func hasOnlyNonPlainDNS(dnsServers []string) bool {
-	if len(dnsServers) == 0 {
-		return false
-	}
+// hasOnlyPlainDNS reports whether every configured upstream is a plain IP
+// DNS server. Mihomo rejects the whole list when any entry is invalid, and
+// DoH/DoT-only lists do not provide a trusted plain-DNS answer to pin. In
+// either case, system lookup results must not replace the dialer's choice.
+func hasOnlyPlainDNS(dnsServers []string) bool {
 	for _, s := range dnsServers {
-		if _, ok := plainDNSAddr(s); ok {
+		if _, ok := plainDNSAddr(s); !ok {
 			return false
 		}
 	}
 	return true
+}
+
+// isUDPConfig also recognizes UDP transport and port-range shapes which do
+// not have a single numeric port. Such nodes must still protect their domain
+// from TCP-only preflight pinning.
+func isUDPConfig(e parser.NodeEntry) bool {
+	if IsUDPType(e.Type) {
+		return true
+	}
+	if e.RawConfig == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(scalarString(e.RawConfig["transport"]))) {
+	case "udp", "quic", "kcp":
+		return true
+	}
+	if _, ok := e.RawConfig["port-range"]; ok && (e.Type == "" || e.Type == "mieru") {
+		return true
+	}
+	return false
 }
 
 // collectTargets 按服务器域名（不区分大小写）归并需要预检的目标及其端口。
@@ -309,7 +336,7 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 	// 就不能用 TCP 探测结果限制它的解析，即使另有 TCP 节点也使用这个域名。
 	udpHosts := make(map[string]bool)
 	for _, e := range entries {
-		if e.ParseError == "" && e.RawConfig != nil && IsUDPType(e.Type) {
+		if e.ParseError == "" && e.RawConfig != nil && isUDPConfig(e) {
 			collectUDPHosts(e.RawConfig, udpHosts)
 		}
 	}
@@ -318,7 +345,7 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 	var order []string
 	skipped := 0
 	for _, e := range entries {
-		if e.ParseError != "" || e.RawConfig == nil || IsUDPType(e.Type) {
+		if e.ParseError != "" || e.RawConfig == nil || isUDPConfig(e) {
 			skipped++
 			continue
 		}

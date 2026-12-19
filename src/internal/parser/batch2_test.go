@@ -86,19 +86,34 @@ func TestBatch2RemoteFetchAndBudget(t *testing.T) {
 		t.Fatalf("B2-BUG-06 failed: err=%v len=%d status=%d %+v", err, len(es6), st6.StatusCode, es6)
 	}
 
-	// B2-CON-09: status code matches lastErr when flag=meta returns 500
+	// B2-CON-09: the final flag=meta fallback must supply both the error and
+	// status, and failed HTTP attempts must count toward the retry total. The
+	// identical [] responses are deduplicated after two base attempts.
 	s9 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("flag") == "meta" {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		w.WriteHeader(http.StatusForbidden)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("[]"))
 	}))
 	defer s9.Close()
 	var st9 ProbeResult
 	_, err = loadFromRemoteURLStatus(s9.URL+"/y", cfg6, nil, &st9)
-	if err == nil || !strings.Contains(err.Error(), "403") || st9.StatusCode != http.StatusForbidden {
+	if err == nil || !strings.Contains(err.Error(), "500") || !strings.Contains(err.Error(), "已用 3 个 UA 尝试") || st9.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("B2-CON-09 failed: status=%d err=%v", st9.StatusCode, err)
+	}
+
+	// With no successful response, do not claim a 0.0 MB download merely
+	// because the failed attempts were counted.
+	s10 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer s10.Close()
+	var st10 ProbeResult
+	_, err = loadFromRemoteURLStatus(s10.URL+"/z?flag=meta", cfg6, nil, &st10)
+	if err == nil || err.Error() != "HTTP 状态码 503" || st10.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("failed-attempt error mismatch: status=%d err=%v", st10.StatusCode, err)
 	}
 
 	// B2-BUG-07: streaming byte budget stops reading once shared cap is exceeded
@@ -239,6 +254,12 @@ func TestBatch2ParsingNormalizationAndPerf(t *testing.T) {
 	}
 	if ns := ParseBracketKVProxies([]byte("Tokyo [01] = http, example.com, 80")); len(ns) != 1 || ns[0]["name"] != "Tokyo [01]" {
 		t.Fatalf("B2-BUG-30 failed: %#v", ns)
+	}
+	if ns := ParseBracketKVProxies([]byte("Unknown = http, example.com, 80")); len(ns) != 1 || ns[0]["name"] != "Unknown" {
+		t.Fatalf("B2-BUG-30 explicit Unknown name was replaced: %#v", ns)
+	}
+	if ns := ParseBracketKVProxies([]byte("[Tag] = http, example.com, 80")); len(ns) != 1 || ns[0]["name"] != "example.com" {
+		t.Fatalf("B2-BUG-30 missing name fallback changed: %#v", ns)
 	}
 	if ns := ParseBracketKVProxies([]byte(`A = vless, a.example, 443, alpn="h2",http/1.1`)); len(ns) != 1 {
 		t.Fatalf("B2-BUG-35 failed: %#v", ns)

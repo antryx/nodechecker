@@ -15,4 +15,14 @@ func TestP6IPProfileCacheKeyNormalized(t *testing.T) {
 			t.Errorf("ipProfileCacheKey(%q,%q)=%q != ipProfileCacheKey(%q,%q)=%q", tc[0], tc[1], a, tc[2], tc[3], b)
 		}
 	}
+
+	if got := ipProfileCacheKey("::ffff:192.0.2.1", " jp "); got != "192.0.2.1|JP" {
+		t.Fatalf("unexpected normalized cache key %q", got)
+	}
+	if ipProfileCacheKey("192.0.2.1", "US") == ipProfileCacheKey("192.0.2.1", "JP") {
+		t.Fatal("different landing countries must not share an IP profile")
+	}
+	if ipProfileCacheKey("192.0.2.1", "US") == ipProfileCacheKey("192.0.2.2", "US") {
+		t.Fatal("different IP addresses must not share an IP profile")
+	}
 }

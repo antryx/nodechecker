@@ -217,6 +217,7 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 	var invalidEntries []NodeEntry
 	var invalidStatus, invalidBytes int
 	tried := 0
+	downloaded := 0
 	totalBytes := 0
 	// 换 UA 的字节预算：几十 MB 都解析不了就别再继续换 UA 了（UA 敏感面板的首个响应通常只有几百 KB）。
 	const uaRetryByteBudget = 32 << 20
@@ -229,6 +230,8 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		seenUA[ua] = true
 
 		data, code, err := fetch(subURL, ua)
+		tried++
+		totalBytes += len(data)
 		if err != nil {
 			lastErr = err
 			lastStatus, lastBytes = code, len(data)
@@ -243,8 +246,7 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 			}
 			continue
 		}
-		tried++
-		totalBytes += len(data)
+		downloaded++
 		// 先于 ParseContentOrderPreserving 去重，避免重复展开 proxy-providers。
 		sum := sha256.Sum256(data)
 		if _, dup := seenHashes[sum]; dup {
@@ -277,18 +279,31 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 
 	// 若原始 URL 未带 flag=meta 且未解析出有效节点，尝试追加 flag=meta（兼容部分机场面板）
 	if metaURL, ok := appendFlagMetaURL(subURL); ok {
-		if data, code, err := fetch(metaURL, config.DefaultSubUserAgent); err == nil {
-			tried++
-			totalBytes += len(data)
+		data, code, err := fetch(metaURL, config.DefaultSubUserAgent)
+		tried++
+		totalBytes += len(data)
+		if err != nil {
+			// The final fallback determines both pieces of the reported failure.
+			lastErr = err
+			lastStatus, lastBytes = code, len(data)
+		} else {
+			downloaded++
+			lastErr = nil
+			lastStatus, lastBytes = code, len(data)
 			sum := sha256.Sum256(data)
 			if _, dup := seenHashes[sum]; !dup {
-				if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
-					if valid, _ := countValidEntries(entries); valid > 0 {
+				entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
+				if parseErr != nil {
+					lastErr = parseErr
+				} else if len(entries) > 0 {
+					if valid, invalid := countValidEntries(entries); valid > 0 {
 						return entries, nil
-					}
-					if invalidEntries == nil {
-						invalidEntries = entries
-						invalidStatus, invalidBytes = code, len(data)
+					} else {
+						if invalidEntries == nil {
+							invalidEntries = entries
+							invalidStatus, invalidBytes = code, len(data)
+						}
+						lastErr = fmt.Errorf("未解析出任何有效节点（%d 行均解析失败）", invalid)
 					}
 				}
 			}
@@ -308,8 +323,8 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		if status != nil {
 			status.StatusCode, status.Bytes = lastStatus, lastBytes
 		}
-		// 一个字节都没下载成功时（DNS/拨号/HTTP 失败），别在后面拼「下载了 0.0 MB」这种废话。
-		if tried == 0 {
+		// 没有任何成功响应时（DNS/拨号/HTTP 失败），别在后面拼「下载了 0.0 MB」这种废话。
+		if downloaded == 0 {
 			return nil, lastErr
 		}
 		return nil, fmt.Errorf("%w（已用 %d 个 UA 尝试、共下载 %.1f MB 仍无法解析）", lastErr, tried, float64(totalBytes)/(1<<20))
@@ -991,8 +1006,10 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			if err := safeYAMLUnmarshal(raw, &parsed); err == nil && parsed.Proxies != nil {
 				// 与结构化 YAML 走同一条路径，保留损坏节点及其原始位置。
 				out = append(out, parseClashProxySliceOrderPreserving(parsed.Proxies, source)...)
-			} else if entries, err := parseLinesOrderPreserving(raw, source); err == nil {
-				// proxies: 块本身也损坏时，逐行保底。
+			} else if entries := parseBrokenClashProxyBlock(raw, source); len(entries) > 0 {
+				// Whole-block YAML failed. Recover each top-level list item
+				// independently instead of treating YAML fields such as
+				// "port: 8388" as bare host:port subscription lines.
 				out = append(out, entries...)
 			}
 			block.Reset()
@@ -1055,6 +1072,101 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 	flushBlock()
 	flushPlain()
 	return out
+}
+
+// parseBrokenClashProxyBlock recovers top-level list items when one malformed
+// item makes the complete proxies YAML document unparsable. Each item is still
+// decoded as YAML; only items which cannot be decoded become error placeholders.
+func parseBrokenClashProxyBlock(raw []byte, source string) []NodeEntry {
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	itemIndent := -1
+	var starts []int
+	for i := 1; i < len(lines); i++ {
+		line := lines[i]
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if trim != "-" && !strings.HasPrefix(trim, "- ") {
+			continue
+		}
+		if itemIndent < 0 {
+			itemIndent = indent
+		}
+		if indent == itemIndent {
+			starts = append(starts, i)
+		}
+	}
+	if len(starts) == 0 {
+		return nil
+	}
+
+	out := make([]NodeEntry, 0, len(starts))
+	for itemIdx, start := range starts {
+		end := len(lines)
+		if itemIdx+1 < len(starts) {
+			end = starts[itemIdx+1]
+		}
+		itemLines := lines[start:end]
+		itemRaw := []byte("proxies:\n" + strings.Join(itemLines, "\n") + "\n")
+		var parsed struct {
+			Proxies []any `yaml:"proxies"`
+		}
+		if err := safeYAMLUnmarshal(itemRaw, &parsed); err == nil && len(parsed.Proxies) == 1 {
+			out = append(out, parseClashProxySliceAt(parsed.Proxies, source, itemIdx)...)
+			continue
+		}
+
+		name := clashBlockItemField(itemLines, itemIndent, "name")
+		typ := strings.ToLower(clashBlockItemField(itemLines, itemIndent, "type"))
+		if _, policy := nonProxyTypes[typ]; policy {
+			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("未命名节点-%d", itemIdx+1)
+		}
+		if typ == "" {
+			typ = "unknown"
+		}
+		server := clashBlockItemField(itemLines, itemIndent, "server")
+		port := clashBlockItemField(itemLines, itemIndent, "port")
+		out = append(out, NodeEntry{
+			Source:     source,
+			Name:       name,
+			Type:       typ,
+			Server:     formatHostPort(server, port),
+			ParseError: "节点配置格式不合法",
+		})
+	}
+	return out
+}
+
+// clashBlockItemField reads a direct field from one recovered list item. The
+// first line may start with the YAML list marker; later direct fields are one
+// indentation level deeper than the list marker.
+func clashBlockItemField(lines []string, itemIndent int, key string) string {
+	prefix := key + ":"
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if i == 0 {
+			if trim == "-" {
+				continue
+			}
+			trim = strings.TrimSpace(strings.TrimPrefix(trim, "-"))
+		} else {
+			indent := len(line) - len(strings.TrimLeft(line, " "))
+			if indent != itemIndent+2 {
+				continue
+			}
+		}
+		if !strings.HasPrefix(trim, prefix) {
+			continue
+		}
+		value := strings.TrimSpace(strings.TrimPrefix(trim, prefix))
+		return strings.Trim(value, "\"'")
+	}
+	return ""
 }
 
 // parseClashProxySliceOrderPreserving 逐项转换 Clash proxies 列表，保留重复 IP 节点及格式错误节点的行位
@@ -1508,6 +1620,66 @@ func parseSIP008ServersAt(servers []any, source string, indexOffset int) []NodeE
 		}
 	}
 	return out
+}
+
+// applySIP008PluginValue accepts both SIP008's semicolon-separated string and
+// Sing-Box's object form without passing an unparsed plugin through to Mihomo.
+func applySIP008PluginValue(node map[string]any, plugin string, raw any) bool {
+	var opts string
+	switch value := raw.(type) {
+	case nil:
+	case string:
+		opts = value
+	case map[string]any:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			text, ok := sip008PluginScalar(value[key])
+			if !ok || strings.TrimSpace(key) == "" {
+				return false
+			}
+			parts = append(parts, strings.TrimSpace(key)+"="+text)
+		}
+		opts = strings.Join(parts, ";")
+	case map[string]string:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			if strings.TrimSpace(key) == "" {
+				return false
+			}
+			parts = append(parts, strings.TrimSpace(key)+"="+value[key])
+		}
+		opts = strings.Join(parts, ";")
+	default:
+		return false
+	}
+	return applySIP008Plugin(node, plugin, opts)
+}
+
+func sip008PluginScalar(value any) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, true
+	case bool:
+		return strconv.FormatBool(v), true
+	case int:
+		return strconv.Itoa(v), true
+	case int64:
+		return strconv.FormatInt(v, 10), true
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	default:
+		return "", false
+	}
 }
 
 func applySIP008Plugin(node map[string]any, plugin, optsStr string) bool {

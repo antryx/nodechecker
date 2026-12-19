@@ -46,6 +46,19 @@ network:
 		}
 	})
 
+	t.Run("BUG09_subscription_timeout_overflow_rejected", func(t *testing.T) {
+		path := writeTemp(t, fmt.Sprintf(`
+inputs:
+  subscriptions: ["https://example.com/sub"]
+  sub_timeout_sec: %d
+`, config.MaxNodeTimeoutSec+1))
+		res := Config(path)
+		is := findIssue(res.Issues, "inputs.sub_timeout_sec")
+		if is == nil || is.Level != LevelError {
+			t.Fatalf("expected LevelError for overflowing sub_timeout_sec, got %+v", is)
+		}
+	})
+
 	t.Run("BUG11_output_dir_is_regular_file", func(t *testing.T) {
 		dir := t.TempDir()
 		blocker := filepath.Join(dir, "output")

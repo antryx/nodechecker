@@ -28,7 +28,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.20.1 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.20.2 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files       []string
@@ -174,6 +174,18 @@ func main() {
 	applyCLIOverrides(cfg, overrides)
 	if cfg.Network.NodeTimeoutSec > config.MaxNodeTimeoutSec {
 		fmt.Fprintf(os.Stderr, "[错误] network.node_timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒，0 表示不限制）\n", cfg.Network.NodeTimeoutSec, config.MaxNodeTimeoutSec)
+		os.Exit(1)
+	}
+	if cfg.Inputs.SubTimeoutSec > config.MaxNodeTimeoutSec {
+		fmt.Fprintf(os.Stderr, "[错误] inputs.sub_timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒）\n", cfg.Inputs.SubTimeoutSec, config.MaxNodeTimeoutSec)
+		os.Exit(1)
+	}
+	if cfg.Unlock.TimeoutSec > config.MaxNodeTimeoutSec {
+		fmt.Fprintf(os.Stderr, "[错误] unlock.timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒）\n", cfg.Unlock.TimeoutSec, config.MaxNodeTimeoutSec)
+		os.Exit(1)
+	}
+	if int64(cfg.Unlock.Retries) > config.MaxUnlockRetries {
+		fmt.Fprintf(os.Stderr, "[错误] unlock.retries (%d) 超出安全退避范围（最大 %d）\n", cfg.Unlock.Retries, config.MaxUnlockRetries)
 		os.Exit(1)
 	}
 	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
@@ -466,10 +478,12 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 	if sink == nil || !sink.Enabled() {
 		return
 	}
-	alive, retried := 0, 0
+	alive, retried, cancelled := 0, 0, 0
 	for _, r := range reports {
 		if r.Alive {
 			alive++
+		} else if r.FailureKind == "cancelled" {
+			cancelled++
 		}
 		if r.Retried {
 			retried++
@@ -487,12 +501,13 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 		}
 	}
 	if err := sink.Close(debuglog.Summary{
-		Total:    len(reports),
-		Alive:    alive,
-		Dead:     len(reports) - alive,
-		Retried:  retried,
-		CSVPath:  outDir,
-		CSVFiles: csvFiles,
+		Total:     len(reports),
+		Alive:     alive,
+		Dead:      len(reports) - alive - cancelled,
+		Cancelled: cancelled,
+		Retried:   retried,
+		CSVPath:   outDir,
+		CSVFiles:  csvFiles,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 写入日志索引失败: %v\n", err)
 	}
@@ -513,13 +528,15 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 			if report, ok := byIndex[entry.Index]; ok {
 				if report.Alive {
 					summary.Alive++
+				} else if report.FailureKind == "cancelled" {
+					summary.Cancelled++
 				}
 				if report.Retried {
 					summary.Retried++
 				}
 			}
 		}
-		summary.Dead = summary.Total - summary.Alive
+		summary.Dead = summary.Total - summary.Alive - summary.Cancelled
 		if err := child.Close(summary); err != nil {
 			fmt.Fprintf(os.Stderr, "[警告] 写入来源日志索引失败: %v\n", err)
 		}

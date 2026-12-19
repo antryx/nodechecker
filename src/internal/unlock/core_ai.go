@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -147,21 +148,25 @@ func (e *SharedEnv) assessChatGPTRegion(ctx context.Context) chatGPTRegionEviden
 
 func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidence {
 	type complianceResp struct {
-		code int
-		hdr  http.Header
-		body []byte
-		err  error
+		code     int
+		hdr      http.Header
+		body     []byte
+		finalURL string
+		err      error
 	}
 	ch := make(chan complianceResp, 1)
 	goSafeSend(ch, complianceResp{err: fmt.Errorf("合规探测异常")}, func() complianceResp {
 		cli := e.NewClient(3)
-		code, hdr, body, _, err := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
-		return complianceResp{code: code, hdr: hdr, body: body, err: err}
+		code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
+		return complianceResp{code: code, hdr: hdr, body: body, finalURL: finalURL, err: err}
 	})
 	traceRegion, traceErr := e.getChatGPTTrace(ctx)
 	resp := <-ch
 	if resp.err != nil {
 		return chatGPTRegionEvidence{reason: "request_error", err: resp.err}
+	}
+	if !isChatGPTComplianceResponseURL(resp.finalURL) {
+		return chatGPTRegionEvidence{reason: "foreign_redirect", err: fmt.Errorf("ChatGPT 合规接口重定向到非预期主机")}
 	}
 
 	lower := strings.ToLower(string(resp.body))
@@ -263,7 +268,10 @@ func (e *SharedEnv) assessChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		e.chatGPTWebMu.Unlock()
 
 		d := e.probeChatGPTWeb(ctx)
-		cacheable := ctx.Err() == nil && (d.passed || d.shellOK || d.locked || d.blocked || !isTransientNetError(d.err))
+		// Unknown business errors are not durable node conclusions; leave them
+		// retryable instead of pinning them in the per-node singleflight cache.
+		cacheable := ctx.Err() == nil && (d.passed || d.shellOK || d.locked || d.blocked ||
+			(d.reason != "business_error" && !isTransientNetError(d.err)))
 		e.chatGPTWebMu.Lock()
 		if cacheable {
 			e.chatGPTWebData = d
@@ -380,7 +388,10 @@ func hasChatGPTChallenge(lower string) bool {
 }
 
 func looksLikeChatGPTDocument(lower string) bool {
-	if !strings.Contains(lower, "chatgpt") || hasStrongChatGPTChallenge(lower) {
+	// Challenge words may be embedded in the application's inline i18n or
+	// bootstrap payload. The caller must handle an actual challenge response
+	// separately; this predicate only recognizes the application shell shape.
+	if !strings.Contains(lower, "chatgpt") {
 		return false
 	}
 	for _, tok := range []string{"cdn.oaistatic.com", "__remixcontext", "__next_data__", `id="root"`, "<title>chatgpt", "auth.openai.com", "data-build="} {
@@ -391,12 +402,51 @@ func looksLikeChatGPTDocument(lower string) bool {
 	return false
 }
 
+var (
+	reChatGPTScriptBlock = regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script\s*>`)
+	reChatGPTStyleBlock  = regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style\s*>`)
+	reChatGPTHTMLComment = regexp.MustCompile(`(?s)<!--.*?-->`)
+)
+
+// chatGPTDocumentVisibleText removes non-visible bootstrap payloads before
+// applying challenge/block vocabulary. A real challenge title or body remains
+// visible even when the response also contains application-shell markers.
+func chatGPTDocumentVisibleText(lower string) string {
+	text := reChatGPTScriptBlock.ReplaceAllString(lower, "")
+	text = reChatGPTStyleBlock.ReplaceAllString(text, "")
+	return reChatGPTHTMLComment.ReplaceAllString(text, "")
+}
+
 func chatGPTLockedWebEvidence(kind string, source string) chatGPTWebEvidence {
 	reason := "unsupported_region"
 	if kind == "ip" {
 		reason = "ip_blocked"
 	}
 	return chatGPTWebEvidence{locked: true, reason: reason, err: fmt.Errorf("ChatGPT %s返回明确限制（%s）", source, reason)}
+}
+
+// chatGTPSessionErrorField reports a non-empty business error field in a
+// successful JSON envelope. Known success codes are not errors; in particular,
+// a session response may legitimately carry code=200 or code="OK".
+func chatGTPSessionErrorField(field string, raw json.RawMessage) bool {
+	s := strings.ToLower(strings.TrimSpace(string(raw)))
+	if s == "" || s == "null" {
+		return false
+	}
+	if field == "error" {
+		switch s {
+		case `""`, "false", "0", `"0"`:
+			return false
+		default:
+			return true
+		}
+	}
+	switch s {
+	case "0", "200", `"0"`, `"200"`, `"ok"`, `"success"`, "false":
+		return false
+	default:
+		return true
+	}
 }
 
 func chatGPTBrowserSecHeaders() map[string]string {
@@ -456,8 +506,15 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	if code == http.StatusTooManyRequests {
 		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 网页会话接口 HTTP 429，边缘限流")}
 	}
-	// A successful JSON object can contain challenge strings in unrelated fields; cf-mitigated header is always authoritative.
-	if isCFMitigatedChallenge(hdr) || ((code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(lower)) {
+	// A successful JSON object or an application-shell HTML document can contain
+	// challenge strings in unrelated fields. cf-mitigated is always authoritative;
+	// full-text challenge matching is only safe for non-shell responses.
+	appShell := code == http.StatusOK && !json.Valid(body) && looksLikeChatGPTDocument(lower)
+	challengeText := lower
+	if appShell {
+		challengeText = chatGPTDocumentVisibleText(lower)
+	}
+	if isCFMitigatedChallenge(hdr) || ((code != http.StatusOK || !json.Valid(body)) && hasStrongChatGPTChallenge(challengeText)) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
 	}
 	if code == http.StatusOK {
@@ -465,18 +522,21 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 		if json.Unmarshal(body, &obj) == nil && obj != nil {
 			// 200 合法 JSON：只检查 error / code 字段，不把正常负载里的普通字段当限制。
 			for _, field := range []string{"error", "code"} {
-				if raw, present := obj[field]; present && string(raw) != "null" {
+				if raw, present := obj[field]; present {
 					if kind, ok := chatGPTExplicitBlockKind(strings.ToLower(string(raw))); ok {
 						return chatGPTLockedWebEvidence(kind, "网页会话接口")
+					}
+					if chatGTPSessionErrorField(field, raw) {
+						return chatGPTWebEvidence{reason: "business_error", err: fmt.Errorf("ChatGPT 网页会话接口返回业务错误，无法确认可用性")}
 					}
 				}
 			}
 			return chatGPTWebEvidence{passed: true, reason: "session_ok"}
 		}
-		if kind, ok := chatGPTExplicitBlockKind(lower); ok {
+		if kind, ok := chatGPTExplicitBlockKind(challengeText); ok {
 			return chatGPTLockedWebEvidence(kind, "网页会话接口")
 		}
-		if hasChatGPTChallenge(lower) {
+		if hasChatGPTChallenge(challengeText) {
 			return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 网页会话接口返回验证页")}
 		}
 		// 200 但非 JSON：可能是端点形态变化，回退首页文档复核，不直接判锁定。
@@ -503,7 +563,11 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	})
 	docCode, docHdr, docBody, docURL, docTruncated, docErr := doRequestReadHeadersTruncated(ctx, cli, http.MethodGet, chatGPTHomeURL, docHeaders, nil, 768*1024)
 	if docErr != nil {
-		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d 非结论响应，首页复核失败: %w", code, docErr)}
+		reason := "session_unverified"
+		if errors.Is(docErr, context.DeadlineExceeded) || isTimeoutErr(docErr) {
+			reason = "session_timeout"
+		}
+		return chatGPTWebEvidence{reason: reason, err: fmt.Errorf("ChatGPT 会话接口 HTTP %d 非结论响应，首页复核失败: %w", code, docErr)}
 	}
 	docLower := strings.ToLower(string(docBody))
 	if isForeignChatGPTRedirect(docCode, docHdr, docURL) {
@@ -511,25 +575,29 @@ func (e *SharedEnv) probeChatGPTWeb(ctx context.Context) chatGPTWebEvidence {
 	}
 	docMitigated := isCFMitigatedChallenge(docHdr)
 	shell := docCode == http.StatusOK && !docMitigated && looksLikeChatGPTDocument(docLower)
+	docChallengeText := docLower
+	if shell {
+		docChallengeText = chatGPTDocumentVisibleText(docLower)
+	}
 	if docCode == http.StatusTooManyRequests {
 		return chatGPTWebEvidence{blocked: true, reason: "rate_limited", err: fmt.Errorf("ChatGPT 首页 HTTP 429，边缘限流")}
 	}
-	if docMitigated || hasStrongChatGPTChallenge(docLower) {
+	if docMitigated || hasStrongChatGPTChallenge(docChallengeText) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 首页返回验证页")}
 	}
-	if !shell {
-		if kind, ok := chatGPTExplicitBlockKind(docLower); ok {
-			return chatGPTLockedWebEvidence(kind, "首页")
-		}
+	if kind, ok := chatGPTExplicitBlockKind(docChallengeText); ok {
+		return chatGPTLockedWebEvidence(kind, "首页")
 	}
-	if docCode == http.StatusForbidden || (!shell && hasChatGPTChallenge(docLower)) {
+	if docCode == http.StatusForbidden || hasChatGPTChallenge(docChallengeText) {
 		return chatGPTWebEvidence{blocked: true, reason: "challenge", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页被验证或风控拦截（HTTP %d）", code, docCode)}
+	}
+	if docTruncated {
+		// A truncated application shell is not a complete document-only
+		// proof. Check truncation before accepting shellOK.
+		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核响应超过读取上限被截断: %w", code, io.ErrUnexpectedEOF)}
 	}
 	if shell {
 		return chatGPTWebEvidence{shellOK: true, reason: "document_only"}
-	}
-	if docTruncated {
-		return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核响应超过读取上限被截断", code)}
 	}
 	return chatGPTWebEvidence{reason: "session_unverified", err: fmt.Errorf("ChatGPT 会话接口 HTTP %d，首页复核 HTTP %d，未完成网页风控核验", code, docCode)}
 }
@@ -608,14 +676,9 @@ func detectChatGPTWeb(ctx context.Context, env *SharedEnv) Result {
 }
 
 func validOpenAIRegion(region string) bool {
-	if len(region) != 2 {
-		return false
-	}
-	region = strings.ToUpper(region)
-	if region == "XX" {
-		return false // Cloudflare 未知地区占位码，不能当作有效国家
-	}
-	return region[0] >= 'A' && region[0] <= 'Z' && region[1] >= 'A' && region[1] <= 'Z'
+	// A two-letter shape is not enough: ZZ and other unassigned codes must
+	// not become positive region evidence.
+	return validISOAlpha2(region)
 }
 
 const geminiAnonConsentCookie = "SOCS=CAESEwgDEgk0ODE3Nzk3MjQaAmVuIAEaBgiA_LyaBg; CONSENT=YES+cb.20220301-11-p0.en+FX+700"
@@ -1142,9 +1205,54 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 	if !validCountry {
 		return conflict("invalid_region", fmt.Errorf("Gemini 页面地区代码无效"))
 	}
-	if appParsed && rootParsed && appCand != rootCand && geminiBlockedAlpha3[appCand] != geminiBlockedAlpha3[rootCand] {
-		// 双页在「是否受限」上互斥：即便 policies 支持其中一页，也说明另一页取数受实验/静态表干扰。
-		return conflict("contradictory_pages", fmt.Errorf("Gemini /app(%s) 与 /(%s) 在受限属性上冲突", appCand, rootCand))
+	if appParsed && rootParsed && appCand != rootCand {
+		if geminiBlockedAlpha3[appCand] != geminiBlockedAlpha3[rootCand] {
+			// 双页在「是否受限」上互斥：即便 policies 支持其中一页，也说明另一页取数受实验/静态表干扰。
+			return conflict("contradictory_pages", fmt.Errorf("Gemini /app(%s) 与 /(%s) 在受限属性上冲突", appCand, rootCand))
+		}
+		// 两页国家不同不能仅因同属支持/受限而任选其一。独立信号必须全部指向
+		// 同一个候选国，才能继续沿用该页的功能标记和地区结论。
+		confirmed := ""
+		for _, candidate := range []string{appCand, rootCand} {
+			candidateCC := ""
+			if c, ok := exactISOAlpha3(candidate); ok {
+				candidateCC = c.Alpha2()
+			}
+			matched, consistent := false, true
+			for _, signal := range []string{cross.googleA3, cross.googleCC, cross.cfCC} {
+				if signal == "" {
+					continue
+				}
+				if signal == candidate || (candidateCC != "" && signal == candidateCC) {
+					matched = true
+				} else {
+					consistent = false
+				}
+			}
+			if matched && consistent {
+				if confirmed != "" && confirmed != candidate {
+					confirmed = ""
+					break
+				}
+				confirmed = candidate
+			}
+		}
+		if confirmed == "" {
+			return conflict("region_conflict", fmt.Errorf("Gemini /app(%s) 与 /(%s) 的国家证据不一致", appCand, rootCand))
+		}
+		if confirmed != cand {
+			cand = confirmed
+			if confirmed == rootCand {
+				primary, secondary = root, app
+				src = rootSrc
+			} else {
+				primary, secondary = app, root
+				src = appSrc
+			}
+			if c, ok := exactISOAlpha3(cand); ok {
+				country, candCC = c, c.Alpha2()
+			}
+		}
 	}
 
 	switch src {
@@ -1191,8 +1299,7 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 
 	corroboratedBlocked := cross.googleA3 == cand ||
 		(cross.googleCC != "" && cross.googleCC == candCC) ||
-		cross.cfCC == candCC ||
-		(cross.googleCC != "" && geminiBlockedAlpha2[cross.googleCC] && (src == "both" || (src == "main" && primary.pageKind == "shell")))
+		cross.cfCC == candCC
 	if corroboratedBlocked {
 		evidence := geminiBlockedEvidence("Gemini 政策地区在受限名单且独立地区信号印证", cand)
 		return finish(Result{Status: StatusLocked, Region: cand, PageRegion: cand, Reason: "policy_region_blocked", Evidence: evidence, RegionSource: "gemini_page"})
@@ -1455,6 +1562,15 @@ func applyClaudeRegion(r *Result, bootstrapCC, traceLoc string) {
 	}
 }
 
+// claudeUnresolvedStaticRegion reports whether a restricted edge region is
+// still unresolved. An API authentication response alone must not wash that
+// evidence white; only a backend country explicitly outside the static block
+// list can override it.
+func claudeUnresolvedStaticRegion(traceLoc, bootstrapCC string) bool {
+	return traceLoc != "" && claudeBlockedCountries[traceLoc] &&
+		(bootstrapCC == "" || claudeBlockedCountries[bootstrapCC])
+}
+
 // probeClaudeBootstrap 读取 Anthropic 后端 /api/bootstrap：
 //   - HTTP 200 JSON 提取 statsig.user.country 作为地区来源增强；
 //   - HTTP 403 且含结构化 permission_error / region_unavailable（无 cf-mitigated）作为明确锁区证据。
@@ -1662,6 +1778,18 @@ func detectClaude(ctx context.Context, env *SharedEnv) Result {
 	if api.Status == StatusError {
 		return res
 	}
+	// A challenged page is not positive region evidence. If the edge region is
+	// still restricted and bootstrap did not independently clear it, API 401
+	// must produce a conflict rather than an unlocked result.
+	if api.Status == StatusUnlocked && claudeUnresolvedStaticRegion(traceLoc, bootstrapCC) {
+		conflict := Result{
+			Status: StatusError,
+			Reason: "region_conflict",
+			Err:    fmt.Errorf("Claude 边缘地区 %s 在受限名单，但 API 返回 401 且后端地区未确认支持", traceLoc),
+		}
+		applyClaudeRegion(&conflict, bootstrapCC, traceLoc)
+		return conflict
+	}
 	applyClaudeRegion(&api, bootstrapCC, traceLoc)
 	if api.Status == StatusUnlocked {
 		api.Evidence = "Claude API 允许该出口（返回鉴权错误而非地区限制）；网页端被风控拦截未验证"
@@ -1715,7 +1843,20 @@ func detectClaudeWebWithTrace(ctx context.Context, env *SharedEnv) (Result, stri
 		cancelTrace()
 		return fmtErr(err), ""
 	}
-	traceLoc := <-traceCh
+	traceLoc := ""
+	if err == nil || errors.Is(err, errClaudeRegionRedirect) {
+		// The login response is the primary evidence. Give the optional trace
+		// a bounded grace window instead of letting a slow side request consume
+		// the whole platform attempt.
+		timer := time.NewTimer(500 * time.Millisecond)
+		select {
+		case traceLoc = <-traceCh:
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
+	cancelTrace()
 	if err != nil {
 		return Result{Status: StatusLocked, Reason: "web_region_blocked", Evidence: "Claude 登录页重定向至官方地区不可用页面"}, traceLoc
 	}

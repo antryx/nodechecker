@@ -129,8 +129,8 @@ func TestRunAllTracedRiskFailureDoesNotRefetchPerColumn(t *testing.T) {
 	}
 }
 
-func TestNetflixWindowNeedsScanSkipsLargePositiveChunks(t *testing.T) {
-	if netflixWindowNeedsScan(`<head></head><div data-uia="episodes">isplayable og:video remind-me isupcoming`, minNetflixPositiveScan+4096) {
+func TestNetflixWindowNeedsScanSkipsPositiveChunks(t *testing.T) {
+	if netflixWindowNeedsScan(`<head></head><div data-uia="episodes">isplayable og:video remind-me isupcoming`) {
 		t.Fatal("positive-only chunk past minNetflixPositiveScan must not trigger full-buffer rescan")
 	}
 	for _, tok := range []string{
@@ -144,7 +144,7 @@ func TestNetflixWindowNeedsScanSkipsLargePositiveChunks(t *testing.T) {
 		"not available in your current region",
 		"netflix error",
 	} {
-		if !netflixWindowNeedsScan("prefix "+tok+" suffix", 1024) {
+		if !netflixWindowNeedsScan("prefix " + tok + " suffix") {
 			t.Errorf("expected token %q to trigger scan", tok)
 		}
 	}
@@ -182,14 +182,77 @@ func TestTorExitListDirectClientAndAbortDoesNotPoisonCache(t *testing.T) {
 		}, nil
 	})}
 
-	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); loaded || hit {
-		t.Fatalf("aborted fetch must return uncovered, got loaded=%v hit=%v", loaded, hit)
+	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); !loaded || !hit {
+		t.Fatalf("caller must receive the successful retry result, got loaded=%v hit=%v", loaded, hit)
 	}
 	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); !loaded || !hit {
-		t.Fatalf("aborted fetch must not stamp fail cooldown; second fetch got loaded=%v hit=%v", loaded, hit)
+		t.Fatalf("aborted fetch must not stamp fail cooldown; cached result got loaded=%v hit=%v", loaded, hit)
 	}
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("expected 2 fetch attempts after aborted first fetch, got %d", got)
+	}
+}
+
+func TestTorExitListPanicReleasesFlightWithoutFailCooldown(t *testing.T) {
+	resetTorExitListCache()
+	t.Cleanup(resetTorExitListCache)
+
+	var lines []string
+	for i := 1; i <= 12; i++ {
+		lines = append(lines, fmt.Sprintf("185.220.101.%d", i))
+	}
+	body := strings.Join(lines, "\n") + "\n"
+	var hits atomic.Int32
+	cli := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if hits.Add(1) == 1 {
+			panic("tor list test panic")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})}
+
+	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); !loaded || !hit {
+		t.Fatalf("panic must release the flight and allow a healthy retry: loaded=%v hit=%v", loaded, hit)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("panic retry fetch count=%d, want 2", got)
+	}
+}
+
+func TestTorExitListParentDeadlineDoesNotStartFailCooldown(t *testing.T) {
+	resetTorExitListCache()
+	t.Cleanup(resetTorExitListCache)
+
+	var lines []string
+	for i := 1; i <= 12; i++ {
+		lines = append(lines, fmt.Sprintf("185.220.101.%d", i))
+	}
+	body := strings.Join(lines, "\n") + "\n"
+	var hits atomic.Int32
+	cli := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		if hits.Add(1) == 1 {
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})}
+
+	parent, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if loaded, hit := queryTorExitListCached(context.Background(), parent, cli, "185.220.101.5"); loaded || hit {
+		t.Fatalf("expired owner must not produce a Tor result: loaded=%v hit=%v", loaded, hit)
+	}
+	if loaded, hit := queryTorExitListCached(context.Background(), context.Background(), cli, "185.220.101.5"); !loaded || !hit {
+		t.Fatalf("owner deadline poisoned the global fail cooldown: loaded=%v hit=%v", loaded, hit)
 	}
 }
 
@@ -293,18 +356,19 @@ func TestIPProfileCacheEvictsTransportAbortedProfile(t *testing.T) {
 		}
 	}
 
-	// 验证 isTransportAbortErr 准确区分 net.ErrClosed / 外部 context.Canceled 与自身上下文超时。
+	// 验证 isTransportAbortErr 将连接关闭、取消和DeadlineExceeded都视为不完整画像，
+	// 防止超时后的半残响应被后续节点复用。
 	liveCtx := context.Background()
 	if !isTransportAbortErr(liveCtx, net.ErrClosed) {
 		t.Fatal("net.ErrClosed must be treated as transport abort")
 	}
 	if !isTransportAbortErr(liveCtx, context.Canceled) {
-		t.Fatal("context.Canceled while attempt ctx live must be treated as transport abort")
+		t.Fatal("context.Canceled must be treated as transport abort")
 	}
 	expiredCtx, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancelExpired()
-	if isTransportAbortErr(expiredCtx, context.DeadlineExceeded) {
-		t.Fatal("deadline exceeded must not be treated as transport abort")
+	if !isTransportAbortErr(expiredCtx, context.DeadlineExceeded) {
+		t.Fatal("deadline exceeded must not be cached as a complete profile")
 	}
 	// 直接验证 sibling 遇 net.ErrClosed 标记后的缓存逐出逻辑。
 	scamErr, err := queryScamalyticsScoreErr(context.Background(), &http.Client{Transport: abortRT}, ip)
@@ -380,6 +444,26 @@ func TestBrowserRoundTripperH2Singleflight(t *testing.T) {
 	}
 	if got := dials.Load(); got != 1 {
 		t.Fatalf("concurrent h2 requests triggered %d dials, want 1", got)
+	}
+}
+
+func TestBrowserRoundTripperDoesNotLeakCancellationAfterRebuilds(t *testing.T) {
+	var dials atomic.Int32
+	rt := newBrowserRoundTripper(&http.Transport{})
+	rt.dialFn = func(ctx context.Context, addr, host string) (net.Conn, string, error) {
+		dials.Add(1)
+		return nil, "", context.Canceled
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://example.test/page", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rt.RoundTrip(req)
+	if !errors.Is(err, errH2FlightAborted) || errors.Is(err, context.Canceled) {
+		t.Fatalf("healthy request received a cancellation instead of transport failure: %v", err)
+	}
+	if got := dials.Load(); got != 2 {
+		t.Fatalf("dial attempts=%d, want bounded retry of 2", got)
 	}
 }
 

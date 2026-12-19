@@ -38,6 +38,10 @@ func TestAccuracyClaudeBoundaries(t *testing.T) {
 }
 
 func TestAccuracyGeminiBoundaries(t *testing.T) {
+	wantReasons := map[string]string{
+		"partial flag": "contradictory_flags",
+		"contradictory flags on restricted region": "contradictory_flags",
+	}
 	for _, tc := range []struct {
 		name    string
 		landing string
@@ -50,9 +54,9 @@ func TestAccuracyGeminiBoundaries(t *testing.T) {
 		{"static restricted region", "CN", `[1,null,null,1,2,"CHN"]`, StatusLocked},
 		{"restricted region partial flag", "CN", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"restricted region suspect flags", "CN", `[1,null,null,1,2,"CHN"][45700351,null,true,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"partial flag", "US", `45631641,null,true`, StatusError},
+		{"partial flag", "CN", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"complete feature flag", "US", `[1,null,null,1,2,"USA"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
-		{"contradictory flags on restricted region", "US", `[45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		{"contradictory flags on restricted region", "CN", `[1,null,null,1,2,"CHN"][45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"invalid country", "US", `[1,null,null,1,2,"ZZZ"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"challenge", "US", `Just a moment cf_chl [45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		// 落地国家为 US：备用正则提取到受限区代码但缺少第二独立源印证时保持不明确，不得误判 ×。
@@ -83,8 +87,9 @@ func TestAccuracyGeminiBoundaries(t *testing.T) {
 				},
 			})
 			defer cleanup()
-			if got := detectGemini(context.Background(), env); got.Status != tc.want {
-				t.Fatalf("got %+v want %v", got, tc.want)
+			wantReason := wantReasons[tc.name]
+			if got := detectGemini(context.Background(), env); got.Status != tc.want || (wantReason != "" && got.Reason != wantReason) {
+				t.Fatalf("got %+v want status=%v reason=%q", got, tc.want, wantReason)
 			}
 		})
 	}
@@ -582,6 +587,8 @@ func TestUncertainCategoryNormalization(t *testing.T) {
 		{Result{Status: StatusLocked}, ""},
 		{Result{Status: StatusSkipped, Err: context.Canceled}, ""},
 		{Result{Status: StatusError, RawValue: "未知"}, "证据不足"},
+		{Result{Status: StatusError, RawValue: "未核全", Reason: "risk_partial"}, "证据不足"},
+		{Result{Status: StatusError, RawValue: "无"}, ""},
 		{Result{Status: StatusError, RawValue: "-", Err: errIPIntelUnavailable}, "请求失败"},
 		{Result{Status: StatusError, Err: context.DeadlineExceeded}, "超时"},
 		{Result{Status: StatusError, Reason: "forbidden_ambiguous"}, "风控"},

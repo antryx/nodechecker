@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -286,8 +287,8 @@ func TestNetflixRegionPrecedenceAndValidation(t *testing.T) {
 			if got.Status != StatusUnlocked {
 				t.Fatalf("expected unlock: %+v", got)
 			}
-			if got.Region != tc.wantRegion {
-				t.Fatalf("region=%q source=%q evidence=%q; want %q (%s)", got.Region, got.RegionSource, got.Evidence, tc.wantRegion, tc.wantSource)
+			if got.Region != tc.wantRegion || got.RegionSource != tc.wantSource {
+				t.Fatalf("region=%q source=%q evidence=%q; want %q/%q", got.Region, got.RegionSource, got.Evidence, tc.wantRegion, tc.wantSource)
 			}
 			if tc.wantSource != "" && !strings.Contains(got.Evidence, "70143836=ok_") {
 				t.Fatalf("missing probe token: %s", got.Evidence)
@@ -325,25 +326,10 @@ func TestNetflixSameHostRedirectLocaleAndOwnedSkip(t *testing.T) {
 
 func TestNetflixSummaryErrorKeepsTransientRetryWithoutLeakingRawError(t *testing.T) {
 	secretURL := "https://proxy-secret.invalid:443"
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hj, ok := w.(http.Hijacker)
-		if !ok {
-			t.Fatal("hijack unsupported")
-		}
-		conn, rw, err := hj.Hijack()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-		_, _ = io.WriteString(rw, `HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5000\r\n\r\n<html><head><meta property="og:title" content="Show">`)
-		_ = rw.Flush()
-	}))
-	defer srv.Close()
-	tr := srv.Client().Transport.(*http.Transport).Clone()
-	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	tr.DialContext = redirectToLocalServer(srv)
-	defer tr.CloseIdleConnections()
+	transportErr := fmt.Errorf("dial %s: %w", secretURL, io.ErrUnexpectedEOF)
+	tr := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+		return nil, transportErr
+	}}
 	got := detectNetflix(context.Background(), &SharedEnv{BaseTransport: tr})
 	if got.Status != StatusError || got.Reason != "request_error" {
 		t.Fatalf("want StatusError/request_error, got %+v", got)
@@ -411,6 +397,23 @@ func TestNetflixWaveCanceledSiblingsAreSkippedNotNetErr(t *testing.T) {
 	}
 }
 
+func TestNetflixUncertainReasonPrefersRetryableNetworkError(t *testing.T) {
+	permanent := errors.New("connection refused")
+	probes := []netflixTitleProbe{
+		{code: "read_error", err: permanent},
+		{code: "neterr", err: io.ErrUnexpectedEOF},
+	}
+	reason, cause := netflixUncertainReason(probes)
+	if reason != "request_error" || !errors.Is(cause, io.ErrUnexpectedEOF) || errors.Is(cause, permanent) {
+		t.Fatalf("first permanent error hid a retryable sibling: reason=%q cause=%v", reason, cause)
+	}
+
+	reason, cause = netflixUncertainReason(probes[:1])
+	if reason != "request_error" || !errors.Is(cause, permanent) {
+		t.Fatalf("permanent-only fallback changed: reason=%q cause=%v", reason, cause)
+	}
+}
+
 func TestNetflix403ReadsPastHeadForSplitMarker(t *testing.T) {
 	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -423,6 +426,31 @@ func TestNetflix403ReadsPastHeadForSplitMarker(t *testing.T) {
 	p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id: "70143836"})
 	if p.code != "nsez_403" || p.status != http.StatusForbidden {
 		t.Fatalf("split marker missed: %+v", p)
+	}
+}
+
+func TestNetflixHTTPErrorStatusPrecedesBodyMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		code   string
+	}{
+		{name: "rate limit beats Netflix marker", status: http.StatusTooManyRequests, body: "nsez-403 cf_chl", code: "rate_limited"},
+		{name: "server error beats challenge", status: http.StatusInternalServerError, body: "Just a moment... cf_chl", code: "http_500"},
+		{name: "allowed forbidden status still reads challenge", status: http.StatusForbidden, body: "Just a moment... cf_chl", code: "challenge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			defer cleanup()
+			got := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id: "70143836", kind: netflixLicensedTitle})
+			if got.code != tc.code {
+				t.Fatalf("got code=%q status=%d err=%v, want %q", got.code, got.status, got.err, tc.code)
+			}
+		})
 	}
 }
 

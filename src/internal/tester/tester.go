@@ -528,7 +528,8 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			budget.markTruncated(&rep, "延迟采样", tr, coldStart)
 			return rep, attemptCountry, attemptUnlock
 		}
-		// 若探测目标返回 403/404/429/503，隧道已连通但探测站自身拒访/限流，不按死节点早退。
+		// 已收到任何 HTTP 响应（包括非 2xx）都证明请求到达了 HTTP 层；
+		// 非 2xx 仍不算可用延迟，但应继续用独立证据判断，而不是直接按死节点早退。
 		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead && !tunnelProvenHTTP {
 			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
 			return rep, attemptCountry, attemptUnlock
@@ -683,8 +684,10 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			unlockStart := time.Now()
 			unlockCtx, cancelUnlock := budget.context(ctx)
 			env := &unlock.SharedEnv{
-				BaseTransport:  pClient.Transport,
-				RootCtx:        unlockCtx,
+				BaseTransport: pClient.Transport,
+				// Shared IP/Tor singleflights belong to the whole run, not to
+				// this node's short-lived unlock budget.
+				RootCtx:        ctx,
 				LandingIP:      rep.LandingIP,
 				LandingCountry: country,
 				IPApiURL:       r.cfg.Unlock.IPApiURL,
@@ -1260,12 +1263,11 @@ func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.C
 	r.sampleKeepAliveRTT(ctx, httpCli, targetURL, rep)
 }
 
-func isTargetHTTPBlockStatus(code int) bool {
-	// 仅对明确来自目标站的拒访/缺失/限流/维护状态放行后续阶段；严禁放行 407（认证）与 502/504（代理网关失败）。
-	return code == http.StatusForbidden ||
-		code == http.StatusNotFound ||
-		code == http.StatusTooManyRequests ||
-		code == http.StatusServiceUnavailable
+// hasHTTPResponse 只判断是否已经收到 HTTP 响应。非 2xx 不能作为可用延迟样本，
+// 但它仍证明请求到达了 HTTP 层，后续应使用独立的落地、解锁和测速证据，而不是直接判死。
+// 拨号/代理握手失败等没有响应的错误仍由 StatusCode==0 表示，会走 skip_if_dead 的快速判死。
+func hasHTTPResponse(code int) bool {
+	return code != 0
 }
 
 func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) (*http.Client, string, bool, bool) {
@@ -1285,7 +1287,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 			}
 			rep.FailureKind = "network"
 			rep.ColdTiming = cold.Timing
-			return nil, "", false, isTargetHTTPBlockStatus(cold.StatusCode)
+			return nil, "", false, hasHTTPResponse(cold.StatusCode)
 		}
 		// 冷启动失败时，换用备用探测地址再确认 1 次（既排除单站点偶发阻断，又避免死节点重复空耗超时）
 		altURL := r.cfg.Latency.FallbackProbeURL
@@ -1304,7 +1306,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 				rep.ErrorMsg = firstErr
 			}
 			rep.ColdTiming = cold.Timing
-			return nil, "", false, isTargetHTTPBlockStatus(cold.StatusCode) || isTargetHTTPBlockStatus(alt.StatusCode)
+			return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
 		}
 	}
 
@@ -1546,9 +1548,17 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 	probeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := probeClient.Do(req)
 	timing, firstByteDur := col.snapshot()
+	statusCode := 0
+	if resp != nil {
+		statusCode = resp.StatusCode
+	}
 	if err != nil {
-		// 失败时也带上已捕获的分段（例如隧道建好了但 TLS 握手失败），诊断链路能看到卡在哪一段
-		return probeOutcome{Err: classifyRequestError(err), Timing: timing}
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		// 失败时也带上已捕获的分段（例如隧道建好了但 TLS 握手失败），诊断链路能看到卡在哪一段。
+		// Do 可能同时返回响应和错误；保留状态码，便于区分“已收到 HTTP 响应”和“未建立连接”。
+		return probeOutcome{StatusCode: statusCode, Err: classifyRequestError(err), Timing: timing}
 	}
 	_, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -1557,11 +1567,11 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 		if readErr == nil {
 			readErr = reqCtx.Err()
 		}
-		return probeOutcome{Err: classifyRequestError(readErr), Timing: timing}
+		return probeOutcome{StatusCode: statusCode, Err: classifyRequestError(readErr), Timing: timing}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return probeOutcome{StatusCode: resp.StatusCode, Err: fmt.Sprintf("探测地址返回 HTTP %d", resp.StatusCode), Timing: timing}
+		return probeOutcome{StatusCode: statusCode, Err: fmt.Sprintf("探测地址返回 HTTP %d", statusCode), Timing: timing}
 	}
 
 	elapsed := time.Since(start)
@@ -1572,7 +1582,7 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 	if ms < 1 {
 		ms = 1
 	}
-	return probeOutcome{Ms: ms, OK: true, Reused: reused.Load(), Timing: timing}
+	return probeOutcome{StatusCode: statusCode, Ms: ms, OK: true, Reused: reused.Load(), Timing: timing}
 }
 
 // stage1Detail 阶段 1 的诊断明细：失败原因 + 冷启动分段耗时（有数据时才附上）
@@ -2058,7 +2068,9 @@ func (r *Runner) tryDownloadStreamsDetailed(
 				sawOtherStreamTraffic.Store(true)
 				return
 			}
-			reader := bufio.NewReader(resp.Body)
+			// Limit the source before bufio can prefetch. Otherwise a small
+			// per-stream budget can still be consumed by a 4 KiB reader buffer.
+			reader := bufio.NewReader(io.LimitReader(resp.Body, perStreamBytes))
 			if peekLen := int(min(perStreamBytes, 512)); peekLen > 0 {
 				prefix, _ := reader.Peek(peekLen)
 				if looksLikeHTMLResponse(prefix) {

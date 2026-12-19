@@ -103,14 +103,17 @@ ss://YWVzLTI1Ni1nY206cHc@198.51.100.8:8389#tail-link
 	if len(entries) == 0 {
 		t.Fatal("expected entries, got none")
 	}
-	var sawTail bool
-	for _, e := range entries {
-		if strings.Contains(e.Name, "tail-link") && e.ParseError == "" && e.RawConfig != nil {
-			sawTail = true
-		}
+	if len(entries) != 3 || entries[0].Name != "ok-one" || entries[1].Name != "broken-yaml" || entries[2].Name != "tail-link" {
+		t.Fatalf("recoverable block nodes/order changed: %v", namesOf(entries))
 	}
-	if !sawTail {
-		t.Errorf("tail link dropped when block had invalid YAML syntax; names=%v", namesOf(entries))
+	if entries[0].ParseError != "" || entries[0].RawConfig == nil {
+		t.Errorf("valid sibling was not recovered: %+v", entries[0])
+	}
+	if entries[1].ParseError == "" {
+		t.Errorf("malformed block node was accepted as valid: %+v", entries[1])
+	}
+	if entries[2].ParseError != "" || entries[2].RawConfig == nil {
+		t.Errorf("tail link was not preserved: %+v", entries[2])
 	}
 }
 

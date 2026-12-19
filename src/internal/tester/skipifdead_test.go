@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -52,16 +53,28 @@ func skipIfDeadConfig(skipIfDead bool) *config.Config {
 // 「依赖外网的假通过/假失败」，还会污染 CI 网络。
 //
 // 用 502 而不是挂起：探测对非 2xx 立即判失败，用例是确定性的、不等待超时。
-func startPoisonProxy(t *testing.T) (host string, port int, hits *atomic.Int32) {
+type poisonProxyStats struct {
+	hits      atomic.Int32
+	speedHits atomic.Int32
+}
+
+func startPoisonProxyStats(t *testing.T) (host string, port int, stats *poisonProxyStats) {
 	t.Helper()
-	var n atomic.Int32
+	stats = &poisonProxyStats{}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen poison proxy: %v", err)
 	}
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			n.Add(1)
+			stats.hits.Add(1)
+			target := r.Host
+			if r.URL.Host != "" {
+				target = r.URL.Host
+			}
+			if strings.Contains(strings.ToLower(target), "speed.invalid") {
+				stats.speedHits.Add(1)
+			}
 			if r.Method == http.MethodConnect {
 				// 拒绝建隧道：客户端会立刻看到 502 而不是挂住
 				w.WriteHeader(http.StatusBadGateway)
@@ -80,7 +93,13 @@ func startPoisonProxy(t *testing.T) (host string, port int, hits *atomic.Int32) 
 	t.Cleanup(func() { _ = srv.Close() })
 
 	addr := ln.Addr().(*net.TCPAddr)
-	return "127.0.0.1", addr.Port, &n
+	return "127.0.0.1", addr.Port, stats
+}
+
+func startPoisonProxy(t *testing.T) (host string, port int, hits *atomic.Int32) {
+	t.Helper()
+	host, port, stats := startPoisonProxyStats(t)
+	return host, port, &stats.hits
 }
 
 // startAlwaysOKProxy 启动一个「全放行」本地代理：任何 CONNECT 与普通请求
@@ -187,7 +206,7 @@ func TestSkipIfDeadTrueReturnsAfterLatencyStage(t *testing.T) {
 //  2. 拿到的那条结果绝不能是 StatusLocked —— 探测失败必须落成 unknown / skipped，
 //     否则就会把「节点连不上」误报成「平台封了它」，破坏 README 承诺的 - / × 语义。
 func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
-	pHost, pPort, hits := startPoisonProxy(t)
+	pHost, pPort, stats := startPoisonProxyStats(t)
 	cfg := skipIfDeadConfig(false)
 
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
@@ -208,9 +227,13 @@ func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
 	if rep.BandwidthMBps != 0 {
 		t.Fatalf("代理恒 502，带宽必须为 0，got %.2f", rep.BandwidthMBps)
 	}
-	// false 分支比 true 分支多打了落地识别 / 解锁 / 测速
-	if n := hits.Load(); n < 2 {
+	// A total request count cannot distinguish unlock from speed. Require a
+	// request whose actual target is the configured speed endpoint as well.
+	if n := stats.hits.Load(); n < 2 {
 		t.Fatalf("SkipIfDead=false 时后续阶段都应发出请求，代理仅被请求 %d 次", n)
+	}
+	if n := stats.speedHits.Load(); n == 0 {
+		t.Fatal("SkipIfDead=false did not issue a request to the configured speed endpoint")
 	}
 	if rep.Truncated {
 		t.Fatalf("明确失败不应标记为预算截断，TruncatedStage=%q", rep.TruncatedStage)

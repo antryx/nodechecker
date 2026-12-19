@@ -13,7 +13,10 @@ import (
 	"golang.org/x/net/http2"
 )
 
-var errNotH2 = errors.New("utls: server did not negotiate h2")
+var (
+	errNotH2           = errors.New("utls: server did not negotiate h2")
+	errH2FlightAborted = errors.New("utls: HTTP/2 connection flight aborted")
+)
 
 type utlsStdConn struct {
 	*utls.UConn
@@ -56,6 +59,24 @@ func (rt *browserRoundTripper) dial(ctx context.Context, addr, host string) (net
 	return rt.dialUTLS(ctx, addr, host)
 }
 
+// roundTripH2 retries only idempotent, bodyless requests after a cached
+// HTTP/2 connection fails. The caller can then establish a fresh connection
+// instead of returning a transient connection-state error to the probe.
+func (rt *browserRoundTripper) roundTripH2(req *http.Request, addr string, cc *http2.ClientConn) (resp *http.Response, err error, retry bool) {
+	resp, err = cc.RoundTrip(req)
+	if err == nil || req.Context().Err() != nil ||
+		(req.Method != http.MethodGet && req.Method != http.MethodHead) ||
+		(req.Body != nil && req.Body != http.NoBody) {
+		return resp, err, false
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	rt.h2Conns.CompareAndDelete(addr, cc)
+	_ = cc.Close()
+	return nil, err, true
+}
+
 func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
 		return rt.base.RoundTrip(req)
@@ -71,7 +92,11 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 		if cached, ok := rt.h2Conns.Load(addr); ok {
 			cc := cached.(*http2.ClientConn)
 			if cc.CanTakeNewRequest() {
-				return cc.RoundTrip(req)
+				resp, err, retry := rt.roundTripH2(req, addr, cc)
+				if retry && attempt == 0 {
+					continue
+				}
+				return resp, err
 			}
 			rt.h2Conns.CompareAndDelete(addr, cc)
 		}
@@ -90,26 +115,62 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 				if errors.Is(f.err, errNotH2) {
 					return rt.roundTripH1(req, addr, host, nil)
 				}
+				if req.Context().Err() != nil {
+					return nil, req.Context().Err()
+				}
 				// 领跑者的 ctx 取消或超时不影响仍存活的等待者重试建连。
-				if (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) && req.Context().Err() == nil && attempt == 0 {
-					continue
+				if errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded) {
+					if attempt == 0 {
+						continue
+					}
+					return nil, errH2FlightAborted
 				}
 				return nil, f.err
 			}
 			if f.cc != nil {
 				if f.cc.CanTakeNewRequest() {
-					return f.cc.RoundTrip(req)
+					resp, err, retry := rt.roundTripH2(req, addr, f.cc)
+					if retry && attempt == 0 {
+						continue
+					}
+					return resp, err
 				}
 				rt.h2Conns.CompareAndDelete(addr, f.cc)
 			}
 			continue
 		}
 
-		conn, proto, err := rt.dial(req.Context(), addr, host)
-		if err != nil {
+		flightDone := false
+		finishFlight := func(cc *http2.ClientConn, err error) {
+			if flightDone {
+				return
+			}
+			flightDone = true
+			flight.cc = cc
 			flight.err = err
 			rt.h2Flights.CompareAndDelete(addr, flight)
 			close(flight.done)
+		}
+		// A panic in the leader must still release every waiter. The panic
+		// continues to the surrounding recovery boundary after this defer.
+		defer func() {
+			if !flightDone {
+				finishFlight(nil, errH2FlightAborted)
+			}
+		}()
+
+		conn, proto, err := rt.dial(req.Context(), addr, host)
+		if err != nil {
+			finishFlight(nil, err)
+			if req.Context().Err() != nil {
+				return nil, req.Context().Err()
+			}
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				if attempt == 0 {
+					continue
+				}
+				return nil, errH2FlightAborted
+			}
 			return nil, err
 		}
 
@@ -118,25 +179,23 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 			cc, err := h2Tr.NewClientConn(conn)
 			if err != nil {
 				_ = conn.Close()
-				flight.err = err
-				rt.h2Flights.CompareAndDelete(addr, flight)
-				close(flight.done)
+				finishFlight(nil, err)
 				return nil, err
 			}
 			rt.h2Conns.Store(addr, cc)
-			flight.cc = cc
-			rt.h2Flights.CompareAndDelete(addr, flight)
-			close(flight.done)
-			return cc.RoundTrip(req)
+			finishFlight(cc, nil)
+			resp, err, retry := rt.roundTripH2(req, addr, cc)
+			if retry && attempt == 0 {
+				continue
+			}
+			return resp, err
 		}
 
 		// 非 h2：提前结束单飞让等待者直接走 H1，避免阻塞在领跑者的完整 HTTP 响应上。
-		flight.err = errNotH2
-		rt.h2Flights.CompareAndDelete(addr, flight)
-		close(flight.done)
+		finishFlight(nil, errNotH2)
 		return rt.roundTripH1(req, addr, host, conn)
 	}
-	return nil, context.Canceled
+	return nil, errH2FlightAborted
 }
 
 func (rt *browserRoundTripper) roundTripH1(req *http.Request, addr, host string, preConn net.Conn) (*http.Response, error) {
@@ -231,7 +290,7 @@ func (e *SharedEnv) NewBrowserClient(maxRedirects int) *http.Client {
 		Transport: e.BrowserTransport(),
 		Timeout:   0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
+			if len(via) > maxRedirects {
 				return http.ErrUseLastResponse
 			}
 			return nil

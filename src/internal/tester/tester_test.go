@@ -22,6 +22,36 @@ import (
 	"github.com/antryx/nodechecker/internal/unlock"
 )
 
+// isLoopbackTestHost keeps the test-only forwarding proxies from becoming an
+// accidental public-network client when a test exercises landing-geo or unlock
+// stages with hard-coded public URLs.
+func isLoopbackTestHost(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = hostport
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func TestLoopbackTestHostPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{"127.0.0.1:8080", true}, {"[::1]:443", true}, {"localhost:80", true},
+		{"example.com:443", false}, {"192.0.2.1:80", false}, {"", false},
+	} {
+		if got := isLoopbackTestHost(tc.host); got != tc.want {
+			t.Errorf("isLoopbackTestHost(%q) = %v, want %v", tc.host, got, tc.want)
+		}
+	}
+}
+
 // startLocalHTTPProxy 启动一个标准本地 HTTP CONNECT / 转发代理用于端到端验收 Mihomo 代理隧道与测速管线
 func startLocalHTTPProxy(t *testing.T) (host string, port int) {
 	t.Helper()
@@ -33,6 +63,10 @@ func startLocalHTTPProxy(t *testing.T) (host string, port int) {
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodConnect {
+				if !isLoopbackTestHost(r.Host) {
+					http.Error(w, "test proxy refuses non-loopback CONNECT", http.StatusBadGateway)
+					return
+				}
 				destConn, dialErr := net.Dial("tcp", r.Host)
 				if dialErr != nil {
 					http.Error(w, dialErr.Error(), http.StatusServiceUnavailable)
@@ -58,6 +92,14 @@ func startLocalHTTPProxy(t *testing.T) (host string, port int) {
 				return
 			}
 
+			targetHost := r.URL.Host
+			if targetHost == "" {
+				targetHost = r.Host
+			}
+			if !isLoopbackTestHost(targetHost) {
+				http.Error(w, "test proxy refuses non-loopback request", http.StatusBadGateway)
+				return
+			}
 			outReq, reqErr := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), r.Body)
 			if reqErr != nil {
 				http.Error(w, reqErr.Error(), http.StatusBadRequest)

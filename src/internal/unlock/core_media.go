@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -112,7 +111,6 @@ func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 	licensed := probeNetflixWave(ctx, env, netflixLicensedPool)
 	probes = append(probes, licensed...)
 	if p, ok := bestNetflixAvailable(licensed); ok {
-		p = withNetflixWaveRegion(p, licensed)
 		return Result{
 			Status:       StatusUnlocked,
 			Region:       p.region,
@@ -133,7 +131,6 @@ func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 		owned := probeNetflixWave(ctx, env, netflixOwnedPool)
 		probes = append(probes, owned...)
 		if p, ok := bestNetflixAvailable(owned); ok {
-			p = withNetflixWaveRegion(p, probes)
 			return Result{
 				Status:       StatusUnlocked,
 				Region:       p.region,
@@ -193,11 +190,21 @@ func netflixUncertainReason(probes []netflixTitleProbe) (string, error) {
 	if p, ok := hasCode("timeout"); ok {
 		return "request_error", p.err
 	}
-	if p, ok := hasCode("read_error", "neterr"); ok && isTransientNetError(p.err) {
-		return "request_error", p.err
+	var firstNetwork netflixTitleProbe
+	hasNetwork := false
+	for _, p := range probes {
+		if p.code != "read_error" && p.code != "neterr" {
+			continue
+		}
+		if !hasNetwork {
+			firstNetwork, hasNetwork = p, true
+		}
+		if isTransientNetError(p.err) {
+			return "request_error", p.err
+		}
 	}
-	if p, ok := hasCode("read_error", "neterr"); ok {
-		return "request_error", p.err
+	if hasNetwork {
+		return "request_error", firstNetwork.err
 	}
 	for _, p := range probes {
 		if strings.HasPrefix(p.code, "http_") && p.code != "http_404" {
@@ -214,21 +221,12 @@ func netflixUncertainReason(probes []netflixTitleProbe) (string, error) {
 func probeNetflixWave(ctx context.Context, env *SharedEnv, pool []netflixTitleSpec) []netflixTitleProbe {
 	waveCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var redirectMu sync.Mutex
-	redirectRegion := ""
 	cli := &http.Client{
 		Transport: env.BaseTransport,
 		Timeout:   0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 4 || !isNetflixHTTPSURL(req.URL) {
 				return http.ErrUseLastResponse
-			}
-			if r := parseNetflixRegionURL(req.URL.String()); r != "" {
-				redirectMu.Lock()
-				if redirectRegion == "" {
-					redirectRegion = r
-				}
-				redirectMu.Unlock()
 			}
 			return nil
 		},
@@ -241,12 +239,9 @@ func probeNetflixWave(ctx context.Context, env *SharedEnv, pool []netflixTitleSp
 	for i, spec := range pool {
 		idx, spec := i, spec
 		goSafeSend(ch, indexedProbe{idx: idx, p: netflixTitleProbe{spec: spec, code: "neterr", err: fmt.Errorf("Netflix 探测异常")}}, func() indexedProbe {
+			// Region evidence belongs to the title response that produced it.
+			// Never copy a sibling's redirect region into this probe.
 			p := probeNetflixTitle(waveCtx, cli, spec)
-			redirectMu.Lock()
-			if p.region == "" && redirectRegion != "" {
-				p.region, p.regionSource = redirectRegion, "netflix_redirect"
-			}
-			redirectMu.Unlock()
 			return indexedProbe{idx: idx, p: p}
 		})
 	}
@@ -319,21 +314,23 @@ func netflixAllForbidden(probes []netflixTitleProbe) bool {
 	return true
 }
 
-func withNetflixWaveRegion(primary netflixTitleProbe, probes []netflixTitleProbe) netflixTitleProbe {
-	if primary.region != "" {
-		return primary
-	}
-	for _, p := range probes {
-		if p.region != "" {
-			primary.region, primary.regionSource = p.region, p.regionSource
-			return primary
-		}
-	}
-	return primary
-}
-
 func netflixWaveRegion(primary netflixTitleProbe, probes []netflixTitleProbe) string {
-	return withNetflixWaveRegion(primary, probes).region
+	if primary.region != "" {
+		return primary.region
+	}
+	// Aggregate diagnostics may use a region only when every observed title
+	// agrees. A single title's redirect is not evidence for another title.
+	region := ""
+	for _, p := range probes {
+		if p.region == "" {
+			continue
+		}
+		if region != "" && region != p.region {
+			return ""
+		}
+		region = p.region
+	}
+	return region
 }
 
 func netflixPositiveEvidence(p netflixTitleProbe) string {
@@ -451,22 +448,6 @@ func checkNetflixHead(buf []byte, id string, headEnd int) netflixHeadCheck {
 	return res
 }
 
-func netflixCountryUnavailable(lower string) bool {
-	for _, tok := range []string{
-		"isn't available to watch in your country",
-		"isn’t available to watch in your country",
-		"not available to watch in your country",
-		"currently isn't available to watch",
-		"currently isn’t available to watch",
-		"title is not available in your current region",
-	} {
-		if strings.Contains(lower, tok) {
-			return true
-		}
-	}
-	return false
-}
-
 func netflixStrongPlayable(lower string) bool {
 	return strings.Contains(lower, `data-uia="episodes"`) ||
 		strings.Contains(lower, `data-uia='episodes'`) ||
@@ -491,18 +472,18 @@ func netflixBufferVerdict(buf []byte, id string, httpCode int, truncated, final 
 		}
 		return -1
 	}
-	if i := findIdx("cf_chl"); i >= 0 {
-		return "challenge", 0, false, i, true
-	}
-	if i := findIdx("just a moment"); i >= 0 {
-		return "challenge", 0, false, i, true
-	}
 	// 非 200/403/404（尤其 429）先看状态码，避免把 429 页里的字样当成 Netflix 结论。
 	if httpCode != http.StatusOK && httpCode != http.StatusForbidden && httpCode != http.StatusNotFound {
 		if httpCode == http.StatusTooManyRequests {
 			return "rate_limited", 0, false, 0, true
 		}
 		return fmt.Sprintf("http_%d", httpCode), 0, false, 0, true
+	}
+	if i := findIdx("cf_chl"); i >= 0 {
+		return "challenge", 0, false, i, true
+	}
+	if i := findIdx("just a moment"); i >= 0 {
+		return "challenge", 0, false, i, true
 	}
 	if i := findIdx("nsez-403"); i >= 0 {
 		return "nsez_403", http.StatusForbidden, false, i, true
@@ -535,9 +516,6 @@ func netflixBufferVerdict(buf []byte, id string, httpCode int, truncated, final 
 		// 整页无 <head> 的正文/合成错误页，或显式 Netflix Error 页时才作错误证据（含 final）。
 		inBody := (headEnd >= 0 && i > headEnd) || (headEnd < 0 && findIdx("<head") < 0)
 		if inBody || findIdx("netflix error") >= 0 {
-			if netflixCountryUnavailable(lower) {
-				return "country_unavailable", http.StatusNotFound, false, i, true
-			}
 			return "oh_no", http.StatusNotFound, false, i, true
 		}
 	}
@@ -593,8 +571,7 @@ func netflixBufferVerdict(buf []byte, id string, httpCode int, truncated, final 
 // netflixWindowNeedsScan 预筛当前新增块（含跨块重叠尾部）：仅在命中可触发早期截停的
 // 负向/风控/错误或结束标记时才重扫整个缓冲，避免大体积正常 200 页面产生 O(n²) 扫描。
 // 正向证据（压缩流及未达 Content-Length 的响应）本就需等到 EOF/</html> 才定性，无需逐块重扫。
-func netflixWindowNeedsScan(windowLower string, bufLen int) bool {
-	_ = bufLen
+func netflixWindowNeedsScan(windowLower string) bool {
 	for _, tok := range []string{
 		"</html>", "oh no!", "nsez-", "page-404", "cf_chl", "just a moment",
 		"available to watch", "current region", "netflix error",
@@ -683,7 +660,9 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 	chunk := make([]byte, netflixStreamChunk)
 	truncated := false
 	for {
-		remain := maxNetflixBody - len(buf)
+		// Read one decoded byte beyond the limit so an exact-limit body can
+		// still observe EOF instead of being mislabeled as truncated.
+		remain := maxNetflixBody + 1 - len(buf)
 		if remain <= 0 {
 			truncated = true
 			break
@@ -691,28 +670,34 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 		limit := min(netflixStreamChunk, remain)
 		n, readErr := reader.Read(chunk[:limit])
 		if n > 0 {
-			tailStart := max(0, len(buf)-netflixStreamOverlap)
-			window := strings.ToLower(string(buf[tailStart:]) + string(chunk[:n]))
+			oldLen := len(buf)
 			buf = append(buf, chunk[:n]...)
+			if len(buf) > maxNetflixBody {
+				truncated = true
+				buf = buf[:maxNetflixBody]
+			}
+			tailStart := max(0, oldLen-netflixStreamOverlap)
+			windowEnd := min(len(buf), oldLen+n)
+			window := strings.ToLower(string(buf[tailStart:windowEnd]))
 			// Content-Length is the encoded length; buf contains decoded bytes.
-			completeEntity := (encoding == "" || encoding == "identity") && !resp.Uncompressed && resp.ContentLength > 0 && int64(len(buf)) >= resp.ContentLength
+			completeEntity := !truncated && (encoding == "" || encoding == "identity") && !resp.Uncompressed && resp.ContentLength > 0 && int64(len(buf)) >= resp.ContentLength
 			nonHTMLStatus := resp.StatusCode != http.StatusOK
-			if completeEntity || nonHTMLStatus || netflixWindowNeedsScan(window, len(buf)) {
-				code, status, strong, markerAt, stop := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, completeEntity)
+			if completeEntity || nonHTMLStatus || netflixWindowNeedsScan(window) {
+				code, status, strong, markerAt, stop := netflixBufferVerdict(buf, spec.id, resp.StatusCode, truncated, completeEntity)
 				// Positive evidence from compressed content is not complete until EOF validates
 				// the stream (including gzip checksum). Negative markers can stop early.
 				compressed := (encoding != "" && encoding != "identity") || resp.Uncompressed
 				incompletePositive := status == http.StatusOK && ((compressed && !errors.Is(readErr, io.EOF)) || (readErr != nil && !errors.Is(readErr, io.EOF)))
 				if stop && !incompletePositive {
-					return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
+					return finishNetflixProbe(p, buf, code, status, strong, markerAt, truncated, nil)
 				}
 			}
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
 				p.canceledInFlight = ctx.Err() != nil
-				code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, false, true)
-				return finishNetflixProbe(p, buf, code, status, strong, markerAt, false, nil)
+				code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, truncated, true)
+				return finishNetflixProbe(p, buf, code, status, strong, markerAt, truncated, nil)
 			}
 			// 对端中途断流：已确证的正负证据不因尾部读取失败被抹掉。
 			code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, true, true)
@@ -728,6 +713,9 @@ func probeNetflixTitle(ctx context.Context, cli *http.Client, spec netflixTitleS
 			p.bytesBucket = netflixSizeBucket(len(buf))
 			p.err = fmt.Errorf("Netflix 响应读取失败: %w", readErr)
 			return p
+		}
+		if truncated {
+			break
 		}
 	}
 	code, status, strong, markerAt, _ := netflixBufferVerdict(buf, spec.id, resp.StatusCode, truncated, true)

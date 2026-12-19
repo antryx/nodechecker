@@ -313,6 +313,10 @@ func checkInputs(res *Result, cfg *config.Config) {
 		}
 	}
 
+	if in.SubTimeoutSec > config.MaxNodeTimeoutSec {
+		res.add(LevelError, "inputs.sub_timeout_sec", fmt.Sprintf("订阅超时超出 64 位时长上限（%d 秒）", in.SubTimeoutSec),
+			fmt.Sprintf("请不超过 %d 秒，避免 time.Duration 换算回绕", config.MaxNodeTimeoutSec))
+	}
 	if len(in.Subscriptions) > 0 && in.SubTimeoutSec < 5 {
 		res.add(LevelWarn, "inputs.sub_timeout_sec", fmt.Sprintf("超时时间过短（%d 秒）", in.SubTimeoutSec),
 			"机场订阅在国内网络下常常需要 10 秒以上，建议 20~30")
@@ -481,6 +485,14 @@ func checkUnlock(res *Result, cfg *config.Config) {
 	}
 	if u.Concurrent > 16 {
 		res.add(LevelWarn, "unlock.concurrent", fmt.Sprintf("单节点内并发平台数过大（%d）", u.Concurrent), "过大会触发平台风控（尤其 ChatGPT），建议 4~8")
+	}
+	if u.TimeoutSec > config.MaxNodeTimeoutSec {
+		res.add(LevelError, "unlock.timeout_sec", fmt.Sprintf("单平台超时超出 64 位时长上限（%d 秒）", u.TimeoutSec),
+			fmt.Sprintf("请不超过 %d 秒，避免 time.Duration 换算回绕", config.MaxNodeTimeoutSec))
+	}
+	if int64(u.Retries) > config.MaxUnlockRetries {
+		res.add(LevelError, "unlock.retries", fmt.Sprintf("重试次数超出安全退避范围（%d）", u.Retries),
+			fmt.Sprintf("请不超过 %d，避免重试计数或退避时间溢出", config.MaxUnlockRetries))
 	}
 	if u.TimeoutSec > 25 {
 		res.add(LevelWarn, "unlock.timeout_sec", fmt.Sprintf("单平台超时过长（%d 秒）", u.TimeoutSec), "解锁检测是「短请求」，10 秒足够；过长只会让死节点拖慢整体")

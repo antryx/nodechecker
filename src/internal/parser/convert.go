@@ -116,9 +116,8 @@ func convertSingBoxOutboundsAt(outbounds []any, indexOffset int) []map[string]an
 			conv["cipher"] = m["method"]
 			conv["password"] = m["password"]
 			if plugin := strField(m, "plugin"); plugin != "" {
-				conv["plugin"] = plugin
-				if po, ok := m["plugin_opts"]; ok {
-					conv["plugin-opts"] = po
+				if !applySIP008PluginValue(conv, plugin, m["plugin_opts"]) {
+					conv["_node_checker_parse_error"] = "不支持的 Shadowsocks 插件或无效插件选项"
 				}
 			}
 
@@ -1284,12 +1283,12 @@ func ConvertGeneralJSONArray(list []any) []map[string]any {
 					"password": m["password"],
 				}
 
-				// 处理插件 (Simple-obfs / V2ray-plugin)
-				if plugin, ok := m["plugin"]; ok {
-					node["plugin"] = plugin
-				}
-				if pluginOpts, ok := m["plugin_opts"]; ok {
-					node["plugin-opts"] = pluginOpts
+				// 处理插件 (Simple-obfs / V2ray-plugin)，与 SIP008 主路径
+				// 共用解析和明确失败占位，避免两种输入语义不同。
+				if plugin := strField(m, "plugin"); plugin != "" {
+					if !applySIP008PluginValue(node, plugin, m["plugin_opts"]) {
+						node["_node_checker_parse_error"] = "不支持的 Shadowsocks 插件或无效插件选项"
+					}
 				}
 
 				// 命名处理：remarks -> name
@@ -1508,12 +1507,13 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 		// 解析名称：仅剥离句首的 [Tag] 前缀，保留节点名末尾的 [01] 等标记
 		name := left
 		if strings.HasPrefix(left, "[") {
-			if idx := strings.IndexByte(left, ']'); idx >= 0 && idx < len(left)-1 {
+			if idx := strings.IndexByte(left, ']'); idx >= 0 {
 				name = strings.TrimSpace(left[idx+1:])
 			}
 		}
 		name = strings.Trim(name, "\"'")
-		if name == "" {
+		nameMissing := name == ""
+		if nameMissing {
 			name = "Unknown"
 		}
 
@@ -1538,8 +1538,8 @@ func ParseBracketKVProxies(data []byte) []map[string]any {
 			node["tls"] = true
 		}
 
-		// 如果 name 是 Unknown，尝试用 server 补全
-		if name == "Unknown" {
+		// 只有缺失名称才用 server 补全；显式名称 Unknown 是用户数据，必须保留。
+		if nameMissing {
 			node["name"] = serverStr
 		}
 

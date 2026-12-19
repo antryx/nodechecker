@@ -29,6 +29,9 @@ func TestFirstStageResultOutcomes(t *testing.T) {
 		{Result{Status: StatusUnlocked}, "unlocked", "√"},
 		{Result{RawValue: "原生 IP"}, "observed", "原生 IP"},
 		{Result{RawValue: "未知"}, "unknown", "未知"},
+		{Result{RawValue: "未核全"}, "unknown", "未核全"},
+		{Result{RawValue: "无"}, "observed", "无"},
+		{Result{RawValue: "85%"}, "observed", "85%"},
 	} {
 		if got := tc.result.Outcome(); got != tc.outcome {
 			t.Errorf("%+v outcome=%s want %s", tc.result, got, tc.outcome)
