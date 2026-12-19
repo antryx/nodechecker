@@ -53,7 +53,7 @@ func TestB5DisneyNegativePageSignalsAreNotSupportedMarketHints(t *testing.T) {
 		t.Fatal("ordinary identified market page should remain a supporting hint")
 	}
 	for name, mutate := range map[string]func(*disneyWebProbe){
-		"preview": func(p *disneyWebProbe) { p.previewPath = true },
+		"preview":         func(p *disneyWebProbe) { p.previewPath = true },
 		"embedded denial": func(p *disneyWebProbe) { p.embedFalse = true },
 	} {
 		t.Run(name, func(t *testing.T) {

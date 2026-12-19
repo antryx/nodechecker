@@ -684,7 +684,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			unlockStart := time.Now()
 			unlockCtx, cancelUnlock := budget.context(ctx)
 			env := &unlock.SharedEnv{
-				BaseTransport:  pClient.Transport,
+				BaseTransport: pClient.Transport,
 				// Shared IP/Tor singleflights belong to the whole run, not to
 				// this node's short-lived unlock budget.
 				RootCtx:        ctx,

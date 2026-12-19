@@ -144,7 +144,7 @@ func TestNetflixWindowNeedsScanSkipsPositiveChunks(t *testing.T) {
 		"not available in your current region",
 		"netflix error",
 	} {
-		if !netflixWindowNeedsScan("prefix "+tok+" suffix") {
+		if !netflixWindowNeedsScan("prefix " + tok + " suffix") {
 			t.Errorf("expected token %q to trigger scan", tok)
 		}
 	}

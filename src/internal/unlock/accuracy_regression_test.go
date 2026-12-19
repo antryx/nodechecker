@@ -39,7 +39,7 @@ func TestAccuracyClaudeBoundaries(t *testing.T) {
 
 func TestAccuracyGeminiBoundaries(t *testing.T) {
 	wantReasons := map[string]string{
-		"partial flag":                         "contradictory_flags",
+		"partial flag": "contradictory_flags",
 		"contradictory flags on restricted region": "contradictory_flags",
 	}
 	for _, tc := range []struct {
