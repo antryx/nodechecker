@@ -40,7 +40,7 @@ type Config struct {
 	Advanced  AdvancedConfig  `yaml:"advanced"`
 }
 
-// AdvancedConfig 失败重测、崩溃日志与进度条等高级选项
+// AdvancedConfig 失败重测、诊断日志与进度条等高级选项
 type AdvancedConfig struct {
 	Retry               RetryConfig       `yaml:"retry"`                  // 失败节点自动重测
 	CrashLog            CrashLogConfig    `yaml:"crash_log"`              // 崩溃 / 异常节点日志
@@ -61,10 +61,15 @@ type RetryConfig struct {
 	MaxAttempts    int  `yaml:"max_attempts"`     // 单个节点总尝试次数上限（含首次，建议 2）
 }
 
-// CrashLogConfig 崩溃日志配置
+// DefaultLogDir 是诊断日志的默认根目录名。
+// 里面放的是本次运行的 env.txt / index.md / failed-nodes.log / node-traces/ / panic.txt，
+// 因此叫 logs 而不是 crash-logs：绝大多数时候这里根本没有崩溃，是排查用的运行日志。
+const DefaultLogDir = "logs"
+
+// CrashLogConfig 崩溃 / 诊断日志配置
 type CrashLogConfig struct {
 	Enabled          bool   `yaml:"enabled"`            // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
-	Dir              string `yaml:"dir"`                // 日志目录（默认 crash-logs）
+	Dir              string `yaml:"dir"`                // 日志目录（默认 logs，见 DefaultLogDir）
 	CapturePanic     bool   `yaml:"capture_panic"`      // 捕获未预期 panic 并写盘（便于反馈问题）
 	CaptureNodeError bool   `yaml:"capture_node_error"` // 记录失败节点的原因汇总到 failed-nodes.log
 }
@@ -226,7 +231,7 @@ func DefaultConfig() *Config {
 			},
 			CrashLog: CrashLogConfig{
 				Enabled:          false,
-				Dir:              "crash-logs",
+				Dir:              DefaultLogDir,
 				CapturePanic:     true,
 				CaptureNodeError: true,
 			},
@@ -378,7 +383,7 @@ func (c *Config) Normalize() {
 		c.Advanced.Retry.MaxAttempts = 3
 	}
 	if strings.TrimSpace(c.Advanced.CrashLog.Dir) == "" {
-		c.Advanced.CrashLog.Dir = "crash-logs"
+		c.Advanced.CrashLog.Dir = DefaultLogDir
 	}
 	if c.Advanced.DebugLogMaxPerNode <= 0 {
 		c.Advanced.DebugLogMaxPerNode = 200

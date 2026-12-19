@@ -8,7 +8,7 @@ import (
 )
 
 func TestP3EnvTxtIncludesVersionAndRedactionReason(t *testing.T) {
-	base := filepath.Join(t.TempDir(), "crash-logs")
+	base := filepath.Join(t.TempDir(), "logs")
 	s, err := Init(Options{
 		Enabled: true,
 		Dir:     base,

@@ -214,7 +214,9 @@ advanced:
   crash_log:
     enabled: false
     # 日志根目录（每个来源生成 域名或文件名_时间戳 子目录；程序级信息单独保存）
-    dir: "crash-logs"
+    # 目录里是 env.txt / index.md / failed-nodes.log / node-traces/ / panic.txt，
+    # 即「本次运行的诊断日志」，所以默认叫 logs（旧版本用的是 crash-logs）
+    dir: "logs"
     # 捕获未预期 panic 并写入 panic.txt（先写盘再抛出，不改变程序崩溃行为）
     capture_panic: true
     # 记录每个失败节点的原因到 failed-nodes.log

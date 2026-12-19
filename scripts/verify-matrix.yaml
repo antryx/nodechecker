@@ -17,7 +17,7 @@ inputs:
     - "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/cfmem.yaml"
     - "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/clashstair.txt"
     - "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/jichangx.txt"
-  # 别名决定 CSV 文件名与 crash-logs/debug 目录名，跑完能一眼看出是哪条订阅
+  # 别名决定 CSV 文件名与 logs/ 下诊断目录名，跑完能一眼看出是哪条订阅
   source_names:
     "https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub": v2free
     "https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml": shaoyouvip

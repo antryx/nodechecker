@@ -90,7 +90,7 @@ func main() {
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
-	flag.BoolVar(&crashLog, "crash-log", false, "强制启用崩溃日志（也可在 config.yaml 的 advanced.crash_log.enabled 开启）")
+	flag.BoolVar(&crashLog, "crash-log", false, "启用诊断日志（崩溃堆栈 + 失败明细；不含逐节点链路，后者用 -debug；也可在 config.yaml 的 advanced.crash_log.enabled 开启）")
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
@@ -190,7 +190,7 @@ func main() {
 	}
 	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 
-	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常
+	// 诊断日志：panic 先落盘再继续抛出，绝不吞异常
 	sink, sinkErr := debuglog.Init(debuglog.Options{
 		Enabled:      cfg.Advanced.CrashLog.Enabled,
 		Dir:          cfg.Advanced.CrashLog.Dir,
@@ -200,7 +200,13 @@ func main() {
 		Version:      AppVersion,
 	})
 	if sinkErr != nil {
-		fmt.Fprintf(os.Stderr, "[警告] 崩溃日志初始化失败（不影响检测）: %v\n", sinkErr)
+		fmt.Fprintf(os.Stderr, "[警告] 诊断日志初始化失败（不影响检测）: %v\n", sinkErr)
+	}
+	// 旧版本把日志写在 crash-logs/：改用默认目录时给一次迁移提示，免得用户以为日志丢了
+	if sink.Enabled() && cfg.Advanced.CrashLog.Dir == config.DefaultLogDir {
+		if info, statErr := os.Stat("crash-logs"); statErr == nil && info.IsDir() {
+			fmt.Println("[提示] 旧版日志目录 crash-logs/ 已不再写入，本次起使用 logs/；旧目录可自行删除")
+		}
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -297,7 +303,7 @@ func main() {
 		}
 	}
 	if cfg.Advanced.CrashLog.Enabled {
-		features = append(features, "崩溃日志")
+		features = append(features, "诊断日志")
 	}
 	if cfg.Advanced.ProgressBar.Enabled {
 		features = append(features, "实时进度条")
@@ -309,7 +315,7 @@ func main() {
 		fmt.Printf("[增强] %s\n", strings.Join(features, " | "))
 	}
 	if sink.Enabled() {
-		fmt.Printf("[日志] 崩溃 / 诊断日志目录: %s\n", sink.RunDir())
+		fmt.Printf("[日志] 诊断日志目录: %s\n", sink.RunDir())
 	}
 	fmt.Println()
 

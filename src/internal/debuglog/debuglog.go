@@ -105,7 +105,7 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 		opts.MaxLogLines = 200
 	}
 	if strings.TrimSpace(opts.Dir) == "" {
-		opts.Dir = "crash-logs"
+		opts.Dir = "logs" // 与 config.DefaultLogDir 保持一致；调用方（main）正常都会传入已归一化的值
 	}
 	s := &Sink{opts: opts, started: started, stats: newTraceStats()}
 	if !opts.Enabled {

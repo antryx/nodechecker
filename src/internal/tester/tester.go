@@ -363,7 +363,7 @@ func (r *Runner) testSingleNodeSafelyWithHosts(ctx context.Context, entry parser
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			r.sink.WriteNodePanic(entry.Index, entry.Name, recovered)
-			rep = deadReportKind(entry, "检测时发生内部异常，请查看崩溃日志", "internal")
+			rep = deadReportKind(entry, "检测时发生内部异常，请查看诊断日志", "internal")
 		}
 	}()
 	return r.testSingleNodeWithHosts(ctx, entry, nodeHosts)

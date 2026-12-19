@@ -1,5 +1,7 @@
 # 本地测速结果和诊断日志
 /output/
+/logs/
+# 旧版日志目录名，保留忽略以免历史目录被误提交
 /crash-logs/
 /result*.csv
 *.log

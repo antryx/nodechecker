@@ -35,7 +35,7 @@ func TestDisabledCreatesNoDir(t *testing.T) {
 }
 
 func TestEnabledWritesArtifacts(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "crash-logs")
+	dir := filepath.Join(t.TempDir(), "logs")
 	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true, MaxLogLines: 5})
 	if err != nil {
 		t.Fatalf("Init: %v", err)

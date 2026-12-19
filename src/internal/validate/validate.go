@@ -163,7 +163,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		fmt.Sprintf("解锁检测：%s（实际生效 %d 项）", onOff(cfg.Unlock.Enabled), activePlatformCount(cfg)),
 		fmt.Sprintf("带宽测速：%s（每次尝试单地址预算 %d MB，换源与重测另计）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
 		fmt.Sprintf("失败自动重测：%s（最多 %d 次尝试）", onOff(cfg.Advanced.Retry.Enabled), max(cfg.Advanced.Retry.MaxAttempts, 1)),
-		fmt.Sprintf("崩溃日志：%s（目录 %s）", onOff(cfg.Advanced.CrashLog.Enabled), cfg.Advanced.CrashLog.Dir),
+		fmt.Sprintf("诊断日志：%s（目录 %s）", onOff(cfg.Advanced.CrashLog.Enabled), cfg.Advanced.CrashLog.Dir),
 		fmt.Sprintf("详细诊断：%s（逐节点链路 / 内核日志）", onOff(cfg.Advanced.Debug)),
 		"导出模式：始终按来源拆分为独立 CSV",
 	)
@@ -589,7 +589,7 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 	if a.CrashLog.Enabled {
 		dir := strings.TrimSpace(a.CrashLog.Dir)
 		if dir == "" {
-			res.add(LevelWarn, "advanced.crash_log.dir", "日志目录为空（程序会回退到默认目录 crash-logs）", "建议显式写 crash-logs 或绝对路径")
+			res.add(LevelWarn, "advanced.crash_log.dir", "日志目录为空（程序会回退到默认目录 logs）", "建议显式写 logs 或绝对路径")
 		} else if hasInvalidWindowsPathChars(dir) {
 			level := LevelError
 			if runtime.GOOS != "windows" && !strings.ContainsRune(dir, 0) && !strings.ContainsAny(dir, `*?"<>|`) {

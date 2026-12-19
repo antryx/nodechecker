@@ -12,7 +12,7 @@
 #   NC_DEBUG=0       关闭 -debug（默认开启，输出逐节点链路用于排查）
 #
 # 输出：<目录>/csv/{v2free,shaoyouvip,cfmem,clashstair,jichangx}_<时间>.csv
-#       <目录>/matrix.log（完整控制台输出）、<目录>/crash-logs/（debug 链路）
+#       <目录>/matrix.log（完整控制台输出）、<目录>/logs/（debug 链路）
 # 期望：208 行、存活约 125、CSV 5 份、[诊断] 节点链路 208/208 份。
 set -euo pipefail
 
