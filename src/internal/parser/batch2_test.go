@@ -87,7 +87,8 @@ func TestBatch2RemoteFetchAndBudget(t *testing.T) {
 	}
 
 	// B2-CON-09: the final flag=meta fallback must supply both the error and
-	// status, and failed HTTP attempts must count toward the retry total.
+	// status, and failed HTTP attempts must count toward the retry total. The
+	// identical [] responses are deduplicated after two base attempts.
 	s9 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("flag") == "meta" {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -99,7 +100,7 @@ func TestBatch2RemoteFetchAndBudget(t *testing.T) {
 	defer s9.Close()
 	var st9 ProbeResult
 	_, err = loadFromRemoteURLStatus(s9.URL+"/y", cfg6, nil, &st9)
-	if err == nil || !strings.Contains(err.Error(), "500") || !strings.Contains(err.Error(), "已用 5 个 UA 尝试") || st9.StatusCode != http.StatusInternalServerError {
+	if err == nil || !strings.Contains(err.Error(), "500") || !strings.Contains(err.Error(), "已用 3 个 UA 尝试") || st9.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("B2-CON-09 failed: status=%d err=%v", st9.StatusCode, err)
 	}
 

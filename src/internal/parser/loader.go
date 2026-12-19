@@ -1006,8 +1006,10 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			if err := safeYAMLUnmarshal(raw, &parsed); err == nil && parsed.Proxies != nil {
 				// 与结构化 YAML 走同一条路径，保留损坏节点及其原始位置。
 				out = append(out, parseClashProxySliceOrderPreserving(parsed.Proxies, source)...)
-			} else if entries, err := parseLinesOrderPreserving(raw, source); err == nil {
-				// proxies: 块本身也损坏时，逐行保底。
+			} else if entries := parseBrokenClashProxyBlock(raw, source); len(entries) > 0 {
+				// Whole-block YAML failed. Recover each top-level list item
+				// independently instead of treating YAML fields such as
+				// "port: 8388" as bare host:port subscription lines.
 				out = append(out, entries...)
 			}
 			block.Reset()
@@ -1070,6 +1072,101 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 	flushBlock()
 	flushPlain()
 	return out
+}
+
+// parseBrokenClashProxyBlock recovers top-level list items when one malformed
+// item makes the complete proxies YAML document unparsable. Each item is still
+// decoded as YAML; only items which cannot be decoded become error placeholders.
+func parseBrokenClashProxyBlock(raw []byte, source string) []NodeEntry {
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	itemIndent := -1
+	var starts []int
+	for i := 1; i < len(lines); i++ {
+		line := lines[i]
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if trim != "-" && !strings.HasPrefix(trim, "- ") {
+			continue
+		}
+		if itemIndent < 0 {
+			itemIndent = indent
+		}
+		if indent == itemIndent {
+			starts = append(starts, i)
+		}
+	}
+	if len(starts) == 0 {
+		return nil
+	}
+
+	out := make([]NodeEntry, 0, len(starts))
+	for itemIdx, start := range starts {
+		end := len(lines)
+		if itemIdx+1 < len(starts) {
+			end = starts[itemIdx+1]
+		}
+		itemLines := lines[start:end]
+		itemRaw := []byte("proxies:\n" + strings.Join(itemLines, "\n") + "\n")
+		var parsed struct {
+			Proxies []any `yaml:"proxies"`
+		}
+		if err := safeYAMLUnmarshal(itemRaw, &parsed); err == nil && len(parsed.Proxies) == 1 {
+			out = append(out, parseClashProxySliceAt(parsed.Proxies, source, itemIdx)...)
+			continue
+		}
+
+		name := clashBlockItemField(itemLines, itemIndent, "name")
+		typ := strings.ToLower(clashBlockItemField(itemLines, itemIndent, "type"))
+		if _, policy := nonProxyTypes[typ]; policy {
+			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("未命名节点-%d", itemIdx+1)
+		}
+		if typ == "" {
+			typ = "unknown"
+		}
+		server := clashBlockItemField(itemLines, itemIndent, "server")
+		port := clashBlockItemField(itemLines, itemIndent, "port")
+		out = append(out, NodeEntry{
+			Source:     source,
+			Name:       name,
+			Type:       typ,
+			Server:     formatHostPort(server, port),
+			ParseError: "节点配置格式不合法",
+		})
+	}
+	return out
+}
+
+// clashBlockItemField reads a direct field from one recovered list item. The
+// first line may start with the YAML list marker; later direct fields are one
+// indentation level deeper than the list marker.
+func clashBlockItemField(lines []string, itemIndent int, key string) string {
+	prefix := key + ":"
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if i == 0 {
+			if trim == "-" {
+				continue
+			}
+			trim = strings.TrimSpace(strings.TrimPrefix(trim, "-"))
+		} else {
+			indent := len(line) - len(strings.TrimLeft(line, " "))
+			if indent != itemIndent+2 {
+				continue
+			}
+		}
+		if !strings.HasPrefix(trim, prefix) {
+			continue
+		}
+		value := strings.TrimSpace(strings.TrimPrefix(trim, prefix))
+		return strings.Trim(value, "\"'")
+	}
+	return ""
 }
 
 // parseClashProxySliceOrderPreserving 逐项转换 Clash proxies 列表，保留重复 IP 节点及格式错误节点的行位
