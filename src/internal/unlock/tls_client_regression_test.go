@@ -1,10 +1,45 @@
 package unlock
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
+
+func TestBrowserRoundTripperPublishesFlightOnDialPanic(t *testing.T) {
+	rt := newBrowserRoundTripper(&http.Transport{})
+	var flight *h2Flight
+	rt.dialFn = func(_ context.Context, addr, _ string) (net.Conn, string, error) {
+		value, ok := rt.h2Flights.Load(addr)
+		if !ok {
+			panic("flight was not published")
+		}
+		flight = value.(*h2Flight)
+		panic("dial panic")
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://example.test/", nil)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("dial panic was not propagated")
+			}
+		}()
+		_, _ = rt.RoundTrip(req)
+	}()
+	if flight == nil {
+		t.Fatal("dial did not run")
+	}
+	select {
+	case <-flight.done:
+	default:
+		t.Fatal("panic left the HTTP/2 flight unpublished")
+	}
+	if _, ok := rt.h2Flights.Load("example.test:443"); ok {
+		t.Fatal("panic left a stale HTTP/2 flight")
+	}
+}
 
 func TestSharedClientsAllowConfiguredRedirectCount(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
