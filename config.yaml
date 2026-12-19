@@ -197,8 +197,17 @@ advanced:
     # 单个节点总尝试次数上限（含首次，建议 2，最大 3）
     max_attempts: 2
 
-  # --- 崩溃日志：panic 堆栈、失败节点明细、逐节点诊断链路全部落盘 ---
-  #     -debug 会强制开启本项并附带内核日志与各平台耗时
+  # --- 详细诊断：等价于命令行的 -debug，是下面几个键的总开关 ---
+  #     开启后自动展开为 crash_log.enabled + crash_log.capture_node_error + debug_keep_mihomo_logs，
+  #     即：逐节点链路(node-traces)、失败明细(failed-nodes.log)、崩溃堆栈、Mihomo 内核日志一次性全开。
+  #     只想单项控制就别开它，直接写 crash_log.* / debug_keep_mihomo_logs；
+  #     命令行的 -debug 优先级更高，两者任一为真即视为详细诊断。
+  #     注意：诊断链路里含节点名、入口地址与订阅来源，分享日志前请自行脱敏。
+  debug: false
+
+  # --- 崩溃日志：panic 堆栈、失败节点明细落盘 ---
+  #     单独开启本项（或命令行 -crash-log）只记录崩溃与失败原因，不写逐节点链路；
+  #     需要链路、内核日志与各平台耗时请用上面的 debug 或命令行 -debug。
   crash_log:
     enabled: false
     # 日志根目录（每个来源生成 域名或文件名_时间戳 子目录；程序级信息单独保存）
@@ -216,8 +225,9 @@ advanced:
 
   # 单个节点诊断日志最多保留的内核日志行数
   debug_log_max_per_node: 200
-  # 是否在 -debug 时把 Mihomo 内核日志也写入诊断文件（含订阅域名/SNI，注意隐私；
-  # 内核控制台输出始终静默，但内部日志流仍会被订阅捕获；若内核直接以错误值返回而不打日志，此处可能为空）
+  # 是否把 Mihomo 内核日志也写入诊断文件（含订阅域名/SNI，注意隐私；详细诊断 debug: true 会强制打开本项，
+  # 想看链路但不要内核日志时：保持 debug: false，改成手动开 crash_log.enabled + 这里的 debug_keep_mihomo_logs: false）。
+  # 内核控制台输出始终静默，但内部日志流仍会被订阅捕获；若内核直接以错误值返回而不打日志，此处可能为空
   debug_keep_mihomo_logs: false
 
 # ------------------------------------------------------------------------------

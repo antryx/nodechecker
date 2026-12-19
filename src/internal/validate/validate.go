@@ -164,6 +164,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		fmt.Sprintf("带宽测速：%s（每次尝试单地址预算 %d MB，换源与重测另计）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
 		fmt.Sprintf("失败自动重测：%s（最多 %d 次尝试）", onOff(cfg.Advanced.Retry.Enabled), max(cfg.Advanced.Retry.MaxAttempts, 1)),
 		fmt.Sprintf("崩溃日志：%s（目录 %s）", onOff(cfg.Advanced.CrashLog.Enabled), cfg.Advanced.CrashLog.Dir),
+		fmt.Sprintf("详细诊断：%s（逐节点链路 / 内核日志）", onOff(cfg.Advanced.Debug)),
 		"导出模式：始终按来源拆分为独立 CSV",
 	)
 	return res
@@ -577,6 +578,12 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 	} else {
 		res.add(LevelInfo, "advanced.retry.enabled", "未启用失败自动重测，偶发抖动会被如实记为 0 分",
 			"开启后可以显著减少「明明能用却显示不通」的误判")
+	}
+
+	if a.Debug {
+		res.add(LevelInfo, "advanced.debug",
+			"详细诊断已开启：逐节点链路、失败明细与 Mihomo 内核日志都会落盘",
+			"等价于命令行 -debug；仅在排查问题时开启，日常跑测会明显变慢并占用磁盘，日志含节点名与来源，分享前请脱敏")
 	}
 
 	if a.CrashLog.Enabled {

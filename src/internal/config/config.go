@@ -47,6 +47,10 @@ type AdvancedConfig struct {
 	ProgressBar         ProgressBarConfig `yaml:"progress_bar"`           // 实时进度条
 	DebugLogMaxPerNode  int               `yaml:"debug_log_max_per_node"` // 单个节点日志最多记录的内核日志行数
 	DebugKeepMihomoLogs bool              `yaml:"debug_keep_mihomo_logs"` // 是否保留（并写入日志）Mihomo 内核自身的日志
+	// Debug 是「详细诊断」总开关，等价于命令行的 -debug：开启后展开成
+	// crash_log.enabled + crash_log.capture_node_error + debug_keep_mihomo_logs，
+	// 即逐节点链路、内核日志、失败明细一次性打开。想要单项控制就别开它，直接写下面的键。
+	Debug bool `yaml:"debug"`
 }
 
 // RetryConfig 失败节点自动重测配置
@@ -379,6 +383,18 @@ func (c *Config) Normalize() {
 	if c.Advanced.DebugLogMaxPerNode <= 0 {
 		c.Advanced.DebugLogMaxPerNode = 200
 	}
+	c.ApplyDebugBundle()
+}
+
+// ApplyDebugBundle 把 Advanced.Debug 展开成三个具体开关（幂等）。
+// 命令行 -debug 与配置文件 advanced.debug 走同一个展开点，避免两处各写一遍后漂移。
+func (c *Config) ApplyDebugBundle() {
+	if !c.Advanced.Debug {
+		return
+	}
+	c.Advanced.CrashLog.Enabled = true
+	c.Advanced.CrashLog.CaptureNodeError = true
+	c.Advanced.DebugKeepMihomoLogs = true
 }
 
 // CleanSplitSubdir 校验并归一化 output.split_subdir，只允许相对于 csv_file 所在目录的安全子目录。

@@ -302,8 +302,8 @@ func main() {
 	if cfg.Advanced.ProgressBar.Enabled {
 		features = append(features, "实时进度条")
 	}
-	if debugMode {
-		features = append(features, "详细诊断(-debug)")
+	if cfg.Advanced.Debug {
+		features = append(features, "详细诊断")
 	}
 	if len(features) > 0 {
 		fmt.Printf("[增强] %s\n", strings.Join(features, " | "))
@@ -317,9 +317,9 @@ func main() {
 	defer stopSig()
 
 	runner := tester.NewRunner(cfg)
-	runner.SetDiagnostics(sink, debugMode || sink.Enabled())
+	runner.SetDiagnostics(sink, cfg.Advanced.Debug)
 	// 仅在显式 -debug 且开启 debug_keep_mihomo_logs 时采集 Mihomo 进程级内核日志
-	runner.SetKernelLogCapture(debugMode && cfg.Advanced.DebugKeepMihomoLogs)
+	runner.SetKernelLogCapture(cfg.Advanced.Debug && cfg.Advanced.DebugKeepMihomoLogs)
 
 	// 服务器域名可达性预检：在 Mihomo 全局解析器就绪之后、任何节点拨号之前，
 	// 把各域名解析出的可达 IP 钉进全局 hosts，避免随机解析到被封锁的 IP 而误判节点不可用。
@@ -431,7 +431,7 @@ func main() {
 		}
 	}
 
-	printTraceSelfCheck(sink, entries, debugMode)
+	printTraceSelfCheck(sink, entries, cfg.Advanced.Debug)
 	if n := runner.ReusedRowCount(); n > 0 {
 		fmt.Printf("[提示] 其中 %d 行与前面的节点配置完全相同（仅名字不同），已复用同一次检测结果、未重复拨号\n", n)
 	}
@@ -439,13 +439,13 @@ func main() {
 	splitRes, splitErr := exporter.WriteSplitBySource(cfg, groups, reports)
 	if splitErr != nil {
 		exporter.PrintSplitSummary(splitRes)
-		closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+		closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, cfg.Advanced.Debug)
 		// 文案与真实原因对齐：写盘失败 / 全部来源都没有节点，才是整轮失败
 		fmt.Fprintf(os.Stderr, "\n[错误] 按订阅源拆分导出失败: %v\n", splitErr)
 		os.Exit(1)
 	}
 	exporter.PrintSplitSummary(splitRes)
-	closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+	closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, cfg.Advanced.Debug)
 	if wasCancelled {
 		fmt.Fprintln(os.Stderr, "\n[已中止] 收到中断信号，已保存已完成的结果与日志，但整轮检测未完成。")
 		os.Exit(1)
@@ -782,9 +782,7 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 		cfg.Advanced.CrashLog.Enabled = true
 	}
 	if opts.debug {
-		cfg.Advanced.CrashLog.Enabled = true
-		cfg.Advanced.CrashLog.CaptureNodeError = true
-		cfg.Advanced.DebugKeepMihomoLogs = true
+		cfg.Advanced.Debug = true
 	}
 	if opts.noProgress {
 		cfg.Advanced.ProgressBar.Enabled = false
@@ -795,6 +793,8 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.noPreflight {
 		cfg.Network.Preflight = false
 	}
+	// -debug 与 advanced.debug 共用同一个展开点：三个具体开关只在这里定义一次。
+	cfg.ApplyDebugBundle()
 }
 
 func collectCLIURLs(args []string) []string {
