@@ -548,39 +548,39 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 	fmt.Printf("[日志] 本次运行日志已写入: %s\n", sink.RunDir())
 }
 
+// deadReasonBucket 把一次失败归到「失败分布」里的展示分类。
+// 分类来自 tester 产出的稳定枚举，这里只做枚举 → 标签的映射：
+// 不再对中文文案做子串匹配（旧实现按 contains("超时") 先命中，导致 QUIC 分支永远不可达）。
 func deadReasonBucket(r tester.NodeReport) string {
-	if r.FailureKind == "parse" {
+	switch r.FailureKind {
+	case "parse":
 		return "解析失败"
-	}
-	if r.FailureKind == "budget" {
+	case "budget":
 		return "预算耗尽"
-	}
-	if r.FailureKind == "cancelled" {
+	case "cancelled":
 		return "已取消"
 	}
-	msg := r.ErrorMsg
-	switch {
-	case strings.Contains(msg, "IPv6 入口"):
-		return "IPv6禁用"
-	case strings.Contains(msg, "认证失败"):
+	switch r.FailureReason {
+	case tester.ReasonAuth:
 		return "认证失败"
-	case strings.Contains(msg, "超时"):
+	case tester.ReasonTimeout:
 		return "超时"
-	case strings.Contains(msg, "DNS") || strings.Contains(msg, "域名解析"):
+	case tester.ReasonDNS:
 		return "DNS无结果"
-	case strings.Contains(msg, "TLS") || strings.Contains(msg, "握手"):
+	case tester.ReasonTLS:
 		return "握手/TLS"
-	case strings.Contains(msg, "被拒绝"):
+	case tester.ReasonRefused:
 		return "连接拒绝"
-	case strings.Contains(msg, "重置"):
+	case tester.ReasonReset:
 		return "连接重置"
-	case strings.Contains(msg, "提前关闭"):
+	case tester.ReasonClosed:
 		return "提前关闭"
-	case strings.Contains(msg, "QUIC"):
+	case tester.ReasonQUIC:
 		return "QUIC失败"
-	default:
-		return "其他"
+	case tester.ReasonIPv6Disabled:
+		return "IPv6禁用"
 	}
+	return "其他"
 }
 
 // maxDeadBuckets 是「失败分布」里逐项列出的分类上限，其余合并成「其余 N」。

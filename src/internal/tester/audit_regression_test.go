@@ -129,7 +129,7 @@ func TestAuditCloudflareByteParameterPreservesOtherParameters(t *testing.T) {
 }
 
 func TestAuditQUICCertificateFailureClassification(t *testing.T) {
-	got := classifyRequestError(fmt.Errorf("CRYPTO_ERROR 0x12a certificate fingerprints do not match"))
+	_, got := classifyRequestError(fmt.Errorf("CRYPTO_ERROR 0x12a certificate fingerprints do not match"))
 	if !strings.Contains(got, "证书") {
 		t.Fatalf("unexpected classification: %s", got)
 	}

@@ -41,6 +41,26 @@ const (
 	msgIPv6Disabled = "IPv6 入口但 network.enable_ipv6=false，无法测试"
 )
 
+// FailureReason 是失败原因的稳定分类，由本包在归类错误的那一刻一次性确定；
+// 展示方（main 的「失败分布」）只做「枚举 → 标签」的映射，不再对中文文案做子串匹配。
+// 之前 main.deadReasonBucket 靠 strings.Contains("超时") 之类的顺序判断，文案重叠时谁先谁赢
+// （QUIC 的文案里带「超时」，于是 QUIC 分支永远不可达），改一个字的文案就会让分类静默漂移。
+type FailureReason uint8
+
+const (
+	ReasonNone FailureReason = iota // 未归类：成功、预算截断、已取消、内部异常、HTTP 非 2xx 等
+	ReasonTimeout
+	ReasonRefused
+	ReasonReset
+	ReasonDNS
+	ReasonTLS
+	ReasonQUIC
+	ReasonClosed
+	ReasonAuth
+	ReasonIPv6Disabled
+	ReasonOther // 已确定是请求失败，但不属于上面任何一类（文案带原始错误）
+)
+
 // retryBackoffStep 是失败重测的线性退避步长（第 N 次重测等待 N×step）。
 const retryBackoffStep = 700 * time.Millisecond
 
@@ -73,6 +93,9 @@ type NodeReport struct {
 	RetryReason string // 触发重测的原因
 
 	FailureKind string // 失败分类：""（成功）/ network（网络不可达）/ parse（配置无法解析）/ cancelled（手动取消）/ budget（总预算在延迟探测期间耗尽）
+	// FailureReason 把 FailureKind == "network" 进一步细分（认证 / 超时 / DNS / TLS / …），
+	// 供「失败分布」直接按枚举归类；为 ReasonNone 时由展示方兜底成「其他」。
+	FailureReason FailureReason
 
 	// 单节点总预算（network.node_timeout_sec）耗尽时的截断标记：后续阶段被跳过，已得结果保留，不影响 Alive 结论
 	Truncated      bool   // 是否因总预算耗尽而截断
@@ -683,6 +706,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			if !ok {
 				rep.FailureKind = "network"
 				rep.ErrorMsg = first.Err
+				rep.FailureReason = first.Reason
 				if rep.ErrorMsg == "" {
 					rep.ErrorMsg = "连通性确认失败"
 				}
@@ -947,6 +971,7 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 	skipDial := false
 	if !r.cfg.Network.EnableIPv6 && isIPv6LiteralServer(entry.Server) {
 		rep = deadReportKind(entry, msgIPv6Disabled, "network")
+		rep.FailureReason = ReasonIPv6Disabled
 		hasRep = true
 		skipDial = true
 		if trace != nil {
@@ -1330,8 +1355,10 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 		if r.shouldSkipFallbackProbe(rep.Type, rep.Server, firstErr) {
 			rep.Alive = false
 			rep.ErrorMsg = firstErr
+			rep.FailureReason = cold.Reason
 			if rep.ErrorMsg == "" {
 				rep.ErrorMsg = "连接超时或握手不可达"
+				rep.FailureReason = ReasonTimeout
 			}
 			rep.FailureKind = "network"
 			rep.ColdTiming = cold.Timing
@@ -1350,8 +1377,11 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 			rep.Alive = false
 			rep.ErrorMsg = "连接超时或握手不可达"
 			rep.FailureKind = "network"
+			rep.FailureReason = cold.Reason
 			if firstErr != "" {
 				rep.ErrorMsg = firstErr
+			} else {
+				rep.FailureReason = ReasonTimeout
 			}
 			rep.ColdTiming = cold.Timing
 			return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
@@ -1442,6 +1472,7 @@ type probeOutcome struct {
 	Reused     bool
 	StatusCode int
 	Err        string
+	Reason     FailureReason // Err 的稳定分类，与 Err 由同一次 classifyRequestError 产出
 	Timing     ProbeTiming
 }
 
@@ -1606,7 +1637,8 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 		}
 		// 失败时也带上已捕获的分段（例如隧道建好了但 TLS 握手失败），诊断链路能看到卡在哪一段。
 		// Do 可能同时返回响应和错误；保留状态码，便于区分“已收到 HTTP 响应”和“未建立连接”。
-		return probeOutcome{StatusCode: statusCode, Err: classifyRequestError(err), Timing: timing}
+		reason, msg := classifyRequestError(err)
+		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, Timing: timing}
 	}
 	_, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -1615,7 +1647,8 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 		if readErr == nil {
 			readErr = reqCtx.Err()
 		}
-		return probeOutcome{StatusCode: statusCode, Err: classifyRequestError(readErr), Timing: timing}
+		reason, msg := classifyRequestError(readErr)
+		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, Timing: timing}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1670,10 +1703,11 @@ func stripHTTPURLs(s string) string {
 	return b.String()
 }
 
-// classifyRequestError 把 net/http 的底层错误翻译成中文，便于在诊断日志里快速定位
-func classifyRequestError(err error) string {
+// classifyRequestError 把 net/http 的底层错误归类为稳定枚举并翻译成中文，便于在诊断日志里快速定位。
+// 分类与文案由同一次判断产出，避免「改文案 → 分类失效」。
+func classifyRequestError(err error) (FailureReason, string) {
 	if err == nil {
-		return ""
+		return ReasonNone, ""
 	}
 	target := err
 	var ue *url.Error
@@ -1683,19 +1717,19 @@ func classifyRequestError(err error) string {
 	lower := strings.ToLower(stripHTTPURLs(target.Error()))
 	switch {
 	case strings.Contains(lower, "context deadline exceeded"), strings.Contains(lower, "timeout"), strings.Contains(lower, "i/o timeout"):
-		return "连接超时（可能端口被墙 / 节点不可达）"
+		return ReasonTimeout, "连接超时（可能端口被墙 / 节点不可达）"
 	case strings.Contains(lower, "connection refused"):
-		return "连接被拒绝（服务端未监听该端口）"
+		return ReasonRefused, "连接被拒绝（服务端未监听该端口）"
 	case strings.Contains(lower, "connection reset"):
-		return "连接被重置（可能被中间设备阻断）"
+		return ReasonReset, "连接被重置（可能被中间设备阻断）"
 	case strings.Contains(lower, "no such host"), strings.Contains(lower, "dns resolve failed"), strings.Contains(lower, "couldn't find ip"):
-		return "域名解析失败（DNS 无结果）"
+		return ReasonDNS, "域名解析失败（DNS 无结果）"
 	case strings.Contains(lower, "tls"), strings.Contains(lower, "x509"), strings.Contains(lower, "handshake"), strings.Contains(lower, "certificate"), strings.Contains(lower, "fingerprint"), strings.Contains(lower, "crypto_error"):
-		return "TLS/握手失败（证书或 SNI 不匹配）"
+		return ReasonTLS, "TLS/握手失败（证书或 SNI 不匹配）"
 	case strings.Contains(lower, "quic"), strings.Contains(lower, "no recent network activity"):
-		return "QUIC 连接失败或超时（可能 UDP 被阻断）"
+		return ReasonQUIC, "QUIC 连接失败或超时（可能 UDP 被阻断）"
 	case strings.Contains(lower, "unexpected eof"), strings.Contains(lower, "eof"):
-		return "连接被对端提前关闭（协议或密码不匹配）"
+		return ReasonClosed, "连接被对端提前关闭（协议或密码不匹配）"
 	case strings.Contains(lower, "authentication"),
 		strings.Contains(lower, "unauthorized"),
 		strings.Contains(lower, "invalid password"),
@@ -1707,12 +1741,12 @@ func classifyRequestError(err error) string {
 		strings.Contains(lower, "407 proxy"),
 		strings.Contains(lower, "http 407"),
 		strings.Contains(lower, "status 407"):
-		return msgProxyAuth
+		return ReasonAuth, msgProxyAuth
 	}
 	if target != err {
-		return "请求失败: " + target.Error()
+		return ReasonOther, "请求失败: " + target.Error()
 	}
-	return "请求失败: " + err.Error()
+	return ReasonOther, "请求失败: " + err.Error()
 }
 
 func sanitizeServerFromError(msg, server string) string {
