@@ -1656,7 +1656,6 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 			return false, false
 		}
 	}
-	return false, false
 }
 
 func fetchTorExitList(parentCtx context.Context, cli *http.Client) map[netip.Addr]struct{} {
