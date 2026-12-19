@@ -2066,7 +2066,9 @@ func (r *Runner) tryDownloadStreamsDetailed(
 				sawOtherStreamTraffic.Store(true)
 				return
 			}
-			reader := bufio.NewReader(resp.Body)
+			// Limit the source before bufio can prefetch. Otherwise a small
+			// per-stream budget can still be consumed by a 4 KiB reader buffer.
+			reader := bufio.NewReader(io.LimitReader(resp.Body, perStreamBytes))
 			if peekLen := int(min(perStreamBytes, 512)); peekLen > 0 {
 				prefix, _ := reader.Peek(peekLen)
 				if looksLikeHTMLResponse(prefix) {

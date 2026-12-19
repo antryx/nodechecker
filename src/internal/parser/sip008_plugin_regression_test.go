@@ -64,8 +64,53 @@ func TestSIP008V2RayPluginExplicitTLSFalse(t *testing.T) {
 		t.Fatalf("entries=%+v err=%v", entries, err)
 	}
 	opts, ok := entries[0].RawConfig["plugin-opts"].(map[string]any)
-	if !ok || opts["tls"] == true {
-		t.Fatalf("explicit tls=false became enabled: %+v", entries[0].RawConfig)
+	if !ok {
+		t.Fatalf("missing plugin options: %+v", entries[0].RawConfig)
+	}
+	tlsEnabled, isBool := opts["tls"].(bool)
+	if !isBool || tlsEnabled {
+		t.Fatalf("explicit tls=false must be a boolean false: %+v", opts)
+	}
+}
+
+func TestSingBoxShadowsocksPluginUsesSIP008Semantics(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		plugin   string
+		opts     any
+		wantError bool
+	}{
+		{name: "string options", plugin: "v2ray-plugin", opts: "tls=false;host=example.com"},
+		{name: "object options", plugin: "v2ray-plugin", opts: map[string]any{"tls": false, "host": "example.com"}},
+		{name: "unknown plugin", plugin: "unsupported-plugin", opts: "foo=bar", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := ConvertSingBoxOutbounds([]any{map[string]any{
+				"type": "shadowsocks", "tag": "sb", "server": "example.com", "server_port": 443,
+				"method": "aes-128-gcm", "password": "pass", "plugin": tc.plugin, "plugin_opts": tc.opts,
+			}})
+			entries := mapsToEntries(nodes, "singbox")
+			if len(entries) != 1 {
+				t.Fatalf("entries=%+v", entries)
+			}
+			if tc.wantError {
+				if entries[0].ParseError == "" {
+					t.Fatalf("unknown plugin was accepted: %+v", entries[0])
+				}
+				return
+			}
+			if entries[0].ParseError != "" {
+				t.Fatalf("valid plugin rejected: %+v", entries[0])
+			}
+			opts, ok := entries[0].RawConfig["plugin-opts"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing parsed plugin options: %+v", entries[0].RawConfig)
+			}
+			tlsEnabled, isBool := opts["tls"].(bool)
+			if !isBool || tlsEnabled || opts["host"] != "example.com" {
+				t.Fatalf("plugin options not preserved: %+v", opts)
+			}
+		})
 	}
 }
 

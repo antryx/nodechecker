@@ -217,6 +217,7 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 	var invalidEntries []NodeEntry
 	var invalidStatus, invalidBytes int
 	tried := 0
+	downloaded := 0
 	totalBytes := 0
 	// 换 UA 的字节预算：几十 MB 都解析不了就别再继续换 UA 了（UA 敏感面板的首个响应通常只有几百 KB）。
 	const uaRetryByteBudget = 32 << 20
@@ -229,6 +230,8 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		seenUA[ua] = true
 
 		data, code, err := fetch(subURL, ua)
+		tried++
+		totalBytes += len(data)
 		if err != nil {
 			lastErr = err
 			lastStatus, lastBytes = code, len(data)
@@ -243,8 +246,7 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 			}
 			continue
 		}
-		tried++
-		totalBytes += len(data)
+		downloaded++
 		// 先于 ParseContentOrderPreserving 去重，避免重复展开 proxy-providers。
 		sum := sha256.Sum256(data)
 		if _, dup := seenHashes[sum]; dup {
@@ -277,18 +279,31 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 
 	// 若原始 URL 未带 flag=meta 且未解析出有效节点，尝试追加 flag=meta（兼容部分机场面板）
 	if metaURL, ok := appendFlagMetaURL(subURL); ok {
-		if data, code, err := fetch(metaURL, config.DefaultSubUserAgent); err == nil {
-			tried++
-			totalBytes += len(data)
+		data, code, err := fetch(metaURL, config.DefaultSubUserAgent)
+		tried++
+		totalBytes += len(data)
+		if err != nil {
+			// The final fallback determines both pieces of the reported failure.
+			lastErr = err
+			lastStatus, lastBytes = code, len(data)
+		} else {
+			downloaded++
+			lastErr = nil
+			lastStatus, lastBytes = code, len(data)
 			sum := sha256.Sum256(data)
 			if _, dup := seenHashes[sum]; !dup {
-				if entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher); parseErr == nil && len(entries) > 0 {
-					if valid, _ := countValidEntries(entries); valid > 0 {
+				entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
+				if parseErr != nil {
+					lastErr = parseErr
+				} else if len(entries) > 0 {
+					if valid, invalid := countValidEntries(entries); valid > 0 {
 						return entries, nil
-					}
-					if invalidEntries == nil {
-						invalidEntries = entries
-						invalidStatus, invalidBytes = code, len(data)
+					} else {
+						if invalidEntries == nil {
+							invalidEntries = entries
+							invalidStatus, invalidBytes = code, len(data)
+						}
+						lastErr = fmt.Errorf("未解析出任何有效节点（%d 行均解析失败）", invalid)
 					}
 				}
 			}
@@ -308,8 +323,8 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		if status != nil {
 			status.StatusCode, status.Bytes = lastStatus, lastBytes
 		}
-		// 一个字节都没下载成功时（DNS/拨号/HTTP 失败），别在后面拼「下载了 0.0 MB」这种废话。
-		if tried == 0 {
+		// 没有任何成功响应时（DNS/拨号/HTTP 失败），别在后面拼「下载了 0.0 MB」这种废话。
+		if downloaded == 0 {
 			return nil, lastErr
 		}
 		return nil, fmt.Errorf("%w（已用 %d 个 UA 尝试、共下载 %.1f MB 仍无法解析）", lastErr, tried, float64(totalBytes)/(1<<20))
@@ -1508,6 +1523,66 @@ func parseSIP008ServersAt(servers []any, source string, indexOffset int) []NodeE
 		}
 	}
 	return out
+}
+
+// applySIP008PluginValue accepts both SIP008's semicolon-separated string and
+// Sing-Box's object form without passing an unparsed plugin through to Mihomo.
+func applySIP008PluginValue(node map[string]any, plugin string, raw any) bool {
+	var opts string
+	switch value := raw.(type) {
+	case nil:
+	case string:
+		opts = value
+	case map[string]any:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			text, ok := sip008PluginScalar(value[key])
+			if !ok || strings.TrimSpace(key) == "" {
+				return false
+			}
+			parts = append(parts, strings.TrimSpace(key)+"="+text)
+		}
+		opts = strings.Join(parts, ";")
+	case map[string]string:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			if strings.TrimSpace(key) == "" {
+				return false
+			}
+			parts = append(parts, strings.TrimSpace(key)+"="+value[key])
+		}
+		opts = strings.Join(parts, ";")
+	default:
+		return false
+	}
+	return applySIP008Plugin(node, plugin, opts)
+}
+
+func sip008PluginScalar(value any) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, true
+	case bool:
+		return strconv.FormatBool(v), true
+	case int:
+		return strconv.Itoa(v), true
+	case int64:
+		return strconv.FormatInt(v, 10), true
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	default:
+		return "", false
+	}
 }
 
 func applySIP008Plugin(node map[string]any, plugin, optsStr string) bool {

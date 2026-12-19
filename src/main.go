@@ -176,6 +176,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[错误] network.node_timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒，0 表示不限制）\n", cfg.Network.NodeTimeoutSec, config.MaxNodeTimeoutSec)
 		os.Exit(1)
 	}
+	if cfg.Inputs.SubTimeoutSec > config.MaxNodeTimeoutSec {
+		fmt.Fprintf(os.Stderr, "[错误] inputs.sub_timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒）\n", cfg.Inputs.SubTimeoutSec, config.MaxNodeTimeoutSec)
+		os.Exit(1)
+	}
 	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 
 	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常

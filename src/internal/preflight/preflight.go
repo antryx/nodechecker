@@ -203,6 +203,7 @@ var udpTypes = map[string]bool{
 	"wireguard": true,
 	"wg":        true,
 	"masque":    true,
+	"mieru":     true,
 }
 
 type hostTarget struct {
@@ -271,10 +272,15 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 					mu.Unlock()
 					continue
 				}
-				if err := pinHost(t.host, alive); err == nil {
-					mu.Lock()
-					res.Pinned++
-					mu.Unlock()
+				// DoH/DoT-only configurations do not have a trusted plain-DNS
+				// answer to pin. System lookup results must not replace the DNS
+				// choice used by the actual dialer.
+				if !res.untrustedHints {
+					if err := pinHost(t.host, alive); err == nil {
+						mu.Lock()
+						res.Pinned++
+						mu.Unlock()
+					}
 				}
 			}
 		}()
@@ -302,6 +308,26 @@ func hasOnlyNonPlainDNS(dnsServers []string) bool {
 	return true
 }
 
+// isUDPConfig also recognizes UDP transport and port-range shapes which do
+// not have a single numeric port. Such nodes must still protect their domain
+// from TCP-only preflight pinning.
+func isUDPConfig(e parser.NodeEntry) bool {
+	if IsUDPType(e.Type) {
+		return true
+	}
+	if e.RawConfig == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(scalarString(e.RawConfig["transport"]))) {
+	case "udp", "quic", "kcp":
+		return true
+	}
+	if _, ok := e.RawConfig["port-range"]; ok && (e.Type == "" || e.Type == "mieru") {
+		return true
+	}
+	return false
+}
+
 // collectTargets 按服务器域名（不区分大小写）归并需要预检的目标及其端口。
 // UDP 类协议、server 为 IP 字面量、含通配符、缺少端口或端口非数字的节点直接跳过。
 func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
@@ -309,7 +335,7 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 	// 就不能用 TCP 探测结果限制它的解析，即使另有 TCP 节点也使用这个域名。
 	udpHosts := make(map[string]bool)
 	for _, e := range entries {
-		if e.ParseError == "" && e.RawConfig != nil && IsUDPType(e.Type) {
+		if e.ParseError == "" && e.RawConfig != nil && isUDPConfig(e) {
 			collectUDPHosts(e.RawConfig, udpHosts)
 		}
 	}
@@ -318,7 +344,7 @@ func collectTargets(entries []parser.NodeEntry) ([]hostTarget, int) {
 	var order []string
 	skipped := 0
 	for _, e := range entries {
-		if e.ParseError != "" || e.RawConfig == nil || IsUDPType(e.Type) {
+		if e.ParseError != "" || e.RawConfig == nil || isUDPConfig(e) {
 			skipped++
 			continue
 		}

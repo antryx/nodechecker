@@ -313,6 +313,10 @@ func checkInputs(res *Result, cfg *config.Config) {
 		}
 	}
 
+	if in.SubTimeoutSec > config.MaxNodeTimeoutSec {
+		res.add(LevelError, "inputs.sub_timeout_sec", fmt.Sprintf("订阅超时超出 64 位时长上限（%d 秒）", in.SubTimeoutSec),
+			fmt.Sprintf("请不超过 %d 秒，避免 time.Duration 换算回绕", config.MaxNodeTimeoutSec))
+	}
 	if len(in.Subscriptions) > 0 && in.SubTimeoutSec < 5 {
 		res.add(LevelWarn, "inputs.sub_timeout_sec", fmt.Sprintf("超时时间过短（%d 秒）", in.SubTimeoutSec),
 			"机场订阅在国内网络下常常需要 10 秒以上，建议 20~30")

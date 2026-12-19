@@ -10,6 +10,18 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 class WorkflowSafetyTest(unittest.TestCase):
+    def test_go_ci_watches_scripts_and_windows_entrypoints(self):
+        text = (ROOT / ".github/workflows/go-ci.yml").read_text(encoding="utf-8")
+        for event in ("push", "pull_request"):
+            block_lines = []
+            for line in text.split(f"  {event}:\n", 1)[1].splitlines():
+                if line and not line.startswith("    "):
+                    break
+                block_lines.append(line)
+            block = "\n".join(block_lines)
+            for path in ("src/**", "scripts/**", "run.bat", ".github/workflows/go-ci.yml", ".github/workflows/node-checker-run.yml"):
+                self.assertIn(f"- '{path}'", block, f"{event} does not watch {path}")
+
     def test_compile_gate_fails_on_first_pipeline(self):
         text = (ROOT / ".github/workflows/go-ci.yml").read_text(encoding="utf-8")
         self.assertRegex(text, r"(?s)- name: Compile and vet\s+working-directory: src\s+shell: bash -eo pipefail \{0\}")
