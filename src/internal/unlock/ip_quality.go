@@ -715,7 +715,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	wg.Add(1)
 	goSafe(func() {
 		defer wg.Done()
-		if strings.EqualFold(apiURL, "off") {
+		if strings.EqualFold(apiURL, "off") || apiURL == "" {
 			return
 		}
 		if initialIP != "" && ipapiCoolingDown(initialIP) {
@@ -1222,6 +1222,19 @@ func isProdProxyClient(cli *http.Client) bool {
 	return ok && tr.TLSClientConfig == nil && tr.DialContext != nil
 }
 
+func queryRIPEStatWHOISWithFallback(ctx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
+	if !isProdProxyClient(cli) {
+		return queryRIPEStatWHOIS(ctx, cli, ip)
+	}
+	pctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	country, netname, descr = queryRIPEStatWHOIS(pctx, cli, ip)
+	cancel()
+	if country == "" && netname == "" && descr == "" && ctx.Err() == nil {
+		return queryRIPEStatWHOIS(ctx, directWHOISClient, ip)
+	}
+	return country, netname, descr
+}
+
 // cachedQueryRIPEStatWHOIS 对同一 IP 做单飞查询并仅缓存成功结果。
 // waitCtx 只决定当前调用者等多久；实际查询绑定 sharedCtx（整轮 RootCtx）+ 7s 上限，
 // 避免首个调用者的单平台 10s 超时把相同出口的其他兄弟节点正在等待的共享查询一起取消。
@@ -1249,7 +1262,7 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 	if entry == nil {
 		qctx, cancel := context.WithTimeout(waitCtx, 7*time.Second)
 		defer cancel()
-		return queryRIPEStatWHOIS(qctx, cli, ip)
+		return queryRIPEStatWHOISWithFallback(qctx, cli, ip)
 	}
 	if !loaded {
 		if sharedCtx == nil {
@@ -1264,16 +1277,7 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 			}()
 			qctx, cancel := context.WithTimeout(sharedCtx, 7*time.Second)
 			defer cancel()
-			if isProdProxyClient(cli) {
-				pctx, pcancel := context.WithTimeout(qctx, 3500*time.Millisecond)
-				entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(pctx, cli, ip)
-				pcancel()
-				if entry.country == "" && entry.netname == "" && entry.descr == "" && qctx.Err() == nil {
-					entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, directWHOISClient, ip)
-				}
-			} else {
-				entry.country, entry.netname, entry.descr = queryRIPEStatWHOIS(qctx, cli, ip)
-			}
+			entry.country, entry.netname, entry.descr = queryRIPEStatWHOISWithFallback(qctx, cli, ip)
 			entry.ok = entry.country != "" || entry.netname != "" || entry.descr != ""
 		})
 	}
@@ -1302,7 +1306,7 @@ func resolveIPAPIURL(rawURL, initialIP string) string {
 	normIP := normalizeTargetIP(initialIP)
 	if strings.Contains(rawURL, "{ip}") {
 		if normIP == "" {
-			return rawURL
+			return ""
 		}
 		return strings.ReplaceAll(rawURL, "{ip}", normIP)
 	}
@@ -1379,6 +1383,19 @@ func queryRIPEStatPrefixOverview(ctx context.Context, cli *http.Client, ip strin
 	return 0, ""
 }
 
+func queryRIPEStatPrefixOverviewWithFallback(ctx context.Context, cli *http.Client, ip string) (asn int, holder string) {
+	if !isProdProxyClient(cli) {
+		return queryRIPEStatPrefixOverview(ctx, cli, ip)
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	asn, holder = queryRIPEStatPrefixOverview(pctx, cli, ip)
+	cancel()
+	if asn <= 0 && holder == "" && ctx.Err() == nil {
+		return queryRIPEStatPrefixOverview(ctx, directWHOISClient, ip)
+	}
+	return asn, holder
+}
+
 func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *http.Client, ip string) (asn int, holder string) {
 	if waitCtx == nil {
 		waitCtx = context.Background()
@@ -1402,7 +1419,7 @@ func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *
 	if entry == nil {
 		qctx, cancel := context.WithTimeout(waitCtx, 5*time.Second)
 		defer cancel()
-		return queryRIPEStatPrefixOverview(qctx, cli, ip)
+		return queryRIPEStatPrefixOverviewWithFallback(qctx, cli, ip)
 	}
 	if !loaded {
 		if sharedCtx == nil {
@@ -1417,16 +1434,7 @@ func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *
 			}()
 			qctx, cancel := context.WithTimeout(sharedCtx, 5*time.Second)
 			defer cancel()
-			if isProdProxyClient(cli) {
-				pctx, pcancel := context.WithTimeout(qctx, 2500*time.Millisecond)
-				entry.asn, entry.holder = queryRIPEStatPrefixOverview(pctx, cli, ip)
-				pcancel()
-				if entry.asn <= 0 && entry.holder == "" && qctx.Err() == nil {
-					entry.asn, entry.holder = queryRIPEStatPrefixOverview(qctx, directWHOISClient, ip)
-				}
-			} else {
-				entry.asn, entry.holder = queryRIPEStatPrefixOverview(qctx, cli, ip)
-			}
+			entry.asn, entry.holder = queryRIPEStatPrefixOverviewWithFallback(qctx, cli, ip)
 			entry.ok = entry.asn > 0 || entry.holder != ""
 		})
 	}

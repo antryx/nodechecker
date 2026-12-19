@@ -352,6 +352,7 @@ type SharedEnv struct {
 	googlePending  chan struct{}
 	googleCountry  string
 	googleAlpha3   string
+	googleMatches  int
 	googleDistinct int
 
 	ipProfileMu      sync.Mutex
@@ -430,7 +431,7 @@ func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvid
 	for {
 		e.googleMu.Lock()
 		if e.googleCountry != "" {
-			ev := googleGeoEvidence{alpha2: e.googleCountry, alpha3: e.googleAlpha3, distinct: e.googleDistinct}
+			ev := googleGeoEvidence{alpha2: e.googleCountry, alpha3: e.googleAlpha3, matches: e.googleMatches, distinct: e.googleDistinct}
 			e.googleMu.Unlock()
 			return ev, nil
 		}
@@ -502,6 +503,7 @@ func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvid
 		if ev.alpha2 != "" {
 			e.googleCountry = ev.alpha2
 			e.googleAlpha3 = ev.alpha3
+			e.googleMatches = ev.matches
 			e.googleDistinct = ev.distinct
 		}
 		e.googlePending = nil

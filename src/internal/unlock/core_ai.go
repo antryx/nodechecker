@@ -1254,8 +1254,7 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 
 	corroboratedBlocked := cross.googleA3 == cand ||
 		(cross.googleCC != "" && cross.googleCC == candCC) ||
-		cross.cfCC == candCC ||
-		(cross.googleCC != "" && geminiBlockedAlpha2[cross.googleCC] && (src == "both" || (src == "main" && primary.pageKind == "shell")))
+		cross.cfCC == candCC
 	if corroboratedBlocked {
 		evidence := geminiBlockedEvidence("Gemini 政策地区在受限名单且独立地区信号印证", cand)
 		return finish(Result{Status: StatusLocked, Region: cand, PageRegion: cand, Reason: "policy_region_blocked", Evidence: evidence, RegionSource: "gemini_page"})

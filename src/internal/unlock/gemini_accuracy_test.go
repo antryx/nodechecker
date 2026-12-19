@@ -184,6 +184,15 @@ func TestGeminiCrossSourceRegionGuards(t *testing.T) {
 			wantRegion: "RUS",
 		},
 		{
+			name:       "different restricted countries are not independent corroboration",
+			landing:    "US",
+			body:       geminiShellDoc("CHN", "false", "false"),
+			policies:   policiesBody("RUS"),
+			want:       StatusError,
+			wantReason: "region_conflict",
+			wantPage:   "CHN",
+		},
+		{
 			name:       "HK is officially supported not legacy blocked",
 			landing:    "HK",
 			body:       geminiShellDoc("HKG", "false", "false"),
@@ -527,7 +536,7 @@ func TestGoogleCountryEvidenceSingleflightRetryAndAmbiguity(t *testing.T) {
 			t.Fatalf("want 2 HTTP calls total (1 failed + 1 shared success), got %d", calls.Load())
 		}
 		for _, ev := range res {
-			if ev.alpha2 != "DE" || ev.alpha3 != "DEU" || ev.distinct != 1 {
+			if ev.alpha2 != "DE" || ev.alpha3 != "DEU" || ev.matches != 1 || ev.distinct != 1 {
 				t.Fatalf("unexpected cached evidence: %+v", ev)
 			}
 		}

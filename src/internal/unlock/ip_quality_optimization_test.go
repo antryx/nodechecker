@@ -601,6 +601,9 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 		if got := resolveIPAPIURL("https://example.com/api/{ip}", "2606:4700:7::"); got != "https://example.com/api/2606:4700:7::" {
 			t.Fatalf("placeholder rewrite failed: %q", got)
 		}
+		if got := resolveIPAPIURL("https://example.com/api/{ip}", ""); got != "" {
+			t.Fatalf("template missing ip must skip ipapi: %q", got)
+		}
 		if got := resolveIPInfoURL("https://ipinfo.io/json", "107.149.35.142"); got != "https://ipinfo.io/107.149.35.142/json" {
 			t.Fatalf("unexpected ipinfo v4 rewrite: %q", got)
 		}
@@ -615,6 +618,21 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 		}
 		if got := resolveIPInfoURL("https://ipinfo.test/json", "1.2.3.4"); got != "https://ipinfo.test/json" {
 			t.Fatalf("custom ipinfo host must not be rewritten: %q", got)
+		}
+	})
+
+	t.Run("ipapi_template_without_target_is_not_requested", func(t *testing.T) {
+		var templateHits atomic.Int32
+		tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host == "example.com" {
+				templateHits.Add(1)
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		env := &SharedEnv{BaseTransport: tr, IPApiURL: "https://example.com/api/{ip}", IPHTTPSURL: "off"}
+		_ = env.buildIPProfile(context.Background())
+		if got := templateHits.Load(); got != 0 {
+			t.Fatalf("unresolved {ip} template reached the network %d times", got)
 		}
 	})
 

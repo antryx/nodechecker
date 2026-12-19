@@ -39,10 +39,11 @@ func TestAccuracyClaudeBoundaries(t *testing.T) {
 
 func TestAccuracyGeminiBoundaries(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		landing string
-		body    string
-		want    Status
+		name       string
+		landing    string
+		body       string
+		want       Status
+		wantReason string
 	}{
 		{"empty", "US", "", StatusError},
 		{"region only", "US", `[1,null,null,1,2,"USA"]`, StatusUnlocked},
@@ -50,9 +51,9 @@ func TestAccuracyGeminiBoundaries(t *testing.T) {
 		{"static restricted region", "CN", `[1,null,null,1,2,"CHN"]`, StatusLocked},
 		{"restricted region partial flag", "CN", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"restricted region suspect flags", "CN", `[1,null,null,1,2,"CHN"][45700351,null,true,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"partial flag", "US", `45631641,null,true`, StatusError},
+		{"partial flag", "CN", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError, "contradictory_flags"},
 		{"complete feature flag", "US", `[1,null,null,1,2,"USA"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
-		{"contradictory flags on restricted region", "US", `[45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
+		{"contradictory flags on restricted region", "CN", `[1,null,null,1,2,"CHN"][45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError, "contradictory_flags"},
 		{"invalid country", "US", `[1,null,null,1,2,"ZZZ"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		{"challenge", "US", `Just a moment cf_chl [45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
 		// 落地国家为 US：备用正则提取到受限区代码但缺少第二独立源印证时保持不明确，不得误判 ×。
@@ -83,8 +84,8 @@ func TestAccuracyGeminiBoundaries(t *testing.T) {
 				},
 			})
 			defer cleanup()
-			if got := detectGemini(context.Background(), env); got.Status != tc.want {
-				t.Fatalf("got %+v want %v", got, tc.want)
+			if got := detectGemini(context.Background(), env); got.Status != tc.want || (tc.wantReason != "" && got.Reason != tc.wantReason) {
+				t.Fatalf("got %+v want status=%v reason=%q", got, tc.want, tc.wantReason)
 			}
 		})
 	}
