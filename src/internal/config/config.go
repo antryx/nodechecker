@@ -274,6 +274,30 @@ const MaxSpeedDownloadMB = int(math.MaxInt64 / (1024 * 1024))
 // MaxSpeedStreams 是单节点并发测速流的硬上限，防止异常配置创建海量协程。
 const MaxSpeedStreams = 64
 
+// MaxLatencyTimeoutMS 是 latency.timeout_ms 换算为 time.Duration 前的安全上限。
+// 运行时也会夹紧，直接构造 Runner 的调用方不会把 MaxInt 回绕成负超时。
+const MaxLatencyTimeoutMS = int(math.MaxInt64 / int64(time.Millisecond))
+
+// MaxLatencyPingCount 是每次节点检测的 RTT 采样硬上限。普通配置仍只 warnings
+// 100 次以上，但异常值不能触发巨大 slice 分配或无限采样。
+const MaxLatencyPingCount = 1000
+
+// MaxTotalSpeedLimitMBps 保证 MB/s → 字节/秒以及容量换算都不溢出 int64，
+// 同时留在 juju/ratelimit 可构造的有限速率范围内。
+const MaxTotalSpeedLimitMBps = float64(math.MaxInt64/5) / (1024 * 1024)
+
+// LatencyTimeoutDuration 安全地把毫秒配置换算为 Duration。无效的超大值先
+// 夹紧到可表示的最大Duration；配置校验会同时报错，运行时不允许回绕。
+func LatencyTimeoutDuration(timeoutMS int) time.Duration {
+	if timeoutMS <= 0 {
+		return 0
+	}
+	if timeoutMS > MaxLatencyTimeoutMS {
+		timeoutMS = MaxLatencyTimeoutMS
+	}
+	return time.Duration(timeoutMS) * time.Millisecond
+}
+
 // DefaultDNSServers 返回默认上游 DNS 列表的独立副本，供 Mihomo 与预检共用。
 func DefaultDNSServers() []string {
 	return []string{"223.5.5.5", "119.29.29.29", "1.1.1.1", "8.8.8.8"}
@@ -402,6 +426,7 @@ func (c *Config) ApplyDebugBundle() {
 		return
 	}
 	c.Advanced.Logs.Enabled = true
+	c.Advanced.Logs.CapturePanic = true
 	c.Advanced.Logs.CaptureNodeError = true
 	c.Advanced.DebugKeepMihomoLogs = true
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -28,7 +29,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.21.0 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.22.0 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files       []string
@@ -53,6 +54,29 @@ func nodeBudgetText(sec int) string {
 		return "不限制"
 	}
 	return fmt.Sprintf("%ds", sec)
+}
+
+// speedTestRuntimeBoundsError 把正常运行与 -validate 共用的安全边界落到
+// 同一处常量上。直接运行也不能静默夹紧后继续，否则展示值与实际预算会不一致。
+func speedTestRuntimeBoundsError(cfg *config.Config) error {
+	s := cfg.SpeedTest
+	if math.IsNaN(s.TotalSpeedLimitMBps) || math.IsInf(s.TotalSpeedLimitMBps, 0) ||
+		s.TotalSpeedLimitMBps < 0 || s.TotalSpeedLimitMBps > config.MaxTotalSpeedLimitMBps {
+		return fmt.Errorf("speedtest.total_speed_limit_mbps 必须是有限的非负数值，且不得超出安全上限")
+	}
+	if !s.Enabled {
+		return nil
+	}
+	if s.DownloadMB > config.MaxSpeedDownloadMB {
+		return fmt.Errorf("speedtest.download_mb (%d) 超出 64 位字节上限（最大 %d MB）", s.DownloadMB, config.MaxSpeedDownloadMB)
+	}
+	if s.TimeoutSec > config.MaxSpeedTimeoutSec {
+		return fmt.Errorf("speedtest.timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒）", s.TimeoutSec, config.MaxSpeedTimeoutSec)
+	}
+	if s.Streams > config.MaxSpeedStreams {
+		return fmt.Errorf("speedtest.streams (%d) 超出安全上限（最大 %d）", s.Streams, config.MaxSpeedStreams)
+	}
+	return nil
 }
 
 func main() {
@@ -188,6 +212,18 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[错误] unlock.retries (%d) 超出安全退避范围（最大 %d）\n", cfg.Unlock.Retries, config.MaxUnlockRetries)
 		os.Exit(1)
 	}
+	if cfg.Latency.TimeoutMS > config.MaxLatencyTimeoutMS {
+		fmt.Fprintf(os.Stderr, "[错误] latency.timeout_ms (%d) 超出安全上限（最大 %d ms）\n", cfg.Latency.TimeoutMS, config.MaxLatencyTimeoutMS)
+		os.Exit(1)
+	}
+	if cfg.Latency.PingCount > config.MaxLatencyPingCount {
+		fmt.Fprintf(os.Stderr, "[错误] latency.ping_count (%d) 超出安全上限（最大 %d）\n", cfg.Latency.PingCount, config.MaxLatencyPingCount)
+		os.Exit(1)
+	}
+	if err := speedTestRuntimeBoundsError(cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "[错误] %v\n", err)
+		os.Exit(1)
+	}
 	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 
 	// 诊断日志：panic 先落盘再继续抛出，绝不吞异常
@@ -267,7 +303,7 @@ func main() {
 			resolvedPlatforms[def.ID] = struct{}{}
 		}
 	}
-	fmt.Printf("[就绪] 共载入 %d 个节点（严格 1:1 模式：不去重、不丢弃，原样输出 %d 行）\n", len(entries), len(entries))
+	fmt.Printf("[就绪] 共载入 %d 个节点（严格 1:1 模式：保留行位、不丢弃，相同配置可复用检测结果，原样输出 %d 行）\n", len(entries), len(entries))
 	if len(groups) > 1 {
 		for i, g := range groups {
 			status := fmt.Sprintf("%d 个节点", len(g.Entries))
@@ -361,6 +397,9 @@ func main() {
 			retryMark += " [预算截断]"
 		}
 		if rep.Alive {
+			if rep.SpeedFailed {
+				retryMark += " [测速失败]"
+			}
 			p95 := "-"
 			if rep.P95Samples >= 20 {
 				p95 = fmt.Sprintf("%.0f", rep.P95Ms)
@@ -593,7 +632,7 @@ func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Durati
 	if len(reports) == 0 {
 		return
 	}
-	alive, bwPos, zeroAlive, retried, truncated, cancelled := 0, 0, 0, 0, 0, 0
+	alive, bwPos, zeroAlive, speedFailed, retried, truncated, cancelled := 0, 0, 0, 0, 0, 0, 0
 	deadBuckets := make(map[string]int)
 	for _, r := range reports {
 		if r.Retried {
@@ -604,6 +643,9 @@ func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Durati
 		}
 		if r.Alive {
 			alive++
+			if r.SpeedFailed {
+				speedFailed++
+			}
 			if r.BandwidthMBps > 0 {
 				bwPos++
 			} else {
@@ -619,7 +661,11 @@ func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Durati
 	}
 	dead := len(reports) - alive - cancelled
 	if speedEnabled {
-		fmt.Printf("[汇总] 共 %d 行：存活 %d（带宽>0 %d，零带宽 %d）、不可达 %d、重测 %d", len(reports), alive, bwPos, zeroAlive, dead, retried)
+		fmt.Printf("[汇总] 共 %d 行：存活 %d（带宽>0 %d，零带宽 %d", len(reports), alive, bwPos, zeroAlive)
+		if speedFailed > 0 {
+			fmt.Printf("，测速失败 %d", speedFailed)
+		}
+		fmt.Printf("）、不可达 %d、重测 %d", dead, retried)
 	} else {
 		fmt.Printf("[汇总] 共 %d 行：存活 %d（未测速）、不可达 %d、重测 %d", len(reports), alive, dead, retried)
 	}
@@ -765,6 +811,8 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	}
 	if opts.diagnostics {
 		cfg.Advanced.Logs.Enabled = true
+		cfg.Advanced.Logs.CapturePanic = true
+		cfg.Advanced.Logs.CaptureNodeError = true
 	}
 	if opts.debug {
 		cfg.Advanced.Debug = true

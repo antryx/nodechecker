@@ -417,7 +417,7 @@ func TestDisneyModernMultiHostMatrix(t *testing.T) {
 			setup: func(h *disneyHarness) {
 				h.regFix = disneyStepOK(`{"errors":[{"message":"boom"}],"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"IT"}}}}}`)
 			},
-			wantStatus: StatusError, wantReason: "business_error", wantCSV: "-",
+			wantStatus: StatusError, wantReason: "region_conflict", wantCSV: "-",
 		},
 		{
 			name: "top_level_vs_session_country_conflict",
@@ -1001,7 +1001,11 @@ func TestDisneyHelpersAndReasons(t *testing.T) {
 			t.Error("token-exchange form does not carry the exact device assertion")
 		}
 		foundRefresh := false
+		foundRefreshFields := false
 		for _, raw := range h.bodies["disney.api.edge.bamgrid.com /graph/v1/device/graphql"] {
+			if strings.Contains(string(raw), "inSupportedLocation") && strings.Contains(string(raw), "countryCode") {
+				foundRefreshFields = true
+			}
 			var v struct {
 				Variables struct {
 					Input struct {
@@ -1015,6 +1019,9 @@ func TestDisneyHelpersAndReasons(t *testing.T) {
 		}
 		if !foundRefresh {
 			t.Error("refreshToken mutation did not receive the exact exchanged refresh_token")
+		}
+		if !foundRefreshFields {
+			t.Error("refreshToken mutation must request the support/location fields consumed by the parser")
 		}
 	})
 

@@ -64,8 +64,8 @@ func TestIPAPIOffAndDirectWHOISIgnoresSystemProxy(t *testing.T) {
 	if apiHits.Load() != 0 || p.HasIPAPI {
 		t.Fatalf("disabled ip-api was queried: %d %+v", apiHits.Load(), p)
 	}
-	direct, ok := directWHOISClient.Transport.(*http.Transport)
-	if !ok || direct.Proxy != nil {
+	direct, ok := directWHOISClient.Transport.(*directOriginTransport)
+	if !ok || direct.base.Proxy != nil {
 		t.Fatal("direct WHOIS client must not use environment proxy")
 	}
 }

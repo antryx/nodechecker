@@ -150,7 +150,24 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 				fileName = filepath.Base(strings.ReplaceAll(templateWithTime, "{source}", name))
 				f.Path = filepath.Join(outDir, finalizeName(fileName))
 			} else {
-				f.Path = filepath.Join(outDir, withDefaultTimestamp(fileName))
+				// -o/csv_file 指定的主干是用户显式的输出合同。单来源直接保留；
+				// 多来源在主干和时间戳之间追加来源桶，避免互撞，而不是把用户主干
+				// 静默替换成桶名。最终仍由 finalizeName 统一处理扩展名和时间戳。
+				rawBase := filepath.Base(rawTemplate)
+				if !hasTemplateExt {
+					// rawTemplate 没有扩展名时，rawBase 本身就是主干。
+				} else {
+					rawBase = strings.TrimSuffix(rawBase, filepath.Ext(rawBase))
+				}
+				if len(groups) > 1 {
+					if strings.Contains(rawBase, "{time}") {
+						rawBase = strings.ReplaceAll(rawBase, "{time}", name+"_{time}")
+					} else {
+						rawBase += "_" + name
+					}
+				}
+				fileName = strings.ReplaceAll(rawBase, "{time}", ts) + ext
+				f.Path = filepath.Join(outDir, finalizeName(fileName))
 			}
 		}
 		if len(filepath.Base(f.Path)) > maxFileNameBytes {

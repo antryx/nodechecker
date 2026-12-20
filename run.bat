@@ -10,8 +10,20 @@ if not exist "%EXE%" goto missing_exe
 
 :collect_args
 if "%~1"=="" goto check_cfg
-if /i "%~nx1"=="config.yaml" goto set_config
-if /i "%~nx1"=="config.yml" goto set_config
+if /i "%~nx1"=="config.yaml" goto maybe_config
+if /i "%~nx1"=="config.yml" goto maybe_config
+goto add_node
+
+:maybe_config
+if not exist "%~1" goto missing_input
+rem 仅按 basename 会把同名的节点文件误当配置；再检查配置根键。
+findstr /i /c:"inputs:" "%~1" >nul
+if not errorlevel 1 goto set_config
+findstr /i /c:"advanced:" "%~1" >nul
+if not errorlevel 1 goto set_config
+goto add_node
+
+:add_node
 if not exist "%~1" goto missing_input
 set /a ARG_COUNT+=1
 set "ARG_%ARG_COUNT%=%~f1"
@@ -35,10 +47,9 @@ goto collect_args
 :missing_input
 set "ITEM_NAME=%~1"
 setlocal EnableDelayedExpansion
-echo [跳过] 找不到文件: !ITEM_NAME!
+echo [错误] 找不到输入文件: !ITEM_NAME!
 endlocal
-shift
-goto collect_args
+goto fail
 
 :check_cfg
 if not exist "%CFG%" goto missing_cfg

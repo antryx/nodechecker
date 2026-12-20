@@ -58,7 +58,7 @@ func TestProbeSubscriptionReportsUnparseableBody(t *testing.T) {
 }
 
 // TestSubscriptionUAChurnOnUnparseableBody 记录失败路径的下载次数：
-// 面板不看 UA 时会在第二个 UA 因字节相同提前停止，最后再试一次 ?flag=meta，合计 3 次。
+// 重复响应只跳过重复解析，仍会尝试所有不同 UA，最后再试一次 ?flag=meta。
 func TestSubscriptionUAChurnOnUnparseableBody(t *testing.T) {
 	var hits atomic.Int32
 	var paths []string
@@ -75,8 +75,8 @@ func TestSubscriptionUAChurnOnUnparseableBody(t *testing.T) {
 	if _, errs := ParseSources(cfg.Inputs); len(errs) == 0 {
 		t.Fatalf("期望产生解析失败警告")
 	}
-	if got := hits.Load(); got != 3 {
-		t.Fatalf("请求次数 = %d, want 3（2 个 UA + 1 次 flag=meta）; paths=%v", got, paths)
+	if got := hits.Load(); got != 4 {
+		t.Fatalf("请求次数 = %d, want 4（3 个不同 UA + 1 次 flag=meta）; paths=%v", got, paths)
 	}
 	last := paths[len(paths)-1]
 	if !strings.Contains(last, "flag=meta") {
@@ -117,6 +117,32 @@ func TestSubscriptionFetchAllowsLoopback(t *testing.T) {
 	}
 	if len(groups) != 1 || len(groups[0].Entries) != 2 {
 		t.Fatalf("解析结果 = %+v, want 1 个来源 2 个节点", groups)
+	}
+}
+
+func TestSubscriptionUAChurnContinuesToValidChromeResponse(t *testing.T) {
+	var hits atomic.Int32
+	var sawChrome atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if strings.Contains(r.UserAgent(), "Chrome/") {
+			sawChrome.Store(true)
+			_, _ = w.Write([]byte(fetchTestYAML))
+			return
+		}
+		_, _ = w.Write([]byte("<html><body>placeholder</body></html>"))
+	}))
+	defer srv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Normalize()
+	cfg.Inputs.Subscriptions = []string{srv.URL + "/sub"}
+	groups, warnings := ParseSources(cfg.Inputs)
+	if len(warnings) != 0 || len(groups) != 1 || len(groups[0].Entries) != 2 {
+		t.Fatalf("valid Chrome fallback was skipped: groups=%+v warnings=%v hits=%d", groups, warnings, hits.Load())
+	}
+	if !sawChrome.Load() || hits.Load() < 3 {
+		t.Fatalf("Chrome candidate was not reached: chrome=%v hits=%d", sawChrome.Load(), hits.Load())
 	}
 }
 

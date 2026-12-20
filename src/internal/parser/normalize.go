@@ -40,6 +40,24 @@ func NormalizeNode(m map[string]any) bool {
 		return false
 	}
 
+	// YAML decoders commonly use uint64 for unquoted numeric scalars while
+	// JSON uses float64. Credentials and display names are strings at the
+	// Mihomo boundary; preserve their decimal value instead of dropping the
+	// field (or silently replacing a numeric name with an automatic one).
+	for _, key := range []string{
+		"name", "tag", "remarks", "password", "passwd", "psk", "token",
+		"uuid", "username", "user", "cipher", "method", "private-key",
+		"public-key", "pre-shared-key", "auth-str", "obfs-password", "key",
+	} {
+		if value, ok := m[key]; ok && value != nil {
+			if _, isString := value.(string); !isString {
+				if text := toString(value); text != "" {
+					m[key] = text
+				}
+			}
+		}
+	}
+
 	// 1. 端口转换
 	if p, ok := m["port"]; ok {
 		if _, isInt := p.(int); !isInt {
@@ -379,6 +397,26 @@ func isHTTPHeaderChar(c byte) bool {
 		strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
 }
 
+var knownHeaderNames = map[string]struct{}{
+	"host": {}, "user-agent": {}, "origin": {}, "cookie": {}, "set-cookie": {},
+	"authorization": {}, "proxy-authorization": {}, "accept": {}, "accept-encoding": {},
+	"accept-language": {}, "content-type": {}, "content-length": {}, "connection": {},
+	"referer": {}, "location": {}, "server": {}, "date": {}, "cache-control": {},
+	"pragma": {}, "expires": {}, "if-modified-since": {}, "if-none-match": {},
+	"transfer-encoding": {}, "upgrade": {}, "sec-websocket-key": {},
+	"sec-websocket-version": {}, "sec-websocket-protocol": {}, "sec-websocket-extensions": {},
+}
+
+// knownHeaderName 只把标准头和常见扩展头当作分号后的新 Header。任意
+// `name:` 都不能触发切分：Firefox UA 中的 `; rv:109.0` 就是反例。
+func knownHeaderName(name string) bool {
+	name = strings.ToLower(name)
+	if _, ok := knownHeaderNames[name]; ok {
+		return true
+	}
+	return strings.HasPrefix(name, "x-") || strings.HasPrefix(name, "sec-")
+}
+
 func splitHeaderParts(s string) []string {
 	var out []string
 	for _, chunk := range strings.Split(s, "|") {
@@ -387,32 +425,28 @@ func splitHeaderParts(s string) []string {
 			continue
 		}
 		start := 0
-		colon := -1
-		tokenStart := -1
-		for i := 0; i < len(chunk); i++ {
-			if i >= colon {
-				rel := strings.IndexByte(chunk[i+1:], ':')
-				if rel < 0 {
-					break
-				}
-				colon = i + 1 + rel
-				tokenStart = colon
-				for tokenStart > i+1 && isHTTPHeaderChar(chunk[tokenStart-1]) {
-					tokenStart--
-				}
+		for i := 0; i < len(chunk); {
+			if chunk[i] != ';' {
+				i++
+				continue
 			}
-			if chunk[i] == ';' && tokenStart < colon {
-				j := i + 1
-				for j < tokenStart && (chunk[j] == ' ' || chunk[j] == '\t') {
-					j++
-				}
-				if j == tokenStart {
-					if p := strings.TrimSpace(chunk[start:i]); p != "" {
-						out = append(out, p)
-					}
-					start = i + 1
-				}
+			j := i + 1
+			for j < len(chunk) && (chunk[j] == ' ' || chunk[j] == '\t') {
+				j++
 			}
+			k := j
+			for k < len(chunk) && isHTTPHeaderChar(chunk[k]) {
+				k++
+			}
+			if k == j || k >= len(chunk) || chunk[k] != ':' || !knownHeaderName(chunk[j:k]) {
+				i++
+				continue
+			}
+			if p := strings.TrimSpace(chunk[start:i]); p != "" {
+				out = append(out, p)
+			}
+			start = j
+			i = k + 1
 		}
 		if p := strings.TrimSpace(chunk[start:]); p != "" {
 			out = append(out, p)
@@ -548,10 +582,32 @@ func toString(v any) string {
 		return val
 	case int:
 		return strconv.Itoa(val)
+	case int8:
+		return strconv.FormatInt(int64(val), 10)
+	case int16:
+		return strconv.FormatInt(int64(val), 10)
+	case int32:
+		return strconv.FormatInt(int64(val), 10)
 	case int64:
 		return strconv.FormatInt(val, 10)
+	case uint:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint8:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint16:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(val), 10)
+	case uint64:
+		return strconv.FormatUint(val, 10)
+	case uintptr:
+		return strconv.FormatUint(uint64(val), 10)
+	case float32:
+		return strconv.FormatFloat(float64(val), 'f', -1, 32)
 	case float64:
 		return strconv.FormatFloat(val, 'f', -1, 64)
+	case json.Number:
+		return val.String()
 	case bool:
 		if val {
 			return "true"

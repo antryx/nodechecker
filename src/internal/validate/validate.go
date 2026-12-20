@@ -6,6 +6,7 @@ package validate
 import (
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -397,7 +398,10 @@ func checkLatency(res *Result, cfg *config.Config) {
 		res.add(LevelInfo, "latency.enabled", "已关闭延迟检测，TTFB / P95 将无法反映真实情况", "除非只需解锁结果，否则建议开启")
 	}
 	if l.Enabled {
-		if l.PingCount > 100 {
+		if l.PingCount > config.MaxLatencyPingCount {
+			res.add(LevelError, "latency.ping_count", fmt.Sprintf("采样次数超出安全上限（%d，最大 %d）", l.PingCount, config.MaxLatencyPingCount),
+				fmt.Sprintf("请设为 1~%d；30~50 次通常已足够", config.MaxLatencyPingCount))
+		} else if l.PingCount > 100 {
 			res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数过多（%d）", l.PingCount), "30~50 次已足够，再多只增加耗时")
 		}
 		if l.PingCount < 20 {
@@ -405,10 +409,12 @@ func checkLatency(res *Result, cfg *config.Config) {
 				"有效样本不足 20 个时不会显示 P95（导出为 -）；建议设 30")
 		}
 	}
-	if l.TimeoutMS < 1000 {
+	if l.TimeoutMS > config.MaxLatencyTimeoutMS {
+		res.add(LevelError, "latency.timeout_ms", fmt.Sprintf("单次探测超时超出安全上限（%d ms，最大 %d）", l.TimeoutMS, config.MaxLatencyTimeoutMS),
+			"请改用可表示的毫秒值，避免 time.Duration 换算溢出")
+	} else if l.TimeoutMS < 1000 {
 		res.add(LevelWarn, "latency.timeout_ms", fmt.Sprintf("单次探测超时过短（%d ms）", l.TimeoutMS), "跨境节点冷启动常需 2~5 秒，建议 3000~5000")
-	}
-	if l.TimeoutMS > 15000 {
+	} else if l.TimeoutMS > 15000 {
 		res.add(LevelWarn, "latency.timeout_ms", fmt.Sprintf("单次探测超时过长（%d ms）", l.TimeoutMS), "死节点会长时间占用并发槽位，建议不超过 8000")
 	}
 	if !validHTTPURL(l.ProbeURL) {
@@ -425,6 +431,11 @@ func checkLatency(res *Result, cfg *config.Config) {
 
 func checkSpeed(res *Result, cfg *config.Config) {
 	s := cfg.SpeedTest
+	if math.IsNaN(s.TotalSpeedLimitMBps) || math.IsInf(s.TotalSpeedLimitMBps, 0) ||
+		s.TotalSpeedLimitMBps < 0 || s.TotalSpeedLimitMBps > config.MaxTotalSpeedLimitMBps {
+		res.add(LevelError, "speedtest.total_speed_limit_mbps", "全局限速必须是有限的非负数值，且不得超出安全上限",
+			fmt.Sprintf("请设为 0（不限速）或不超过 %.0f MB/s", config.MaxTotalSpeedLimitMBps))
+	}
 	if !s.Enabled {
 		res.add(LevelInfo, "speedtest.enabled", "已关闭带宽测速，CSV 中「带宽」列将全部为 0.00", "试试 -no-speed 更快，但报表会失去带宽信息")
 		return

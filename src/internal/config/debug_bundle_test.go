@@ -23,10 +23,11 @@ func TestNormalizeDebugBundleExpands(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Advanced.Debug = true
 		cfg.Advanced.Logs.Enabled = false
+		cfg.Advanced.Logs.CapturePanic = false
 		cfg.Advanced.Logs.CaptureNodeError = false
 		cfg.Advanced.DebugKeepMihomoLogs = false
 		cfg.Normalize()
-		if !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
+		if !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
 			t.Fatalf("debug=true must expand to crash log + node error + kernel logs: %+v", cfg.Advanced.Logs)
 		}
 	})

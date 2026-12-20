@@ -42,7 +42,7 @@ const (
 // Options 预检参数。
 type Options struct {
 	// DNSServers 额外采样的上游 DNS（network.dns_servers），只接受 IP[:port] 形式，
-	// DoH / DoT URL 会被忽略。系统解析器始终参与采样。
+	// DoH / DoT URL 会被忽略。仅当全部有效配置都是普通 DNS 时才使用系统解析器采样。
 	DNSServers []string
 	// EnableIPv6 为 false 时忽略 AAAA 结果，只探测 IPv4。
 	EnableIPv6 bool
@@ -66,6 +66,9 @@ type Result struct {
 	Probes int
 	// TimedOut 整体预算耗尽或被取消，剩余域名未处理。
 	TimedOut bool
+	// Truncated 表示至少一个域名的 DNS 答案超过采样上限；此时不能把
+	// 未探测的地址推断为不可达或没有共同可达地址。
+	Truncated bool
 
 	// untrustedHints 在配置包含 DoH/DoT 或无效 DNS 条目时置 true：
 	// 预检不能用系统 DNS 覆盖正式拨号的解析选择，也不应抑制 tester 的备用探测。
@@ -134,6 +137,12 @@ func (r Result) Summary() string {
 	}
 	if r.TimedOut {
 		b.WriteString("，部分域名因超时未处理")
+	}
+	if r.Truncated {
+		b.WriteString("，部分域名 DNS 答案被截断，未据此判不可达")
+	}
+	if r.untrustedHints {
+		b.WriteString("，DNS 配置不可信，已跳过系统解析与 TCP 探测")
 	}
 	return b.String()
 }
@@ -221,6 +230,11 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 		return res
 	}
 	res.Hosts = len(targets)
+	if res.untrustedHints {
+		// 系统 DNS 可能与实际 DoH/DoT 拨号器选择不同；无效混合配置也
+		// 不能把系统答案当作可信提示。直接跳过整个预检，而不是只禁 pin。
+		return res
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, overallBudget)
 	defer cancel()
@@ -242,7 +256,12 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 				if ctx.Err() != nil {
 					return
 				}
-				ips, allErrored := sampleIPsDetailed(ctx, t.host, opt.DNSServers, opt.EnableIPv6, lookup)
+				ips, allErrored, sampleTruncated := sampleIPsDetailedWithTruncation(ctx, t.host, opt.DNSServers, opt.EnableIPv6, lookup)
+				if sampleTruncated {
+					mu.Lock()
+					res.Truncated = true
+					mu.Unlock()
+				}
 				if ctx.Err() != nil {
 					continue
 				}
@@ -263,6 +282,11 @@ func run(ctx context.Context, entries []parser.NodeEntry, opt Options, lookup lo
 					continue
 				}
 				if len(alive) == 0 {
+					if sampleTruncated {
+						// 只探了排序后的前 16 个地址，不能把其余地址
+						// 的可达性当成已知失败。
+						continue
+					}
 					mu.Lock()
 					if anyReachable {
 						res.NoCommon = append(res.NoCommon, t.host)
@@ -493,8 +517,15 @@ func isNoSuchHostErr(err error) bool {
 	return strings.Contains(strings.ToLower(err.Error()), "no such host")
 }
 
-// sampleIPsDetailed 返回去重后的采样 IP，以及 allErrored（所有查询均因非 NXDOMAIN 错误失败且未拿到任何地址）。
+// sampleIPsDetailed 保留原有测试/调用接口；生产路径使用带截断标记的版本。
 func sampleIPsDetailed(ctx context.Context, host string, dnsServers []string, enableIPv6 bool, lookup lookupFunc) ([]netip.Addr, bool) {
+	ips, allErrored, _ := sampleIPsDetailedWithTruncation(ctx, host, dnsServers, enableIPv6, lookup)
+	return ips, allErrored
+}
+
+// sampleIPsDetailedWithTruncation 返回去重后的采样 IP、allErrored，以及
+// 是否因为 maxIPsPerHost 截断了排序后的答案。
+func sampleIPsDetailedWithTruncation(ctx context.Context, host string, dnsServers []string, enableIPv6 bool, lookup lookupFunc) ([]netip.Addr, bool, bool) {
 	sampleCtx, cancelSample := context.WithCancel(ctx)
 	defer cancelSample()
 
@@ -586,10 +617,11 @@ func sampleIPsDetailed(ctx context.Context, host string, dnsServers []string, en
 		}
 		return out[i].Less(out[j])
 	})
-	if len(out) > maxIPsPerHost {
+	truncated := len(out) > maxIPsPerHost
+	if truncated {
 		out = out[:maxIPsPerHost]
 	}
-	return out, allErrored
+	return out, allErrored, truncated
 }
 
 // plainDNSAddr 把 dns_servers 条目规范化为 host:53；只接受 IP 字面量（含可选端口）。

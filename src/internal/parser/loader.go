@@ -29,7 +29,8 @@ import (
 	"github.com/metacubex/mihomo/common/convert"
 )
 
-// NodeEntry 表示解析后的单条节点记录（严格保留原始顺序与数量）
+// NodeEntry 表示解析后的单条节点记录（保留解析后的顺序与槽位；
+// 同一物理行粘连的完整 URI 会按顺序拆成多个记录）
 type NodeEntry struct {
 	Index      int            // 原始序号（从 1 开始）
 	Source     string         // 节点来源（订阅URL / 文件路径 / manual）
@@ -287,10 +288,12 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		}
 		downloaded++
 		// 先于 ParseContentOrderPreserving 去重，避免重复展开 proxy-providers。
+		// 重复只证明当前两个 UA 看到同一体，不能证明后续 UA 也会相同；
+		// 尤其是 HTML/空/占位响应，必须继续尝试后面的 Chrome 等候选。
 		sum := sha256.Sum256(data)
 		if _, dup := seenHashes[sum]; dup {
-			slog.Debug("订阅内容与此前 UA 完全一致，跳过重复解析与剩余 UA 重试", "previous_ua", prevUA)
-			break
+			slog.Debug("订阅内容与此前 UA 完全一致，跳过重复解析并继续后续 UA", "previous_ua", prevUA)
+			continue
 		}
 		seenHashes[sum] = struct{}{}
 		prevUA = ua
@@ -707,22 +710,40 @@ func validateFetchURL(raw string) error {
 	return nil
 }
 
-// Reserved and transition networks that IsGlobalUnicast alone does not reject.
+// Reserved, documentation, benchmarking and transition networks that
+// IsGlobalUnicast alone does not reject. Keep this list conservative: a
+// subscription/provider fetch must never be used as a SSRF or privacy bypass.
+// In particular, fec0::/10 (deprecated site-local) is still reported as global
+// unicast by net/netip and must be listed explicitly.
 var subscriptionBlockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.31.196.0/24"),
+	netip.MustParsePrefix("192.52.193.0/24"),
 	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.175.48.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("::ffff:0:0/96"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
 	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("ff00::/8"),
 }
 
 func isPublicProviderIP(ip netip.Addr) bool {
@@ -1040,6 +1061,8 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 	var out []NodeEntry
 	var block, plain bytes.Buffer
 	inBlock := false
+	blockItemIndent := -1
+	blockHasStructuredItem := false
 
 	flushBlock := func() {
 		if block.Len() > 0 {
@@ -1059,6 +1082,8 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			block.Reset()
 		}
 		inBlock = false
+		blockItemIndent = -1
+		blockHasStructuredItem = false
 	}
 
 	flushPlain := func() {
@@ -1091,6 +1116,8 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			flushPlain()
 			flushBlock()
 			inBlock = true
+			blockItemIndent = -1
+			blockHasStructuredItem = false
 			block.Write(line)
 			block.WriteByte('\n')
 			// 流式写法 proxies: [{...}] 单行即完整块
@@ -1100,9 +1127,46 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			return true
 		}
 		if inBlock {
-			if len(trim) == 0 || trim[0] == '#' ||
-				bytes.HasPrefix(line, []byte(" ")) || bytes.HasPrefix(line, []byte("\t")) ||
-				bytes.HasPrefix(line, []byte("- ")) || bytes.Equal(trim, []byte("-")) {
+			indent := 0
+			for indent < len(line) && (line[indent] == ' ' || line[indent] == '\t') {
+				indent++
+			}
+			isList := bytes.Equal(trim, []byte("-")) || bytes.HasPrefix(trim, []byte("- "))
+			isURIListItem := false
+			if isList {
+				content := bytes.TrimSpace(bytes.TrimPrefix(trim, []byte("-")))
+				if idx := bytes.Index(content, []byte("://")); idx > 0 {
+					isURIListItem = isValidSchemePrefix(string(content[:idx]))
+				}
+			}
+
+			shouldFlush := false
+			switch {
+			case len(trim) == 0 || trim[0] == '#':
+				// Blank and comment lines do not change the indentation of the
+				// surrounding YAML block. A following dedented list item will
+				// still flush it below.
+			case blockItemIndent < 0 && isList:
+				blockItemIndent = indent
+				if !isURIListItem {
+					blockHasStructuredItem = true
+				}
+			case blockItemIndent < 0 && indent == 0:
+				// A top-level scalar/key after an empty proxies block belongs
+				// to the plain mixed-content stream.
+				shouldFlush = true
+			case blockItemIndent >= 0 && indent < blockItemIndent:
+				// In particular, a column-0 Markdown '- ss://...' after an
+				// indented proxies item is not another YAML list item.
+				shouldFlush = true
+			case blockItemIndent >= 0 && indent == blockItemIndent && !isList:
+				shouldFlush = true
+			case blockItemIndent >= 0 && indent == blockItemIndent && isURIListItem && blockHasStructuredItem:
+				// Also handle an unindented proxies list followed by Markdown
+				// links, where indentation alone cannot distinguish the rows.
+				shouldFlush = true
+			}
+			if !shouldFlush {
 				block.Write(line)
 				block.WriteByte('\n')
 				return true
@@ -1222,6 +1286,15 @@ func parseClashProxySliceAt(proxies []any, source string, indexOffset int) []Nod
 	out := make([]NodeEntry, 0, len(proxies))
 	for idx, item := range proxies {
 		slotIdx := indexOffset + idx
+		// Some subscriptions put sharing links directly in a YAML proxies
+		// sequence. They are still nodes, not anonymous/unknown rows; parse
+		// them through the same line parser while retaining their slot order.
+		if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+			if parsed, err := parseLinesOrderPreserving([]byte(text), source); err == nil && len(parsed) > 0 {
+				out = append(out, parsed...)
+				continue
+			}
+		}
 		m, ok := item.(map[string]any)
 		if !ok || m == nil {
 			out = append(out, NodeEntry{Source: source, Name: fmt.Sprintf("未命名节点-%d", slotIdx+1), Type: "unknown", ParseError: "节点配置格式不合法"})
@@ -1283,7 +1356,59 @@ func looksLikeNodeLine(raw []byte) bool {
 	return false
 }
 
-// parseLinesOrderPreserving 逐行保序解析所有行级订阅格式（绝不去重）
+var reProxySchemeStart = func() *regexp.Regexp {
+	// 只使用真正可解析的 scheme；sortedProtocolKeys 还含文件名启发式的 http2，
+	// 不能把它当作分享链接 scheme 拆分输入。
+	keys := make([]string, 0, len(protocolSchemes))
+	for key := range protocolSchemes {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	return regexp.MustCompile(`(?i)(?:` + strings.Join(keys, "|") + `)://`)
+}()
+
+// splitConcatenatedProxyURIs 处理订阅源中“两条分享链接被粘在同一物理行”的
+// 情形。只有第二个 scheme 出现在首个 # 后、且片段前没有 ?/= 分隔时才拆分，
+// 避免把 ws-headers 等查询值里的 Origin:https://... 误当成 another node。
+// 返回 nil 表示不是可安全拆分的粘连行，调用方保留原有单行解析行为。
+func splitConcatenatedProxyURIs(line string) []string {
+	matches := reProxySchemeStart.FindAllStringIndex(line, -1)
+	if len(matches) < 2 || matches[0][0] != 0 {
+		return nil
+	}
+	firstFragment := strings.IndexByte(line, '#')
+	if firstFragment < 0 {
+		return nil
+	}
+	for _, match := range matches[1:] {
+		start := match[0]
+		if start <= firstFragment {
+			continue
+		}
+		fragmentPrefix := line[firstFragment+1 : start]
+		if strings.ContainsAny(fragmentPrefix, "?= \t\r\n") {
+			continue
+		}
+		suffix := line[start:]
+		if !strings.Contains(suffix, "#") && !strings.Contains(suffix, "@") {
+			continue
+		}
+		rest := splitConcatenatedProxyURIs(suffix)
+		if len(rest) == 0 {
+			rest = []string{suffix}
+		}
+		return append([]string{line[:start]}, rest...)
+	}
+	return nil
+}
+
+// parseLinesOrderPreserving 按行及 URI 顺序解析所有行级订阅格式（绝不去重；
+// 粘连 URI 会拆分，因此物理行数不等于最终节点槽位数）
 func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) {
 	var entries []NodeEntry
 	currentSection := ""
@@ -1483,8 +1608,34 @@ func brokenBracketProxyEntry(line, section, source string) (NodeEntry, bool) {
 	return NodeEntry{Source: source, Name: name, Type: typ, ParseError: "节点配置字段缺失或不合法"}, true
 }
 
-// parseSingleURIOrderPreserving 单条解析分享链接（绝不合并重复 IP/UUID，解析失败也保留该行填报错误）
+// parseSingleURIOrderPreserving 解析一条或粘连的多条分享链接
+// （绝不合并重复 IP/UUID，解析失败也保留对应槽位的错误记录）
 func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
+	// 同一物理行可能粘连了多条完整分享链接。在此统一拆分，覆盖行级订阅
+	// 和 ParseProxyLinksAndConvert 两个入口；否则后一条 URI 会被误并入
+	// 首条 URI 的 fragment，导致节点漏报和名称污染。
+	if parts := splitConcatenatedProxyURIs(rawLink); len(parts) > 1 {
+		var entries []NodeEntry
+		for _, part := range parts {
+			schemeIdx := strings.Index(part, "://")
+			partScheme := "unknown"
+			if schemeIdx > 0 {
+				partScheme = strings.ToLower(part[:schemeIdx])
+			}
+			if schemeIdx <= 0 || !isValidSchemePrefix(part[:schemeIdx]) || !IsKnownLinkScheme(partScheme) {
+				entries = append(entries, brokenURIEntry(extractURIFragmentName(part), partScheme, source, "节点链接格式解析失败"))
+				continue
+			}
+			parsed := parseSingleURIOrderPreserving(part, partScheme, source)
+			if len(parsed) == 0 {
+				entries = append(entries, brokenURIEntry(extractURIFragmentName(part), partScheme, source, "节点链接格式解析失败"))
+			} else {
+				entries = append(entries, parsed...)
+			}
+		}
+		return entries
+	}
+
 	cleaned, meta := stripInlineTrailingMeta(rawLink)
 	if meta != "" && !strings.Contains(cleaned, "#") {
 		if tag, _, _ := strings.Cut(meta, "|"); strings.TrimSpace(tag) != "" {
@@ -1494,6 +1645,9 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 
 	// 提取 # 后的显式节点名（若有），避免底层转换器篡改同名后缀
 	explicitName := extractURIFragmentName(cleaned)
+	if err := echURIParseError(cleaned); err != nil {
+		return []NodeEntry{brokenURIEntry(explicitName, scheme, source, err.Error())}
+	}
 
 	switch scheme {
 	case "wireguard", "wg":
@@ -1862,6 +2016,13 @@ func nodesToEntries(nodes []map[string]any, scheme, explicitName, source string)
 				n["tls"] = false
 			}
 		}
+		// Unsupported ECH options are a row-level parse error, not a reason to
+		// silently drop the slot before NormalizeNode can handle the node.
+		if err := echOptionsMapParseError(n); err != nil {
+			n["_node_checker_parse_error"] = err.Error()
+			res = append(res, mapToEntry(n, explicitName, source))
+			continue
+		}
 		if !NormalizeNode(n) {
 			continue
 		}
@@ -1875,8 +2036,18 @@ func nodesToEntries(nodes []map[string]any, scheme, explicitName, source string)
 }
 
 func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {
-	if reason, ok := n["_node_checker_parse_error"].(string); ok && reason != "" {
-		return NodeEntry{Source: source, Name: toString(n["name"]), Type: toString(n["type"]), ParseError: reason}
+	reason, _ := n["_node_checker_parse_error"].(string)
+	if reason == "" {
+		if err := echOptionsMapParseError(n); err != nil {
+			reason = err.Error()
+		}
+	}
+	if reason != "" {
+		name := strings.TrimSpace(explicitName)
+		if name == "" {
+			name = strings.TrimSpace(toString(n["name"]))
+		}
+		return NodeEntry{Source: source, Name: name, Type: toString(n["type"]), ParseError: reason}
 	}
 	name := strings.TrimSpace(explicitName)
 	if name != "" {

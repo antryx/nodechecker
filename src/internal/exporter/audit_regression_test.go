@@ -81,7 +81,7 @@ func TestAuditFailedSourceLeavesOldCSVUntouched(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(dir, "out.csv")
-	old := filepath.Join(dir, "old_20261217_120000.csv")
+	old := filepath.Join(dir, "out_20261217_120000.csv")
 	if err := os.WriteFile(old, []byte("historic"), 0600); err != nil {
 		t.Fatal(err)
 	}

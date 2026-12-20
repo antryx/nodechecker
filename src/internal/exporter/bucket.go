@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"unicode"
 
 	"github.com/antryx/nodechecker/internal/parser"
 	"github.com/antryx/nodechecker/internal/redact"
@@ -27,11 +28,11 @@ import (
 //     没有任何这样的段时 → 主机名 + URL 的 4 位哈希。
 func DeriveSourceBucket(g parser.SourceGroup) string {
 	if alias := strings.TrimSpace(g.Alias); alias != "" {
-		return SanitizeSourceName(redact.Text(alias))
+		return finishSourceBucket(alias)
 	}
 	switch g.Kind {
 	case "file":
-		return SanitizeSourceName(filepath.Base(g.Source))
+		return finishSourceBucket(filepath.Base(g.Source))
 	case "subscription":
 		host := "subscription"
 		if u, err := url.Parse(strings.TrimSpace(g.Source)); err == nil && u.Hostname() != "" {
@@ -41,13 +42,19 @@ func DeriveSourceBucket(g parser.SourceGroup) string {
 				for len(segs) > 1 && len([]rune(strings.Join(segs, "_"))) > maxBucketPath {
 					segs = segs[1:]
 				}
-				return SanitizeSourceName(host + "_" + strings.Join(segs, "_"))
+				return finishSourceBucket(host + "_" + strings.Join(segs, "_"))
 			}
 		}
-		return SanitizeSourceName(host + "_" + shortHash(g.Source))
+		return finishSourceBucket(host + "_" + shortHash(g.Source))
 	default:
-		return SanitizeSourceName("手动节点")
+		return finishSourceBucket("手动节点")
 	}
+}
+
+// finishSourceBucket 是所有输出路径段的最后防线：先脱敏已知订阅凭据，再清理
+// 文件名字符。调用方不能绕过它直接拼接未经处理的来源字符串。
+func finishSourceBucket(name string) string {
+	return SanitizeSourceName(redact.Text(name))
 }
 
 // DeriveSourceBuckets 按顺序返回每个来源的桶名。
@@ -85,7 +92,7 @@ var genericPathSegments = map[string]bool{
 
 const (
 	minBucketSegment = 3
-	maxBucketSegment = 32
+	maxBucketSegment = 16
 	maxBucketPath    = 40
 )
 
@@ -125,32 +132,28 @@ func looksLikeSecret(seg string) bool {
 			return true
 		}
 	}
-	if len(seg) < 16 {
+	// 默认路径名不保留任何数字，因为纯小写字母数字串同样可能是 API key；
+	// 短展示型 slug（如 cfmem、free-nodes）仍然可用于区分同仓库订阅。
+	for _, r := range seg {
+		if unicode.IsDigit(r) || unicode.IsNumber(r) {
+			return true
+		}
+	}
+	if len(seg) < minBucketSegment {
 		return false
 	}
-	hexOnly := true
+	letters := 0
 	for _, r := range seg {
-		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
-			hexOnly = false
-			break
+		if !unicode.IsLetter(r) && r != '-' && r != '_' {
+			return true
+		}
+		if unicode.IsLetter(r) {
+			letters++
 		}
 	}
-	if hexOnly {
-		return true
-	}
-	digits, upper, lowerN := 0, 0, 0
-	for _, r := range seg {
-		switch {
-		case r >= '0' && r <= '9':
-			digits++
-		case r >= 'A' && r <= 'Z':
-			upper++
-		case r >= 'a' && r <= 'z':
-			lowerN++
-		}
-	}
-	// 长短混合且含数字的随机串（base64/令牌样）一律当凭据
-	return digits >= 4 && upper >= 2 && lowerN >= 2
+	// 只接受短小的可读展示名；长纯字母串也可能是不含数字的 token。
+	maxLetters := 12
+	return letters > maxLetters
 }
 
 // shortHash 取 URL 的 4 位十六进制摘要：同一 URL 恒定，删改其它来源都不会影响它。

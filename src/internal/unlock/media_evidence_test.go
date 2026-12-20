@@ -28,7 +28,7 @@ func TestDisneyDeviceEvidence(t *testing.T) {
 		{"challenge with marker", `Just a moment cf_chl forbidden-location`, "", 403, StatusError, "challenge"},
 		{"rate limited with marker", `forbidden-location`, "", 429, StatusError, "rate_limited"},
 		{"missing field", `{"refresh_token":"` + refresh + `"}`, `{"extensions":{"sdk":{"session":{"location":{"countryCode":"JP"}}}}}`, 200, StatusError, ""},
-		{"graphql errors", `{"refresh_token":"` + refresh + `"}`, `{"errors":[{}],"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"JP"}}}}}`, 200, StatusError, "business_error"},
+		{"graphql errors", `{"refresh_token":"` + refresh + `"}`, `{"errors":[{}],"extensions":{"sdk":{"session":{"inSupportedLocation":true,"location":{"countryCode":"JP"}}}}}`, 200, StatusError, "region_conflict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

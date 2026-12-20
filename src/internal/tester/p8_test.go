@@ -67,54 +67,7 @@ func TestP8SpeedSuccessMarksAliveWhenLatencyDisabledSkip(t *testing.T) {
 	}
 }
 
-func TestP8MergeUnlockTraceLinesMatchesMergeUnlockResults(t *testing.T) {
-	dstRes := map[string]unlock.Result{
-		"netflix": {PlatformID: "netflix", Status: unlock.StatusUnlocked, Region: "US"},
-		"gemini":  {PlatformID: "gemini", Status: unlock.StatusError, RawValue: "-"},
-		"disney":  {PlatformID: "disney", Status: unlock.StatusLocked},
-	}
-	srcRes := map[string]unlock.Result{
-		"netflix": {PlatformID: "netflix", Status: unlock.StatusLocked, Region: "JP"},
-		"gemini":  {PlatformID: "gemini", Status: unlock.StatusUnlocked, Region: "US"},
-		"disney":  {PlatformID: "disney", Status: unlock.StatusError, RawValue: "-"},
-		"claude":  {PlatformID: "claude", Status: unlock.StatusUnlocked, Region: "US"},
-	}
-	dstLines := []debuglog.UnlockTraceLine{
-		{Platform: "netflix", Outcome: "unlocked", Region: "US"},
-		{Platform: "gemini", Outcome: "unknown"},
-		{Platform: "disney", Outcome: "restricted"},
-	}
-	srcLines := []debuglog.UnlockTraceLine{
-		{Platform: "netflix", Outcome: "restricted", Region: "JP"},
-		{Platform: "gemini", Outcome: "unlocked", Region: "US"},
-		{Platform: "disney", Outcome: "unknown"},
-		{Platform: "claude", Outcome: "unlocked", Region: "US"},
-	}
-
-	mergedLines := mergeUnlockTraceLines(dstLines, srcLines, dstRes, srcRes)
-	mergeUnlockResults(dstRes, srcRes)
-
-	byPID := make(map[string]debuglog.UnlockTraceLine, len(mergedLines))
-	for _, l := range mergedLines {
-		byPID[l.Platform] = l
-	}
-	if byPID["netflix"].Outcome != "unlocked" || byPID["netflix"].Region != "US" {
-		t.Fatalf("netflix must keep first strong result, got %+v", byPID["netflix"])
-	}
-	if byPID["gemini"].Outcome != "unlocked" || byPID["gemini"].Region != "US" {
-		t.Fatalf("gemini must upgrade weak->strong, got %+v", byPID["gemini"])
-	}
-	if byPID["disney"].Outcome != "restricted" {
-		t.Fatalf("disney must not downgrade strong->weak, got %+v", byPID["disney"])
-	}
-	if byPID["claude"].Outcome != "unlocked" {
-		t.Fatalf("claude must be appended, got %+v", byPID["claude"])
-	}
-	if dstRes["netflix"].Status != unlock.StatusUnlocked || dstRes["gemini"].Status != unlock.StatusUnlocked ||
-		dstRes["disney"].Status != unlock.StatusLocked || dstRes["claude"].Status != unlock.StatusUnlocked {
-		t.Fatalf("dstRes mismatch: %+v", dstRes)
-	}
-
+func TestP8SyncCutUnlockTraceMatchesCutUnlockResults(t *testing.T) {
 	// Verify syncCutUnlockTrace matches cutUnlockResults.
 	cutMap := map[string]unlock.Result{
 		"claude": {PlatformID: "claude", Status: unlock.StatusSkipped, Err: context.DeadlineExceeded},
