@@ -305,7 +305,6 @@ func LoadBytes(data []byte) (*Config, error) {
 	return cfg, nil
 }
 
-
 // Normalize 修正边界值
 func (c *Config) Normalize() {
 	if c.Network.Concurrent <= 0 {
