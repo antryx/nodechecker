@@ -202,12 +202,6 @@ func main() {
 	if sinkErr != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 诊断日志初始化失败（不影响检测）: %v\n", sinkErr)
 	}
-	// 旧版本把日志写在 crash-logs/：改用默认目录时给一次迁移提示，免得用户以为日志丢了
-	if sink.Enabled() && cfg.Advanced.Logs.Dir == config.DefaultLogDir {
-		if info, statErr := os.Stat("crash-logs"); statErr == nil && info.IsDir() {
-			fmt.Println("[提示] 旧版日志目录 crash-logs/ 已不再写入，本次起使用 logs/；旧目录可自行删除")
-		}
-	}
 	defer func() {
 		if r := recover(); r != nil {
 			sink.WritePanic(r)
