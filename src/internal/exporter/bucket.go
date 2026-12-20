@@ -21,10 +21,10 @@ import (
 //   - 配了别名               → 别名；
 //   - 本地文件               → 文件名；
 //   - 手动节点               → 手动节点；
-//   - 订阅                   → 主机名 + 路径里最能区分来源的一段
-//     （如 raw.githubusercontent.com_shaoyouvip）；
-//     找不到这样的段（全是 api/v1/sub 这类通用词，或该段像令牌）
-//     → 主机名 + URL 的 4 位哈希。
+//   - 订阅                   → 主机名 + 路径里有意义的各段
+//     （如 raw.githubusercontent.com_Barabama_FreeNodes_cfmem）；
+//     跳过通用词（api / v1 / sub / refs …）与像令牌的段；
+//     没有任何这样的段时 → 主机名 + URL 的 4 位哈希。
 func DeriveSourceBucket(g parser.SourceGroup) string {
 	if alias := strings.TrimSpace(g.Alias); alias != "" {
 		return SanitizeSourceName(redact.Text(alias))
@@ -36,8 +36,12 @@ func DeriveSourceBucket(g parser.SourceGroup) string {
 		host := "subscription"
 		if u, err := url.Parse(strings.TrimSpace(g.Source)); err == nil && u.Hostname() != "" {
 			host = u.Hostname()
-			if seg := informativePathSegment(u.Path); seg != "" {
-				return SanitizeSourceName(host + "_" + seg)
+			if segs := informativePathSegments(u.Path); len(segs) > 0 {
+				// 路径太深时从最浅的一段开始丢，保留最具体的那几段（仍是 URL 的纯函数，不会漂移）。
+				for len(segs) > 1 && len([]rune(strings.Join(segs, "_"))) > maxBucketPath {
+					segs = segs[1:]
+				}
+				return SanitizeSourceName(host + "_" + strings.Join(segs, "_"))
 			}
 		}
 		return SanitizeSourceName(host + "_" + shortHash(g.Source))
@@ -82,11 +86,15 @@ var genericPathSegments = map[string]bool{
 const (
 	minBucketSegment = 3
 	maxBucketSegment = 32
+	maxBucketPath    = 40
 )
 
-// informativePathSegment 在路径里挑第一段「像来源标识」的片段：
+// informativePathSegments 取出路径里所有「像来源标识」的片段：
 // 跳过通用词、过短或过长、以及难以与令牌区分的片段（如 /sub/AbCdEf123456）。
-func informativePathSegment(p string) string {
+// 之所以拼上全部片段而不是只取一段：同一个仓库下的多条订阅（…/nodes/cfmem.yaml、
+// …/nodes/jichangx.txt）只靠一段无法区分，靠序号又会随增删漂移。
+func informativePathSegments(p string) []string {
+	var out []string
 	for _, seg := range strings.Split(p, "/") {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
@@ -103,9 +111,9 @@ func informativePathSegment(p string) string {
 		if genericPathSegments[strings.ToLower(seg)] || looksLikeSecret(seg) {
 			continue
 		}
-		return seg
+		out = append(out, seg)
 	}
-	return ""
+	return out
 }
 
 // looksLikeSecret 判断路径片段更像凭据而不是名字。宁可保守：
