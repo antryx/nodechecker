@@ -29,7 +29,8 @@ import (
 	"github.com/metacubex/mihomo/common/convert"
 )
 
-// NodeEntry 表示解析后的单条节点记录（严格保留原始顺序与数量）
+// NodeEntry 表示解析后的单条节点记录（保留解析后的顺序与槽位；
+// 同一物理行粘连的完整 URI 会按顺序拆成多个记录）
 type NodeEntry struct {
 	Index      int            // 原始序号（从 1 开始）
 	Source     string         // 节点来源（订阅URL / 文件路径 / manual）
@@ -1290,7 +1291,8 @@ func splitConcatenatedProxyURIs(line string) []string {
 	return nil
 }
 
-// parseLinesOrderPreserving 逐行保序解析所有行级订阅格式（绝不去重）
+// parseLinesOrderPreserving 按行及 URI 顺序解析所有行级订阅格式（绝不去重；
+// 粘连 URI 会拆分，因此物理行数不等于最终节点槽位数）
 func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) {
 	var entries []NodeEntry
 	currentSection := ""
@@ -1490,7 +1492,8 @@ func brokenBracketProxyEntry(line, section, source string) (NodeEntry, bool) {
 	return NodeEntry{Source: source, Name: name, Type: typ, ParseError: "节点配置字段缺失或不合法"}, true
 }
 
-// parseSingleURIOrderPreserving 单条解析分享链接（绝不合并重复 IP/UUID，解析失败也保留该行填报错误）
+// parseSingleURIOrderPreserving 解析一条或粘连的多条分享链接
+// （绝不合并重复 IP/UUID，解析失败也保留对应槽位的错误记录）
 func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 	// 同一物理行可能粘连了多条完整分享链接。在此统一拆分，覆盖行级订阅
 	// 和 ParseProxyLinksAndConvert 两个入口；否则后一条 URI 会被误并入
@@ -1499,10 +1502,20 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		var entries []NodeEntry
 		for _, part := range parts {
 			schemeIdx := strings.Index(part, "://")
-			if schemeIdx <= 0 {
+			partScheme := "unknown"
+			if schemeIdx > 0 {
+				partScheme = strings.ToLower(part[:schemeIdx])
+			}
+			if schemeIdx <= 0 || !isValidSchemePrefix(part[:schemeIdx]) || !IsKnownLinkScheme(partScheme) {
+				entries = append(entries, brokenURIEntry(extractURIFragmentName(part), partScheme, source, "节点链接格式解析失败"))
 				continue
 			}
-			entries = append(entries, parseSingleURIOrderPreserving(part, strings.ToLower(part[:schemeIdx]), source)...)
+			parsed := parseSingleURIOrderPreserving(part, partScheme, source)
+			if len(parsed) == 0 {
+				entries = append(entries, brokenURIEntry(extractURIFragmentName(part), partScheme, source, "节点链接格式解析失败"))
+			} else {
+				entries = append(entries, parsed...)
+			}
 		}
 		return entries
 	}
