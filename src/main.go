@@ -202,10 +202,6 @@ func main() {
 	if sinkErr != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 诊断日志初始化失败（不影响检测）: %v\n", sinkErr)
 	}
-	// 键名迁移提示：advanced.crash_log 已更名为 advanced.logs（本版本仍兼容旧键）
-	if cfg.LegacyLogKeyUsed {
-		fmt.Println("[提示] config.yaml 里的 advanced.crash_log 已更名为 advanced.logs，本版本仍兼容，建议改名")
-	}
 	// 旧版本把日志写在 crash-logs/：改用默认目录时给一次迁移提示，免得用户以为日志丢了
 	if sink.Enabled() && cfg.Advanced.Logs.Dir == config.DefaultLogDir {
 		if info, statErr := os.Stat("crash-logs"); statErr == nil && info.IsDir() {

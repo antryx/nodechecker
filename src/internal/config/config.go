@@ -37,12 +37,7 @@ type Config struct {
 	SpeedTest SpeedTestConfig `yaml:"speedtest"`
 	Unlock    UnlockConfig    `yaml:"unlock"`
 	Output    OutputConfig    `yaml:"output"`
-	Advanced  AdvancedConfig  `yaml:"advanced"`
-
-	// LegacyLogKeyUsed 表示本次配置里出现了旧键 advanced.crash_log（已更名为 advanced.logs）。
-	// 不参与 YAML 解析，由 applyLegacyAliases 置位，供 main 打印迁移提示、-validate 报警告。
-	LegacyLogKeyUsed bool `yaml:"-"`
-}
+	Advanced  AdvancedConfig  `yaml:"advanced"`}
 
 // AdvancedConfig 失败重测、诊断日志与进度条等高级选项
 type AdvancedConfig struct {
@@ -70,7 +65,7 @@ type RetryConfig struct {
 // 因此叫 logs 而不是 crash-logs：绝大多数时候这里根本没有崩溃，是排查用的运行日志。
 const DefaultLogDir = "logs"
 
-// LogsConfig 诊断日志配置（目录名与键名都叫 logs；旧键 advanced.crash_log 仍被兼容，见 applyLegacyAliases）
+// LogsConfig 诊断日志配置（目录名与键名都叫 logs）
 //
 // 历史包袱：这个键曾叫 crash_log，但目录里绝大多数时候并没有崩溃，装的是
 // env.txt / index.md / failed-nodes.log / node-traces/ / panic.txt，因此按内容改名为 logs。
@@ -305,60 +300,10 @@ func LoadBytes(data []byte) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
-	applyLegacyAliases(cfg, data)
 	cfg.Normalize()
 	return cfg, nil
 }
 
-// legacyAliases 只用于识别「用户还在写旧键」，不参与主解析。
-// 之所以要对同一份字节再解一次，是因为主结构体里已经没有 crash_log 字段，
-// 宽松解析会把它静默忽略——那正是我们想避免的「设置凭空消失」。
-// 字段用指针是为了区分「没写」与「写了 false/空串」：旧键只覆盖它显式写出的项，
-// 其余保持 DefaultConfig 的默认值（否则只写一条 enabled 会把 capture_panic 等默认 true 冲成 false）。
-type logsAlias struct {
-	Enabled          *bool   `yaml:"enabled"`
-	Dir              *string `yaml:"dir"`
-	CapturePanic     *bool   `yaml:"capture_panic"`
-	CaptureNodeError *bool   `yaml:"capture_node_error"`
-}
-
-type legacyAliases struct {
-	Advanced struct {
-		Logs     *logsAlias `yaml:"logs"`
-		CrashLog *logsAlias `yaml:"crash_log"`
-	} `yaml:"advanced"`
-}
-
-// applyLegacyAliases 兼容 advanced.crash_log → advanced.logs 的更名：
-//   - 只写旧键：把旧键显式写出的字段覆盖到默认值之上，并置 LegacyLogKeyUsed 供调用方提示迁移；
-//   - 新旧都写：以新键为准（不合并，避免半新半旧更难理解），但同样提示；
-//   - 只写新键 / 都没写：什么都不做。
-func applyLegacyAliases(cfg *Config, data []byte) {
-	var alias legacyAliases
-	if err := yaml.Unmarshal(data, &alias); err != nil {
-		return // 主解析已成功，别名解析失败只可能是结构异常，忽略即可
-	}
-	legacy := alias.Advanced.CrashLog
-	if legacy == nil {
-		return
-	}
-	cfg.LegacyLogKeyUsed = true
-	if alias.Advanced.Logs != nil {
-		return
-	}
-	if legacy.Enabled != nil {
-		cfg.Advanced.Logs.Enabled = *legacy.Enabled
-	}
-	if legacy.Dir != nil {
-		cfg.Advanced.Logs.Dir = *legacy.Dir
-	}
-	if legacy.CapturePanic != nil {
-		cfg.Advanced.Logs.CapturePanic = *legacy.CapturePanic
-	}
-	if legacy.CaptureNodeError != nil {
-		cfg.Advanced.Logs.CaptureNodeError = *legacy.CaptureNodeError
-	}
-}
 
 // Normalize 修正边界值
 func (c *Config) Normalize() {

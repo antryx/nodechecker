@@ -586,12 +586,6 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 			"等价于命令行 -debug；仅在排查问题时开启，日常跑测会明显变慢并占用磁盘，日志含节点名与来源，分享前请脱敏")
 	}
 
-	if cfg.LegacyLogKeyUsed {
-		res.add(LevelWarn, "advanced.crash_log",
-			"旧键 advanced.crash_log 已更名为 advanced.logs（本版本仍兼容，值已按旧键生效）",
-			"把配置里的 crash_log: 改成 logs: 即可；两个键同时存在时以 logs 为准")
-	}
-
 	if a.Logs.Enabled {
 		dir := strings.TrimSpace(a.Logs.Dir)
 		if dir == "" {
