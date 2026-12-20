@@ -25,7 +25,7 @@
 | `unlock` | 流媒体 / AI 解锁与 IP 归属检测器及其注册表 |
 | `exporter` | CSV 导出、按来源拆分、CSV 注入防护 |
 | `validate` | `-validate`：不发网络请求的静态配置检查 |
-| `debuglog` | `logs/` 诊断日志（`env.txt`、异常节点明细与 `index.md` 摘要） |
+| `debuglog` | `logs/<来源名>/<时间>/` 诊断日志（`README.md` 摘要、`env.txt`、`node-traces/`；程序级信息在 `logs/_runs/<时间>/`） |
 | `redact` | 诊断文本脱敏（订阅链接、凭据等） |
 | `progressbar` | Windows / Linux / macOS 通用的单行进度条 |
 | `kernellog` | 采集 mihomo 内核日志流 |
