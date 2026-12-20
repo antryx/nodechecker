@@ -37,12 +37,13 @@ type Config struct {
 	SpeedTest SpeedTestConfig `yaml:"speedtest"`
 	Unlock    UnlockConfig    `yaml:"unlock"`
 	Output    OutputConfig    `yaml:"output"`
-	Advanced  AdvancedConfig  `yaml:"advanced"`}
+	Advanced  AdvancedConfig  `yaml:"advanced"`
+}
 
 // AdvancedConfig 失败重测、诊断日志与进度条等高级选项
 type AdvancedConfig struct {
 	Retry               RetryConfig       `yaml:"retry"`                  // 失败节点自动重测
-	Logs                LogsConfig        `yaml:"logs"`                   // 诊断日志（崩溃堆栈 + 失败明细；旧键 crash_log 仍兼容）
+	Logs                LogsConfig        `yaml:"logs"`                   // 诊断日志（崩溃堆栈 + 失败明细；键名与目录名统一为 logs）
 	ProgressBar         ProgressBarConfig `yaml:"progress_bar"`           // 实时进度条
 	DebugLogMaxPerNode  int               `yaml:"debug_log_max_per_node"` // 单个节点日志最多记录的内核日志行数
 	DebugKeepMihomoLogs bool              `yaml:"debug_keep_mihomo_logs"` // 是否保留（并写入日志）Mihomo 内核自身的日志
