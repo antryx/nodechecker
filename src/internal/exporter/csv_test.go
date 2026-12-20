@@ -503,7 +503,7 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 		"chatgpt_web": {"√ DE", "√ IT", "-"},
 		"gemini":      {"√ DE", "-", "-"},
 		"claude":      {"√", "-", "-"},
-		"netflix":     {"√ DE", "√", "-"},
+		"netflix":     {"√(仅自制) DE", "√(仅自制)", "-"},
 		"disney":      {"×", "-", "-"},
 	}
 	wantOff := map[string][3]string{
@@ -511,7 +511,7 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 		"chatgpt_web": {"√", "√", "-"},
 		"gemini":      {"√", "-", "-"},
 		"claude":      {"√", "-", "-"},
-		"netflix":     {"√", "√", "-"},
+		"netflix":     {"√(仅自制)", "√(仅自制)", "-"},
 		"disney":      {"×", "-", "-"},
 	}
 	header := map[string]string{

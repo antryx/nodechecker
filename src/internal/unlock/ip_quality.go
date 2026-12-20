@@ -2232,7 +2232,7 @@ func detectIPAnon(ctx context.Context, env *SharedEnv) Result {
 	if profileUnavailable(prof) {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
-	ev := riskEvidence(prof)
+	ev, flagged := riskEvidenceWithFlagCount(prof)
 	_, _, general := riskCoverageCounts(prof)
 	val := prof.AnonLabel
 	if val == "" {
@@ -2251,6 +2251,9 @@ func detectIPAnon(ctx context.Context, env *SharedEnv) Result {
 	case "无":
 		if isInfraProfile(prof) {
 			return Result{RawValue: "无", Reason: "infra_exempt", Evidence: "基础设施单列（未叠加代理标签）: " + ev}
+		}
+		if flagged > 0 {
+			return Result{RawValue: "无", Reason: "risk_clear", Evidence: "未发现代理或隐私中继证据；上方各源命中不自动推导匿名标签: " + ev}
 		}
 		return Result{RawValue: "无", Reason: "risk_clear", Evidence: "风险源确认无命中: " + ev}
 	default:
@@ -2274,7 +2277,7 @@ func detectIPAbuse(ctx context.Context, env *SharedEnv) Result {
 	if profileUnavailable(prof) {
 		return Result{RawValue: "-", Err: errIPIntelUnavailable}
 	}
-	ev := riskEvidence(prof)
+	ev, flagged := riskEvidenceWithFlagCount(prof)
 	_, _, general := riskCoverageCounts(prof)
 	val := prof.AbuseLabel
 	if val == "" {
@@ -2294,6 +2297,9 @@ func detectIPAbuse(ctx context.Context, env *SharedEnv) Result {
 			if hasFlagged || !hasAny {
 				return Result{RawValue: "无", Reason: "infra_exempt", Evidence: "基础设施单列（未叠加滥用标签）: " + ev}
 			}
+		}
+		if flagged > 0 {
+			return Result{RawValue: "无", Reason: "risk_clear", Evidence: "未满足当前滥用标签的升级条件；上方各源命中仅作诊断证据: " + ev}
 		}
 		return Result{RawValue: "无", Reason: "risk_clear", Evidence: "风险源确认无命中: " + ev}
 	default:
@@ -2368,8 +2374,15 @@ func detectIPASN(ctx context.Context, env *SharedEnv) Result {
 }
 
 // riskEvidence 返回可读的分源证据与计票摘要（供 -debug trace 审计）。
+// flagged 是“单个来源达到诊断阈值”的计数，不是最终标签的印证数；
+// 调用方必须据此避免把 flagged>0 与“确认无命中”混为一谈。
 // 单独的 torlist(hit=false) 不足以证明「无代理/无滥用」；调用方仍需保留自己的保守缺项处理。
 func riskEvidence(p *IPProfile) string {
+	evidence, _ := riskEvidenceWithFlagCount(p)
+	return evidence
+}
+
+func riskEvidenceWithFlagCount(p *IPProfile) (string, int) {
 	var parts []string
 	generalSources := 0
 	flagged := 0
@@ -2426,5 +2439,5 @@ func riskEvidence(p *IPProfile) string {
 	if totalSources > 0 {
 		summary += fmt.Sprintf(" | sources=%d, flagged=%d", totalSources, flagged)
 	}
-	return summary
+	return summary, flagged
 }

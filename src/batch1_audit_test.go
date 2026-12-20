@@ -43,4 +43,18 @@ func TestPrintRunSummaryBatch1(t *testing.T) {
 	if strings.Contains(outNoSpeed, "零带宽") {
 		t.Fatalf("no-speed summary must not mention zero-bandwidth: %q", outNoSpeed)
 	}
+
+	// 这些数值不是充分必要条件的死亡哨兵：存活零带宽与正带宽 TTFB=0
+	// 都必须保留，汇总也要单独计数零带宽存活行。
+	reports = []tester.NodeReport{
+		{Alive: true, BandwidthMBps: 0, TTFBMs: 601, P95Samples: 1},
+		{Alive: true, BandwidthMBps: 3.75, TTFBMs: 0, P95Samples: 30},
+		{Alive: false, FailureKind: "timeout"},
+	}
+	outSpeed := capture(func() {
+		printRunSummaryWithOptions(reports, 2*time.Second, true)
+	})
+	if !strings.Contains(outSpeed, "存活 2（带宽>0 1，零带宽 1）") || !strings.Contains(outSpeed, "不可达 1") {
+		t.Fatalf("summary conflated sentinel values with liveness: %q", outSpeed)
+	}
 }

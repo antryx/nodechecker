@@ -51,7 +51,8 @@ type Result struct {
 
 // FormatCellWithRegion 在 showRegion 为 true 时，对「解锁且地区来自平台访问者证据」的结果
 // 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(无会员) DE"）。
-// "地区支持"、"风控未验证" 与 "仅自制" 不作为 CSV 单元格备注输出。
+// "地区支持"、"风控未验证" 是诊断信息，不作为 CSV 单元格备注输出；
+// "仅自制" 是 Netflix 是否只能使用自有片单的实质限定，必须保留在单元格中。
 // × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
 func (r Result) FormatCellWithRegion(showRegion bool) string {
 	if r.RawValue != "" || r.AllowEmpty {
@@ -66,7 +67,7 @@ func (r Result) FormatCellWithRegion(showRegion bool) string {
 	var sb strings.Builder
 	sb.WriteString("√")
 	note := r.Note
-	if note == "地区支持" || note == "风控未验证" || note == "仅自制" {
+	if note == "地区支持" || note == "风控未验证" {
 		note = ""
 	}
 	if note != "" {

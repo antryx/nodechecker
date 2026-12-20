@@ -1239,6 +1239,57 @@ func looksLikeNodeLine(raw []byte) bool {
 	return false
 }
 
+var reProxySchemeStart = func() *regexp.Regexp {
+	// 只使用真正可解析的 scheme；sortedProtocolKeys 还含文件名启发式的 http2，
+	// 不能把它当作分享链接 scheme 拆分输入。
+	keys := make([]string, 0, len(protocolSchemes))
+	for key := range protocolSchemes {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	return regexp.MustCompile(`(?i)(?:` + strings.Join(keys, "|") + `)://`)
+}()
+
+// splitConcatenatedProxyURIs 处理订阅源中“两条分享链接被粘在同一物理行”的
+// 情形。只有第二个 scheme 出现在首个 # 后、且片段前没有 ?/= 分隔时才拆分，
+// 避免把 ws-headers 等查询值里的 Origin:https://... 误当成 another node。
+// 返回 nil 表示不是可安全拆分的粘连行，调用方保留原有单行解析行为。
+func splitConcatenatedProxyURIs(line string) []string {
+	matches := reProxySchemeStart.FindAllStringIndex(line, -1)
+	if len(matches) < 2 || matches[0][0] != 0 {
+		return nil
+	}
+	firstFragment := strings.IndexByte(line, '#')
+	if firstFragment < 0 {
+		return nil
+	}
+	for _, match := range matches[1:] {
+		start := match[0]
+		if start <= firstFragment {
+			continue
+		}
+		fragmentPrefix := line[firstFragment+1 : start]
+		if strings.ContainsAny(fragmentPrefix, "?= \t\r\n") {
+			continue
+		}
+		suffix := line[start:]
+		if !strings.Contains(suffix, "#") && !strings.Contains(suffix, "@") {
+			continue
+		}
+		rest := splitConcatenatedProxyURIs(suffix)
+		if len(rest) == 0 {
+			rest = []string{suffix}
+		}
+		return append([]string{line[:start]}, rest...)
+	}
+	return nil
+}
+
 // parseLinesOrderPreserving 逐行保序解析所有行级订阅格式（绝不去重）
 func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) {
 	var entries []NodeEntry
@@ -1441,6 +1492,21 @@ func brokenBracketProxyEntry(line, section, source string) (NodeEntry, bool) {
 
 // parseSingleURIOrderPreserving 单条解析分享链接（绝不合并重复 IP/UUID，解析失败也保留该行填报错误）
 func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
+	// 同一物理行可能粘连了多条完整分享链接。在此统一拆分，覆盖行级订阅
+	// 和 ParseProxyLinksAndConvert 两个入口；否则后一条 URI 会被误并入
+	// 首条 URI 的 fragment，导致节点漏报和名称污染。
+	if parts := splitConcatenatedProxyURIs(rawLink); len(parts) > 1 {
+		var entries []NodeEntry
+		for _, part := range parts {
+			schemeIdx := strings.Index(part, "://")
+			if schemeIdx <= 0 {
+				continue
+			}
+			entries = append(entries, parseSingleURIOrderPreserving(part, strings.ToLower(part[:schemeIdx]), source)...)
+		}
+		return entries
+	}
+
 	cleaned, meta := stripInlineTrailingMeta(rawLink)
 	if meta != "" && !strings.Contains(cleaned, "#") {
 		if tag, _, _ := strings.Cut(meta, "|"); strings.TrimSpace(tag) != "" {
