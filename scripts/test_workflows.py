@@ -32,7 +32,7 @@ class WorkflowSafetyTest(unittest.TestCase):
         text = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
         script = textwrap.dedent(text.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
         with tempfile.TemporaryDirectory() as directory:
-            traces = pathlib.Path(directory) / "logs/run/node-traces"
+            traces = pathlib.Path(directory) / "logs/example.com/2026-12-18_1200/node-traces"
             traces.mkdir(parents=True)
             malformed = [[], {"unlock": {}}, {"unlock": [None]},
                          {"unlock": [{"platform": "netflix", "evidence": []}]},
@@ -99,7 +99,7 @@ exit 0
         text = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
         script = textwrap.dedent(text.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
         with tempfile.TemporaryDirectory() as directory:
-            run_dir = pathlib.Path(directory) / "logs/运行_20261217_120000"
+            run_dir = pathlib.Path(directory) / "logs/_runs/2026-12-17_1200"
             traces = run_dir / "node-traces"
             traces.mkdir(parents=True)
             # 覆盖：#N 去重、节点名含 auth/407 不串类、「协议或密码不匹配」归入 refused_or_reset

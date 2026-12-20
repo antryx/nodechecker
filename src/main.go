@@ -196,7 +196,6 @@ func main() {
 		Dir:          cfg.Advanced.Logs.Dir,
 		CapturePanic: cfg.Advanced.Logs.CapturePanic,
 		MaxLogLines:  cfg.Advanced.DebugLogMaxPerNode,
-		Prefix:       "运行",
 		Version:      AppVersion,
 	})
 	if sinkErr != nil {
@@ -226,16 +225,18 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[警告] %s\n", redact.Text(w))
 	}
 
-	// 每个来源独立保存节点日志；启动阶段 panic 和总览仍保存在运行目录。
+	// 每个来源独立保存节点日志（logs/<来源桶>/<本次时间>/）；启动阶段 panic 和运行摘要
+	// 仍在 logs/_runs/<本次时间>/。
 	var sourceSinks []*debuglog.Sink
 	if sink.Enabled() {
 		sourceSinks = make([]*debuglog.Sink, len(groups))
+		buckets := exporter.DeriveSourceBuckets(groups)
 		for i, g := range groups {
 			indices := make([]int, 0, len(g.Entries))
 			for _, entry := range g.Entries {
 				indices = append(indices, entry.Index)
 			}
-			child, err := sink.AddSource(sourceLogName(g), indices)
+			child, err := sink.AddSource(buckets[i], indices)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[警告] 创建来源日志目录失败，改存运行目录: %v\n", err)
 			}
@@ -540,7 +541,7 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 		}
 		summary.Dead = summary.Total - summary.Alive - summary.Cancelled
 		if err := child.Close(summary); err != nil {
-			fmt.Fprintf(os.Stderr, "[警告] 写入来源日志索引失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "[警告] 写入来源日志摘要失败: %v\n", err)
 		}
 		fmt.Printf("[日志] 来源日志: %s\n", child.RunDir())
 	}
@@ -657,24 +658,6 @@ func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Durati
 		}
 		fmt.Printf("[失败分布] %s\n", strings.Join(parts, " / "))
 	}
-}
-
-// sourceLogName 优先使用显式别名（经脱敏与文件名清理）；未设置别名时不使用订阅路径、凭据或查询参数，也不把手动节点内容写进目录名。
-func sourceLogName(g parser.SourceGroup) string {
-	if alias := strings.TrimSpace(g.Alias); alias != "" {
-		return exporter.SanitizeSourceName(redact.Text(alias))
-	}
-	label := "手动节点"
-	switch g.Kind {
-	case "subscription":
-		label = "订阅"
-		if u, err := url.Parse(g.Source); err == nil && u.Hostname() != "" {
-			label = u.Hostname()
-		}
-	case "file":
-		label = filepath.Base(g.Source)
-	}
-	return exporter.SanitizeSourceName(label)
 }
 
 // printValidation 以表格形式输出配置校验结果

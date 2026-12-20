@@ -162,7 +162,7 @@ jobs:
                   return None
               return data
 
-          trace_paths = sorted(glob.glob("logs/*/node-traces/*.json"))
+          trace_paths = sorted(glob.glob("logs/*/*/node-traces/*.json"))
           loaded_traces = [(tp, load_trace(tp)) for tp in trace_paths]
           valid_traces = [d for _, d in loaded_traces if d is not None]
           files = sorted(glob.glob("output/**/*.csv", recursive=True))
@@ -442,12 +442,14 @@ jobs:
               return s[idx]
 
           audit_lines = []
-          crash_dirs = sorted(p for p in pathlib.Path("logs").glob("*") if p.is_dir()) if pathlib.Path("logs").exists() else []
+          # 日志目录是「来源桶/本次运行」两级：logs/<来源桶>/<时间戳>/，程序级摘要在 logs/_runs/<时间戳>/。
+          log_root = pathlib.Path("logs")
+          crash_dirs = sorted(p for p in log_root.glob("*/*") if p.is_dir()) if log_root.exists() else []
           if crash_dirs:
-              panic_files = list(pathlib.Path("logs").glob("*/panic.txt"))
-              env_files = sorted(pathlib.Path("logs").glob("*/env.txt"))
-              idx_files = sorted(pathlib.Path("logs").glob("*/index.md"))
-              failed_files = sorted(pathlib.Path("logs").glob("*/failed-nodes.log"))
+              panic_files = list(log_root.glob("*/*/panic.txt"))
+              env_files = sorted(log_root.glob("*/*/env.txt"))
+              idx_files = sorted(log_root.glob("*/*/README.md"))
+              failed_files = sorted(log_root.glob("*/*/failed-nodes.log"))
               audit_lines.append(f"dirs={len(crash_dirs)} env={len(env_files)} index={len(idx_files)} failed_log={len(failed_files)} panic={len(panic_files)}")
               if env_files:
                   safe_env_keys = ("程序版本:", "操作系统:", "CPU 核心数:", "Go 运行时:")
@@ -480,7 +482,7 @@ jobs:
                       ("auth", ("认证失败", "auth", "unauthorized", "invalid password", "407")),
                   ]
                   auth_407_re = re.compile(r"\b407\b")
-                  root_failed = [p for p in failed_files if p.parent.name.startswith("运行_")]
+                  root_failed = [p for p in failed_files if p.parent.parent.name == "_runs"]
                   target_failed = root_failed if root_failed else failed_files
                   seen_failed_ids = set()
                   for fp in target_failed:

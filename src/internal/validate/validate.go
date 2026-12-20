@@ -208,6 +208,8 @@ func checkInputs(res *Result, cfg *config.Config) {
 	}
 
 	seen := map[string]int{}
+	hostSubs := map[string][]int{}
+	var hostOrder []string
 	providedSources := 0
 	usableSources := 0
 	for _, raw := range in.ManualNodes {
@@ -245,6 +247,16 @@ func checkInputs(res *Result, cfg *config.Config) {
 		} else {
 			usableSources++
 		}
+		if _, hasAlias := parser.AliasFor(in.SourceNames, u); !hasAlias {
+			// 诊断日志与分源 CSV 都以「来源桶名」分目录；同主机多条订阅只能靠路径片段
+			// 或短哈希区分。这里只给建议，不影响运行。
+			if h := parsed.Hostname(); h != "" {
+				if _, ok := hostSubs[h]; !ok {
+					hostOrder = append(hostOrder, h)
+				}
+				hostSubs[h] = append(hostSubs[h], i)
+			}
+		}
 		if n, dup := seen[u]; dup {
 			res.add(LevelWarn, field, fmt.Sprintf("与第 %d 个订阅完全相同（会重复拉取并保留来源行；相同节点配置可复用同一次检测）", n+1),
 				"1:1 模式下程序保留全部来源行；若确是笔误请删除")
@@ -255,6 +267,18 @@ func checkInputs(res *Result, cfg *config.Config) {
 		if strings.Contains(pathQuery, "token=") &&
 			(strings.Contains(pathQuery, "token=xxx") || strings.Contains(pathQuery, "your_token")) {
 			res.add(LevelWarn, field, "订阅链接里仍是示例占位 token", "把 YOUR_TOKEN 换成机场给你的真实 token")
+		}
+	}
+
+	for _, h := range hostOrder {
+		if idxs := hostSubs[h]; len(idxs) > 1 {
+			fields := make([]string, len(idxs))
+			for k, idx := range idxs {
+				fields[k] = fmt.Sprintf("inputs.subscriptions[%d]", idx)
+			}
+			res.add(LevelInfo, strings.Join(fields, ", "),
+				fmt.Sprintf("%d 条订阅同属主机 %s 且都未配别名：日志目录（logs/<来源名>/）与分源 CSV 只能靠路径片段或 4 位哈希区分", len(idxs), h),
+				"在 inputs.source_names 为它们各配一个易读别名（键写订阅链接原文，值写别名），目录与文件名会直接用别名")
 		}
 	}
 

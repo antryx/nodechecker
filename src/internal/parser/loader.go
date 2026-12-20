@@ -65,6 +65,30 @@ func (g SourceGroup) Label() string {
 	}
 }
 
+// AliasFor 查 source_names 里的别名：先按原文精确匹配（与原行为一致），
+// 未命中再忽略首尾空白与大小写重试 —— 手抄链接时最常犯的错就是这两处，
+// 而键写错时别名会静默失效、日志目录与 CSV 退化成哈希名，很难看出原因。
+// 只用于订阅链接：本地文件路径在类 Unix 系统上大小写不同就是不同的文件。
+func AliasFor(names map[string]string, keys ...string) (string, bool) {
+	if len(names) == 0 {
+		return "", false
+	}
+	for _, k := range keys {
+		if v, ok := names[k]; ok {
+			return v, true
+		}
+	}
+	for name, v := range names {
+		name = strings.TrimSpace(name)
+		for _, k := range keys {
+			if strings.EqualFold(name, strings.TrimSpace(k)) {
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
 // ParseSources 按「每个订阅链接 / 每个本地文件 / 手动节点」分别解析，保留分组信息，
 // 便于把每个来源单独导出为一份 CSV。返回的分组顺序与配置书写顺序一致。
 func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
@@ -100,11 +124,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				defer subWG.Done()
 				defer func() { <-subSem }()
 				g := SourceGroup{Kind: "subscription", Source: t.url}
-				if alias, ok := cfg.SourceNames[t.url]; ok {
-					g.Alias = alias
-				} else if alias, ok := cfg.SourceNames[t.trimmed]; ok {
-					g.Alias = alias
-				} else if alias, ok := cfg.SourceNames[t.rawURL]; ok {
+				if alias, ok := AliasFor(cfg.SourceNames, t.url, t.trimmed, t.rawURL); ok {
 					g.Alias = alias
 				}
 				budget, cancel := newProviderBudget(cfg)
