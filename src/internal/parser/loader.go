@@ -89,6 +89,23 @@ func AliasFor(names map[string]string, keys ...string) (string, bool) {
 	return "", false
 }
 
+// AliasForPath 查本地文件来源的别名：只忽略键的首尾空白，不忽略大小写 ——
+// 在类 Unix 系统上 Nodes.txt 与 nodes.txt 是两个不同的文件，忽略大小写会张冠李戴。
+func AliasForPath(names map[string]string, path string) (string, bool) {
+	if len(names) == 0 {
+		return "", false
+	}
+	if v, ok := names[path]; ok {
+		return v, true
+	}
+	for name, v := range names {
+		if strings.TrimSpace(name) == path {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 // ParseSources 按「每个订阅链接 / 每个本地文件 / 手动节点」分别解析，保留分组信息，
 // 便于把每个来源单独导出为一份 CSV。返回的分组顺序与配置书写顺序一致。
 func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
@@ -158,7 +175,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 			continue
 		}
 		g := SourceGroup{Kind: "file", Source: path}
-		if alias, ok := cfg.SourceNames[path]; ok {
+		if alias, ok := AliasForPath(cfg.SourceNames, path); ok {
 			g.Alias = alias
 		}
 		data, err := readLocalFileLimited(path, MaxSubscriptionBytes)
