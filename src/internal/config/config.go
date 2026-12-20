@@ -62,14 +62,15 @@ type RetryConfig struct {
 }
 
 // DefaultLogDir 是诊断日志的默认根目录名。
-// 里面放的是本次运行的 env.txt / index.md / failed-nodes.log / node-traces/ / panic.txt，
-// 因此叫 logs 而不是 crash-logs：绝大多数时候这里根本没有崩溃，是排查用的运行日志。
+// 目录里是「一条来源一个子目录、每次运行一个时间戳子目录」的运行日志
+// （README.md / env.txt / failed-nodes.log / node-traces/ / panic.txt），
+// 因此叫 logs 而不是 crash-logs：绝大多数时候这里根本没有崩溃。
 const DefaultLogDir = "logs"
 
 // LogsConfig 诊断日志配置（目录名与键名都叫 logs）
 //
-// 历史包袱：这个键曾叫 crash_log，但目录里绝大多数时候并没有崩溃，装的是
-// env.txt / index.md / failed-nodes.log / node-traces/ / panic.txt，因此按内容改名为 logs。
+// 历史包袱：这个键曾叫 crash_log，但目录里绝大多数时候并没有崩溃，装的是运行日志
+// （README.md / env.txt / failed-nodes.log / node-traces/），因此按内容改名为 logs。
 type LogsConfig struct {
 	Enabled          bool   `yaml:"enabled"`            // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
 	Dir              string `yaml:"dir"`                // 日志目录（默认 logs，见 DefaultLogDir）
