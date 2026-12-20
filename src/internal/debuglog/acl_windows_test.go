@@ -17,7 +17,7 @@ var (
 )
 
 func TestWindowsRestrictDirACL(t *testing.T) {
-	rootDir := filepath.Join(t.TempDir(), "crash-logs")
+	rootDir := filepath.Join(t.TempDir(), "logs")
 	s, err := Init(Options{
 		Enabled:      true,
 		Dir:          rootDir,

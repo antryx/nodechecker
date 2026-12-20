@@ -134,12 +134,12 @@ func TestClassifyRequestErrorAuthVariants(t *testing.T) {
 		"unauthorized",
 		"invalid password",
 	} {
-		got := classifyRequestError(errors.New(raw))
+		_, got := classifyRequestError(errors.New(raw))
 		if got != "认证失败（密码 / UUID 错误）" {
 			t.Errorf("classifyRequestError(%q) = %q, want 认证失败（密码 / UUID 错误）", raw, got)
 		}
 	}
-	if got := classifyRequestError(errors.New("i/o timeout")); got != "连接超时（可能端口被墙 / 节点不可达）" {
+	if _, got := classifyRequestError(errors.New("i/o timeout")); got != "连接超时（可能端口被墙 / 节点不可达）" {
 		t.Errorf("unexpected timeout classification: %q", got)
 	}
 }

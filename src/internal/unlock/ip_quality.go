@@ -116,6 +116,11 @@ var (
 	ipProfileCacheCount atomic.Int64
 )
 
+// ipProfileBudget 是单次出口 IP 画像（RIR 反查 + 风险库）的总预算。
+// 外层 singleflight 与 buildIPProfile 各自设一次是有意的双重保险：
+// 任一处被绕过（例如将来新增调用方）都不会让画像阶段无上限等待。
+const ipProfileBudget = 9 * time.Second
+
 // RIPEstat fallback is explicitly direct: ignore environment proxy settings.
 var directWHOISClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
@@ -503,7 +508,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 						if shared == nil {
 							shared = context.Background()
 						}
-						qctx, cancel := context.WithTimeout(shared, 9*time.Second)
+						qctx, cancel := context.WithTimeout(shared, ipProfileBudget)
 						defer cancel()
 						entry.profile = e.buildIPProfile(qctx)
 						if entry.profile == nil || errors.Is(qctx.Err(), context.Canceled) || errors.Is(qctx.Err(), context.DeadlineExceeded) || entry.profile.transportAborted {
@@ -614,7 +619,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		FraudScore:     -1,
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, 9*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, ipProfileBudget)
 	defer cancel()
 	cli := e.NewClient(3)
 
@@ -751,9 +756,6 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		if quotaFail {
 			if quotaKey != "" {
 				noteIPAPICooldown(quotaKey, ttl)
-			}
-			if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
-				return
 			}
 		}
 		if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
@@ -1449,6 +1451,7 @@ func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *
 	}
 }
 
+// queryScamalyticsScore 仅测试使用；生产路径走 queryScamalyticsScoreErr 以保留错误。
 func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int {
 	sc, _ := queryScamalyticsScoreErr(ctx, cli, ip)
 	return sc
@@ -1497,7 +1500,8 @@ type stopForumSpamResult struct {
 	torExit   bool
 }
 
-// queryStopForumSpam 查询 StopForumSpam 免费无 key 接口（不回退直连，避免泄漏被测 IP）。
+// queryStopForumSpam 仅测试使用（丢弃错误）；生产路径走 queryStopForumSpamErr 以保留错误。
+// 查询 StopForumSpam 免费无 key 接口，不回退直连，避免泄漏被测 IP。
 func queryStopForumSpam(ctx context.Context, cli *http.Client, ip string) stopForumSpamResult {
 	res, _ := queryStopForumSpamErr(ctx, cli, ip)
 	return res
@@ -1656,11 +1660,6 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 			return false, false
 		}
 	}
-}
-
-func fetchTorExitList(parentCtx context.Context, cli *http.Client) map[netip.Addr]struct{} {
-	parsed, _ := fetchTorExitListDetailed(parentCtx, cli)
-	return parsed
 }
 
 func fetchTorExitListDetailed(parentCtx context.Context, cli *http.Client) (map[netip.Addr]struct{}, bool) {

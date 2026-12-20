@@ -352,7 +352,7 @@ func TestB3ClassifyRequestErrorStripsURLs(t *testing.T) {
 		URL: "https://example.invalid/timeout?auth=1&tls=2",
 		Err: errors.New("GET https://example.invalid/timeout?auth=1&tls=2 returned unexpected status 418"),
 	}
-	got := classifyRequestError(err)
+	_, got := classifyRequestError(err)
 	for _, bad := range []string{"超时", "认证", "TLS", "证书"} {
 		if strings.Contains(got, bad) {
 			t.Fatalf("URL keywords leaked into error classification: %q", got)

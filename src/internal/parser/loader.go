@@ -65,6 +65,47 @@ func (g SourceGroup) Label() string {
 	}
 }
 
+// AliasFor 查 source_names 里的别名：先按原文精确匹配（与原行为一致），
+// 未命中再忽略首尾空白与大小写重试 —— 手抄链接时最常犯的错就是这两处，
+// 而键写错时别名会静默失效、日志目录与 CSV 退化成哈希名，很难看出原因。
+// 只用于订阅链接：本地文件路径在类 Unix 系统上大小写不同就是不同的文件。
+func AliasFor(names map[string]string, keys ...string) (string, bool) {
+	if len(names) == 0 {
+		return "", false
+	}
+	for _, k := range keys {
+		if v, ok := names[k]; ok {
+			return v, true
+		}
+	}
+	for name, v := range names {
+		name = strings.TrimSpace(name)
+		for _, k := range keys {
+			if strings.EqualFold(name, strings.TrimSpace(k)) {
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
+// AliasForPath 查本地文件来源的别名：只忽略键的首尾空白，不忽略大小写 ——
+// 在类 Unix 系统上 Nodes.txt 与 nodes.txt 是两个不同的文件，忽略大小写会张冠李戴。
+func AliasForPath(names map[string]string, path string) (string, bool) {
+	if len(names) == 0 {
+		return "", false
+	}
+	if v, ok := names[path]; ok {
+		return v, true
+	}
+	for name, v := range names {
+		if strings.TrimSpace(name) == path {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 // ParseSources 按「每个订阅链接 / 每个本地文件 / 手动节点」分别解析，保留分组信息，
 // 便于把每个来源单独导出为一份 CSV。返回的分组顺序与配置书写顺序一致。
 func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
@@ -100,11 +141,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				defer subWG.Done()
 				defer func() { <-subSem }()
 				g := SourceGroup{Kind: "subscription", Source: t.url}
-				if alias, ok := cfg.SourceNames[t.url]; ok {
-					g.Alias = alias
-				} else if alias, ok := cfg.SourceNames[t.trimmed]; ok {
-					g.Alias = alias
-				} else if alias, ok := cfg.SourceNames[t.rawURL]; ok {
+				if alias, ok := AliasFor(cfg.SourceNames, t.url, t.trimmed, t.rawURL); ok {
 					g.Alias = alias
 				}
 				budget, cancel := newProviderBudget(cfg)
@@ -112,7 +149,9 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				entries, err := loadFromRemoteURL(t.url, cfg, budget.fetcher(cfg))
 				if err != nil {
 					g.Err = redact.Text(err.Error())
-					subWarns[t.idx] = fmt.Sprintf("订阅 [%s] 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
+					// 不要给 URL 外包方括号/引号：main.go 打印前还会再跑一次 redact.Text，
+					// 紧贴 URL 的标点会被 URL 正则一并匹配、再被 URL() 吃掉，导致后半句丢失。
+					subWarns[t.idx] = fmt.Sprintf("订阅 %s 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
 					subGroups[t.idx] = g
 					return
 				}
@@ -136,10 +175,10 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 			continue
 		}
 		g := SourceGroup{Kind: "file", Source: path}
-		if alias, ok := cfg.SourceNames[path]; ok {
+		if alias, ok := AliasForPath(cfg.SourceNames, path); ok {
 			g.Alias = alias
 		}
-		data, err := readLocalFileLimited(path, maxSubscriptionBytes)
+		data, err := readLocalFileLimited(path, MaxSubscriptionBytes)
 		if err != nil {
 			g.Err = err.Error()
 			warnings = append(warnings, fmt.Sprintf("读取本地文件 [%s] 失败: %v", path, err))
@@ -288,6 +327,10 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 			lastStatus, lastBytes = code, len(data)
 		} else {
 			downloaded++
+			// 兜底先只记「本次响应」的状态；如果它既没产出可用节点、也没给出新原因
+			// （内容与前面 UA 重复 / 0 条 / 全部无效且 invalidEntries 已非空），
+			// 下面会恢复此前更具体的原因，避免泛化成「未从订阅中解析到任何节点」。
+			prevErr, prevStatus, prevBytes := lastErr, lastStatus, lastBytes
 			lastErr = nil
 			lastStatus, lastBytes = code, len(data)
 			sum := sha256.Sum256(data)
@@ -306,6 +349,9 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 						lastErr = fmt.Errorf("未解析出任何有效节点（%d 行均解析失败）", invalid)
 					}
 				}
+			}
+			if lastErr == nil {
+				lastErr, lastStatus, lastBytes = prevErr, prevStatus, prevBytes
 			}
 		}
 	}
@@ -378,8 +424,6 @@ func isNonRetryableSubError(err error) bool {
 
 // MaxSubscriptionBytes 限制远程订阅与本地节点文件的最大读取字节数，防止异常大文件耗尽内存。
 const MaxSubscriptionBytes = 64 * 1024 * 1024
-
-const maxSubscriptionBytes = MaxSubscriptionBytes
 
 func readLocalFileLimited(path string, maxBytes int64) ([]byte, error) {
 	f, err := os.Open(path)
@@ -626,7 +670,7 @@ func fetchWithPolicyBudget(parentCtx context.Context, subURL, ua string, timeout
 	}
 
 	// 限制最大 64MB 防止异常响应耗尽内存；provider 展开时边读边扣共享预算。
-	var reader io.Reader = io.LimitReader(resp.Body, maxSubscriptionBytes+1)
+	var reader io.Reader = io.LimitReader(resp.Body, MaxSubscriptionBytes+1)
 	if totalBytes != nil && byteLimit > 0 {
 		reader = &providerBudgetReader{r: reader, total: totalBytes, limit: byteLimit}
 	}
@@ -634,7 +678,7 @@ func fetchWithPolicyBudget(parentCtx context.Context, subURL, ua string, timeout
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxSubscriptionBytes {
+	if len(data) > MaxSubscriptionBytes {
 		return nil, fmt.Errorf("订阅内容超过 64 MiB 上限")
 	}
 	return data, nil
@@ -1486,23 +1530,8 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 	triedExtra := false
 	if needExtraFirst {
 		triedExtra = true
-		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
-			var res []NodeEntry
-			for _, n := range extraNodes {
-				if scheme == "http" {
-					if _, hasTLS := n["tls"]; !hasTLS {
-						n["tls"] = false
-					}
-				}
-				if NormalizeNode(n) {
-					nameOverride := ""
-					if len(extraNodes) == 1 {
-						nameOverride = explicitName
-					}
-					res = append(res, mapToEntry(n, nameOverride, source))
-				}
-			}
-			if len(res) > 0 {
+		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil {
+			if res := nodesToEntries(extraNodes, scheme, explicitName, source); len(res) > 0 {
 				return res
 			}
 		}
@@ -1513,45 +1542,15 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		if needsMihomoLinkPatchStr(fixed) {
 			patchMihomoNodesFromLinks(stdNodes, []string{fixed})
 		}
-		var res []NodeEntry
-		for _, n := range stdNodes {
-			if scheme == "http" {
-				if _, hasTLS := n["tls"]; !hasTLS {
-					n["tls"] = false
-				}
-			}
-			if NormalizeNode(n) {
-				nameOverride := ""
-				if len(stdNodes) == 1 {
-					nameOverride = explicitName
-				}
-				res = append(res, mapToEntry(n, nameOverride, source))
-			}
-		}
-		if len(res) > 0 {
+		if res := nodesToEntries(stdNodes, scheme, explicitName, source); len(res) > 0 {
 			return res
 		}
 	}
 
 	// 3. 扩展转换兜底（若步骤 1 已尝试过则不重复调用）
 	if !triedExtra {
-		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
-			var res []NodeEntry
-			for _, n := range extraNodes {
-				if scheme == "http" {
-					if _, hasTLS := n["tls"]; !hasTLS {
-						n["tls"] = false
-					}
-				}
-				if NormalizeNode(n) {
-					nameOverride := ""
-					if len(extraNodes) == 1 {
-						nameOverride = explicitName
-					}
-					res = append(res, mapToEntry(n, nameOverride, source))
-				}
-			}
-			if len(res) > 0 {
+		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil {
+			if res := nodesToEntries(extraNodes, scheme, explicitName, source); len(res) > 0 {
 				return res
 			}
 		}
@@ -1850,6 +1849,29 @@ func mapsToEntries(nodes []map[string]any, source string) []NodeEntry {
 		out = append(out, mapToEntry(n, "", source))
 	}
 	return out
+}
+
+// nodesToEntries 把内核转换结果统一成 NodeEntry：http 链接补 tls=false、NormalizeNode 过滤，
+// 单节点时把显式名字当成节点名。三条转换兜底（扩展优先 / 标准 / 扩展收尾）共用同一套规则，
+// 避免同一段循环抄三遍后只改到其中一处。
+func nodesToEntries(nodes []map[string]any, scheme, explicitName, source string) []NodeEntry {
+	var res []NodeEntry
+	for _, n := range nodes {
+		if scheme == "http" {
+			if _, hasTLS := n["tls"]; !hasTLS {
+				n["tls"] = false
+			}
+		}
+		if !NormalizeNode(n) {
+			continue
+		}
+		nameOverride := ""
+		if len(nodes) == 1 {
+			nameOverride = explicitName
+		}
+		res = append(res, mapToEntry(n, nameOverride, source))
+	}
+	return res
 }
 
 func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {

@@ -8,7 +8,7 @@ import (
 )
 
 func TestP3EnvTxtIncludesVersionAndRedactionReason(t *testing.T) {
-	base := filepath.Join(t.TempDir(), "crash-logs")
+	base := filepath.Join(t.TempDir(), "logs")
 	s, err := Init(Options{
 		Enabled: true,
 		Dir:     base,
@@ -34,11 +34,11 @@ func TestP3EnvTxtIncludesVersionAndRedactionReason(t *testing.T) {
 	if err := s.Close(Summary{}); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	idx, err := os.ReadFile(filepath.Join(s.RunDir(), "index.md"))
+	idx, err := os.ReadFile(filepath.Join(s.RunDir(), "README.md"))
 	if err != nil {
-		t.Fatalf("read index.md: %v", err)
+		t.Fatalf("read README.md: %v", err)
 	}
 	if !strings.Contains(string(idx), "工作目录与命令行默认隐藏") {
-		t.Errorf("index.md env.txt description not updated:\n%s", string(idx))
+		t.Errorf("README.md env.txt description not updated:\n%s", string(idx))
 	}
 }

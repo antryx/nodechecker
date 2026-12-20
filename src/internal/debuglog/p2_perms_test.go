@@ -11,7 +11,7 @@ func TestP2DebugLogRestrictivePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX permission bits are not enforced on Windows")
 	}
-	base := filepath.Join(t.TempDir(), "crash-logs")
+	base := filepath.Join(t.TempDir(), "logs")
 	s, err := Init(Options{
 		Enabled:      true,
 		Dir:          base,

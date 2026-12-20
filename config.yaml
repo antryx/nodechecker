@@ -132,7 +132,8 @@ speedtest:
   timeout_sec: 10
   # 单节点测速并发流数（默认 1；千兆环境测试大带宽专线可设为 2~4）
   streams: 1
-  # 全局总下载速率限制（单位 MB/s，按 1024*1024 字节/秒计算，非 Mbps；0 表示不限速）
+  # 【注意单位不是 Mbps】全局总下载速率限制，实际单位是 MiB/s（1024×1024 字节/秒）；
+  # 字段名沿用历史的 _mbps 后缀仅为兼容，数值按 MiB/s 解释，0 表示不限速
   total_speed_limit_mbps: 0
   # 当节点 100% 探测失败、不可达时，直接记带宽 0.00、解锁 -（依然保留该节点行，仅跳过无效等待）
   # 关闭延迟检测且落地识别失败时，会用延迟主/备用探测地址做连通确认，但不记录延迟数值。
@@ -162,25 +163,27 @@ unlock:
   # 按顺序启用并输出到 CSV 表头的检测平台 ID（想测哪些就保留/取消注释哪些）：
   platforms:
     # --- IP 情报（正交 6 列，固定短词方便 Excel 直接下拉筛选；会额外暴露出口 IP） ---
-    - "ip_native"       # 核心归属：原生 / 广播 / 不适用 / Bogon / 未知
-    - "ip_usage"        # 接入用途：住宅 / 移动 / 机房 / 企业 / 教育 / 政府 / CDN / 公共DNS / 未知
-    - "ip_subnet"       # 网段特征：正常 / ISP段托管 / 代理商网段 / 非ISP子段 / 未知
-    - "ip_anon"         # 匿名属性：无 / Tor / 隐私中继 / 住宅代理 / 疑似代理 / 未核全
-    - "ip_abuse"        # 滥用信号：无 / 高危滥用 / 滥用举报 / 单源高分 / 未核全
-    - "ip_coverage"     # 核验覆盖：按协议族动态计算（IPv4 满分 5/5源，IPv6 满分 3/3源）
+    - "ip_native"      # 核心归属：原生 / 广播 / 不适用 / Bogon / 未知
+    - "ip_usage"       # 接入用途：住宅 / 移动 / 机房 / 企业 / 教育 / 政府 / CDN / 公共DNS / 未知
+    - "ip_subnet"      # 网段特征：正常 / ISP段托管 / 代理商网段 / 非ISP子段 / 未知
+    - "ip_anon"        # 匿名属性：无 / Tor / 隐私中继 / 住宅代理 / 疑似代理 / 未核全
+    - "ip_abuse"       # 滥用信号：无 / 高危滥用 / 滥用举报 / 单源高分 / 未核全
+    - "ip_coverage"    # 核验覆盖：按协议族动态计算（IPv4 满分 5/5源，IPv6 满分 3/3源）
     # --- 可选审计列（取消注释即可导出；纯数字列缺失留空便于 Excel 排序/条件格式） ---
-    # - "ip_pure_score" # IPPure分：0~100 纯数字（IPv6 不覆盖）
-    # - "ip_scam_score" # Scam分：0~100 纯数字
-    # - "ip_asn"        # ASN/机构：如 AS20473 Vultr
+    # - "ip_pure_score"  # IPPure分：0~100 纯数字（IPv6 不覆盖）
+    # - "ip_scam_score"  # Scam分：0~100 纯数字
+    # - "ip_asn"         # ASN/机构：如 AS20473 Vultr
 
     # --- AI 平台 ---
-    - "chatgpt_web"       # ChatGPT网页：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；会话探测未通过但首页文档壳可达仍为 √；两源国家冲突为 -；网页被403/验证/限流为 -(风控)；会话与首页均超时/报错/外跳为 -
-    - "gemini"            # Gemini
-    - "claude"           # Claude
+    # ChatGPT 网页版：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；
+    # 会话探测未通过但首页文档壳可达仍为 √；两源国家冲突为 -；网页被 403 / 验证 / 限流为 -(风控)；两条链路都超时/报错/外跳为 -
+    - "chatgpt_web"    # ChatGPT 网页版（判定规则见上方两行）
+    - "gemini"         # Gemini
+    - "claude"         # Claude
 
     # --- 流媒体与综合平台 ---
-    - "netflix"           # Netflix
-    - "disney"            # Disney+
+    - "netflix"        # Netflix
+    - "disney"         # Disney+
 
 # ------------------------------------------------------------------------------
 # 6. 高级功能：失败自动重测 / 崩溃日志 / 实时进度条
@@ -197,12 +200,26 @@ advanced:
     # 单个节点总尝试次数上限（含首次，建议 2，最大 3）
     max_attempts: 2
 
-  # --- 崩溃日志：panic 堆栈、失败节点明细、逐节点诊断链路全部落盘 ---
-  #     -debug 会强制开启本项并附带内核日志与各平台耗时
-  crash_log:
+  # --- 详细诊断：等价于命令行的 -debug，是下面几个键的总开关 ---
+  #     开启后自动展开为 logs.enabled + logs.capture_node_error + debug_keep_mihomo_logs，
+  #     即：逐节点链路(node-traces)、失败明细(failed-nodes.log)、崩溃堆栈、Mihomo 内核日志一次性全开。
+  #     只想单项控制就别开它，直接写 logs.* / debug_keep_mihomo_logs；
+  #     命令行的 -debug 优先级更高，两者任一为真即视为详细诊断。
+  #     注意：诊断链路里含节点名、入口地址与订阅来源，分享日志前请自行脱敏。
+  debug: false
+
+  # --- 诊断日志：panic 堆栈、失败节点明细落盘 ---
+  #     单独开启本项（或命令行 -crash-log）只记录崩溃与失败原因，不写逐节点链路；
+  #     需要链路、内核日志与各平台耗时请用上面的 debug 或命令行 -debug。
+  #     键名与目录名统一叫 logs。**旧版键名 crash_log 已移除**（不保留别名）：
+  #     沿用旧配置时这一段不会生效，先跑一次 `-validate`，它会把这个键报成未知配置项。
+  logs:
     enabled: false
-    # 日志根目录（每个来源生成 域名或文件名_时间戳 子目录；程序级信息单独保存）
-    dir: "crash-logs"
+    # 日志根目录：一条订阅一个子目录，其下每次运行再建一个时间戳目录，例如
+    #   logs/<来源名>/2026-12-19_1713/   → README.md / env.txt / failed-nodes.log / node-traces/
+    #   logs/_runs/2026-12-19_1713/      → 本次运行汇总（README.md / env.txt / failed-nodes.log / panic.txt）
+    # 来源名优先用 source_names 的别名，未配别名时取「域名 + 路径片段」，必要时补 4 位哈希
+    dir: "logs"
     # 捕获未预期 panic 并写入 panic.txt（先写盘再抛出，不改变程序崩溃行为）
     capture_panic: true
     # 记录每个失败节点的原因到 failed-nodes.log
@@ -216,15 +233,17 @@ advanced:
 
   # 单个节点诊断日志最多保留的内核日志行数
   debug_log_max_per_node: 200
-  # 是否在 -debug 时把 Mihomo 内核日志也写入诊断文件（含订阅域名/SNI，注意隐私；
-  # 内核控制台输出始终静默，但内部日志流仍会被订阅捕获；若内核直接以错误值返回而不打日志，此处可能为空）
+  # 是否把 Mihomo 内核日志也写入诊断文件（含订阅域名/SNI，注意隐私；详细诊断 debug: true 会强制打开本项，
+  # 想看链路但不要内核日志时：保持 debug: false，改成手动开 logs.enabled + 这里的 debug_keep_mihomo_logs: false）。
+  # 内核控制台输出始终静默，但内部日志流仍会被订阅捕获；若内核直接以错误值返回而不打日志，此处可能为空
   debug_keep_mihomo_logs: false
 
 # ------------------------------------------------------------------------------
 # 7. CSV 导出与显示格式配置
 # ------------------------------------------------------------------------------
 output:
-  # 默认保存到运行目录的 output 文件夹；也可指定其他路径，支持 {time} 占位符
+  # 默认保存到运行目录的 output 文件夹；也可指定其他路径
+  # 支持 {source}（来源别名或域名）与 {time}（时间戳）两个占位符
   csv_file: "output/{source}_{time}.csv"
   # 写入 UTF-8 BOM 文件头（强烈建议保持 true，Windows Excel / WPS 双击打开绝不乱码）
   utf8_bom: true
@@ -237,14 +256,12 @@ output:
   # 是否输出节点“落地IP”列
   include_ip_column: false
 
-  # —— 多订阅批量测速时的导出方式 ——
+  # --- 多订阅批量测速时的导出方式 ---
   # 每个订阅链接 / 本地文件始终单独导出一份 CSV，不生成合并总表。
   # 拆分导出时的存放子目录（相对上面的 csv_file 所在目录；留空表示同目录）
   # 安全限制：仅允许相对子目录名，禁止 ..、绝对路径、盘符、Windows 保留名及非法字符
   split_subdir: ""
 
-  # 提示：csv_file / -o 中支持 {time} 时间戳与 {source} 来源占位符，
-  #       例如 "reports/{source}_{time}.csv" 会为每个来源各生成一份按时间戳命名的报表
   # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"）。
   # 仅展示 ChatGPT 网页 / Claude（bootstrap statsig 或 trace） / Gemini / Netflix / Disney+ 等响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
   # 设为 false 可恢复只输出 √ / √(备注) / × / -。

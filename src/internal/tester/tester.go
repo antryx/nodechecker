@@ -34,6 +34,39 @@ import (
 	"github.com/antryx/nodechecker/internal/unlock"
 )
 
+// 错误分类的文案常量：既是面向用户的展示文本，也参与控制流（是否重测、是否跳过备用探测）。
+// 生产与比较共用同一个常量，避免「改文案 → 判定静默失效」。
+const (
+	msgProxyAuth    = "认证失败（密码 / UUID 错误）"
+	msgIPv6Disabled = "IPv6 入口但 network.enable_ipv6=false，无法测试"
+)
+
+// FailureReason 是失败原因的稳定分类，由本包在归类错误的那一刻一次性确定；
+// 展示方（main 的「失败分布」）只做「枚举 → 标签」的映射，不再对中文文案做子串匹配。
+// 之前 main.deadReasonBucket 靠 strings.Contains("超时") 之类的顺序判断，文案重叠时谁先谁赢
+// （QUIC 的文案里带「超时」，于是 QUIC 分支永远不可达），改一个字的文案就会让分类静默漂移。
+type FailureReason uint8
+
+const (
+	ReasonNone FailureReason = iota // 未归类：成功、预算截断、已取消、内部异常、HTTP 非 2xx 等
+	ReasonTimeout
+	ReasonRefused
+	ReasonReset
+	ReasonDNS
+	ReasonTLS
+	ReasonQUIC
+	ReasonClosed
+	ReasonAuth
+	ReasonIPv6Disabled
+	ReasonOther // 已确定是请求失败，但不属于上面任何一类（文案带原始错误）
+)
+
+// retryBackoffStep 是失败重测的线性退避步长（第 N 次重测等待 N×step）。
+const retryBackoffStep = 700 * time.Millisecond
+
+// MinP95Samples 是 P95 被认为有统计意义的最小样本数；exporter 据此决定是否输出 P95。
+const MinP95Samples = 20
+
 // NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）
 type NodeReport struct {
 	Index         int
@@ -54,12 +87,20 @@ type NodeReport struct {
 	// 冷启动探测的分段耗时（仅 -debug 诊断链路展示，不进 CSV / 控制台）
 	ColdTiming ProbeTiming
 
+	// rawErr 是 classifyRequestError 翻译前的原始错误，仅详细诊断时采集并写进诊断链路。
+	// 中文译文面向普通用户；排查时要靠原始错误区分「译文相同但真因不同」的失败
+	// （例如 IPv6 不可用 / DNS 无记录 / TLS 握手被重置，译文可能都写成「连接失败」）。
+	rawErr string
+
 	// 失败自动重测
 	Attempts    int    // 实际尝试次数（含首次）
 	Retried     bool   // 是否发生过自动重测
 	RetryReason string // 触发重测的原因
 
 	FailureKind string // 失败分类：""（成功）/ network（网络不可达）/ parse（配置无法解析）/ cancelled（手动取消）/ budget（总预算在延迟探测期间耗尽）
+	// FailureReason 把 FailureKind == "network" 进一步细分（认证 / 超时 / DNS / TLS / …），
+	// 供「失败分布」直接按枚举归类；为 ReasonNone 时由展示方兜底成「其他」。
+	FailureReason FailureReason
 
 	// 单节点总预算（network.node_timeout_sec）耗尽时的截断标记：后续阶段被跳过，已得结果保留，不影响 Alive 结论
 	Truncated      bool   // 是否因总预算耗尽而截断
@@ -327,7 +368,7 @@ func (r *Runner) testSingleNodeSafelyWithHosts(ctx context.Context, entry parser
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			r.sink.WriteNodePanic(entry.Index, entry.Name, recovered)
-			rep = deadReportKind(entry, "检测时发生内部异常，请查看崩溃日志", "internal")
+			rep = deadReportKind(entry, "检测时发生内部异常，请查看诊断日志", "internal")
 		}
 	}()
 	return r.testSingleNodeWithHosts(ctx, entry, nodeHosts)
@@ -670,6 +711,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			if !ok {
 				rep.FailureKind = "network"
 				rep.ErrorMsg = first.Err
+				rep.FailureReason = first.Reason
 				if rep.ErrorMsg == "" {
 					rep.ErrorMsg = "连通性确认失败"
 				}
@@ -856,7 +898,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			select {
 			case <-ctx.Done():
 				cancelled = true
-			case <-time.After(time.Duration(rep.Attempts) * 700 * time.Millisecond):
+			case <-time.After(time.Duration(rep.Attempts) * retryBackoffStep):
 			}
 			budget.settle(time.Since(backoffStart))
 			if cancelled || ctx.Err() != nil || budget.exhausted() {
@@ -927,7 +969,25 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 	budget := newNodeBudget(r.nodeBudgetDuration())
 	hasRep := false
 	attemptsMade := 0
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	// IPv6 字面量入口 + network.enable_ipv6=false：Mihomo 的 DisableIPv6 会把它当作
+	// 「只能解析 IPv4」而返回 ip version error，拨号层再统一包装成 "dns resolve failed"，
+	// 最终被归类成「域名解析失败（DNS 无结果）」。真因是配置限制且必然失败：
+	// 这里在拨号前给出明确原因，同时省掉必然失败的重测与超时等待。
+	skipDial := false
+	if !r.cfg.Network.EnableIPv6 && isIPv6LiteralServer(entry.Server) {
+		rep = deadReportKind(entry, msgIPv6Disabled, "network")
+		rep.FailureReason = ReasonIPv6Disabled
+		hasRep = true
+		skipDial = true
+		if trace != nil {
+			trace.Stages = append(trace.Stages, debuglog.Stage{
+				Name:   "第 1 次尝试 · 入口为 IPv6 字面量",
+				OK:     false,
+				Detail: fmt.Sprintf("server=%s，network.enable_ipv6=false，跳过拨号", entry.Server),
+			})
+		}
+	}
+	for attempt := 1; attempt <= maxAttempts && !skipDial; attempt++ {
 		if ctx.Err() != nil {
 			if !hasRep {
 				rep = deadReportKind(entry, "任务已取消", "cancelled")
@@ -1025,7 +1085,7 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		select {
 		case <-ctx.Done():
 			cancelled = true
-		case <-time.After(time.Duration(attempt) * 700 * time.Millisecond):
+		case <-time.After(time.Duration(attempt) * retryBackoffStep):
 		}
 		budget.settle(time.Since(backoffStart))
 		if cancelled || ctx.Err() != nil || budget.exhausted() {
@@ -1054,7 +1114,25 @@ func isNonRetryableDeadError(cur NodeReport) bool {
 	if cur.FailureKind == "parse" || cur.FailureKind == "budget" || cur.Truncated {
 		return true
 	}
-	return cur.ErrorMsg == "认证失败（密码 / UUID 错误）"
+	if cur.ErrorMsg == msgProxyAuth || cur.ErrorMsg == msgIPv6Disabled {
+		return true
+	}
+	return false
+}
+
+// isIPv6LiteralServer 判断入口地址是否为 IPv6 字面量（接受 host:port / [v6]:port / 裸 v6 三种写法）。
+func isIPv6LiteralServer(server string) bool {
+	host := strings.TrimSpace(server)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	// 回环/未指定地址不参与该判定：它们由本机直连处理，不受 enable_ipv6 影响。
+	return addr.Is6() && !addr.IsLoopback() && !addr.IsUnspecified()
 }
 
 func extractDomainHost(server string) string {
@@ -1238,7 +1316,7 @@ func msSince(started time.Time) float64 {
 // 1) 代理认证失败：换任何目标 URL 都会失败；
 // 2) 预检已确认域名 DNS 无结果或全部采样 IP:port 均 TCP 不可达（仅非 UDP、且排除目标 HTTP 状态码响应）。
 func (r *Runner) shouldSkipFallbackProbe(proto, server, firstErr string) bool {
-	if firstErr == "认证失败（密码 / UUID 错误）" {
+	if firstErr == msgProxyAuth {
 		return true
 	}
 	if strings.HasPrefix(firstErr, "探测地址返回 HTTP ") {
@@ -1282,10 +1360,15 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 		if r.shouldSkipFallbackProbe(rep.Type, rep.Server, firstErr) {
 			rep.Alive = false
 			rep.ErrorMsg = firstErr
+			rep.FailureReason = cold.Reason
 			if rep.ErrorMsg == "" {
 				rep.ErrorMsg = "连接超时或握手不可达"
+				rep.FailureReason = ReasonTimeout
 			}
 			rep.FailureKind = "network"
+			if r.debug {
+				rep.rawErr = cold.RawErr
+			}
 			rep.ColdTiming = cold.Timing
 			return nil, "", false, hasHTTPResponse(cold.StatusCode)
 		}
@@ -1302,8 +1385,14 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 			rep.Alive = false
 			rep.ErrorMsg = "连接超时或握手不可达"
 			rep.FailureKind = "network"
+			rep.FailureReason = cold.Reason
 			if firstErr != "" {
 				rep.ErrorMsg = firstErr
+			} else {
+				rep.FailureReason = ReasonTimeout
+			}
+			if r.debug {
+				rep.rawErr = cold.RawErr
 			}
 			rep.ColdTiming = cold.Timing
 			return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
@@ -1348,9 +1437,9 @@ func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, t
 		}
 	}
 
-	rep.Alive = true
+	// 调用点（probeColdConnect 成功、生产路径的 rep.Alive 守卫）已保证节点可达，这里只记样本。
 	rep.P95Samples = len(samples)
-	if len(samples) < 20 {
+	if len(samples) < MinP95Samples {
 		return
 	}
 
@@ -1363,12 +1452,7 @@ func probeKeepAliveOnce(parentCtx context.Context, cli *http.Client, targetURL s
 	return out.Ms, out.OK, out.Reused
 }
 
-func probeHTTPOnce(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool) {
-	ms, ok, _ := probeHTTPOnceDetail(parentCtx, cli, targetURL, timeout, traceTTFB)
-	return ms, ok
-}
-
-// probeHTTPOnceDetail 与 probeHTTPOnce 相同，但额外返回失败原因（用于 -debug 诊断链路）
+// probeHTTPOnceDetail 发一次探测请求，返回耗时 / 成功与否 / 失败原因（用于 -debug 诊断链路）
 func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool, string) {
 	out := probeHTTPOnceTimed(parentCtx, cli, targetURL, timeout, traceTTFB)
 	return out.Ms, out.OK, out.Err
@@ -1394,6 +1478,8 @@ type probeOutcome struct {
 	Reused     bool
 	StatusCode int
 	Err        string
+	Reason     FailureReason // Err 的稳定分类，与 Err 由同一次 classifyRequestError 产出
+	RawErr     string        // 翻译前的原始错误（仅详细诊断采集，进诊断链路不进 CSV）
 	Timing     ProbeTiming
 }
 
@@ -1558,7 +1644,8 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 		}
 		// 失败时也带上已捕获的分段（例如隧道建好了但 TLS 握手失败），诊断链路能看到卡在哪一段。
 		// Do 可能同时返回响应和错误；保留状态码，便于区分“已收到 HTTP 响应”和“未建立连接”。
-		return probeOutcome{StatusCode: statusCode, Err: classifyRequestError(err), Timing: timing}
+		reason, msg := classifyRequestError(err)
+		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, RawErr: err.Error(), Timing: timing}
 	}
 	_, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -1567,7 +1654,8 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 		if readErr == nil {
 			readErr = reqCtx.Err()
 		}
-		return probeOutcome{StatusCode: statusCode, Err: classifyRequestError(readErr), Timing: timing}
+		reason, msg := classifyRequestError(readErr)
+		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, RawErr: readErr.Error(), Timing: timing}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1588,6 +1676,12 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 // stage1Detail 阶段 1 的诊断明细：失败原因 + 冷启动分段耗时（有数据时才附上）
 func stage1Detail(rep *NodeReport) string {
 	detail := rep.ErrorMsg
+	if rep.rawErr != "" {
+		if detail != "" {
+			detail += "｜"
+		}
+		detail += "原始错误 " + rep.rawErr
+	}
 	t := rep.ColdTiming
 	if t.TunnelMs <= 0 && t.TLSMs <= 0 && t.FirstByteMs <= 0 {
 		return detail
@@ -1622,10 +1716,11 @@ func stripHTTPURLs(s string) string {
 	return b.String()
 }
 
-// classifyRequestError 把 net/http 的底层错误翻译成中文，便于在诊断日志里快速定位
-func classifyRequestError(err error) string {
+// classifyRequestError 把 net/http 的底层错误归类为稳定枚举并翻译成中文，便于在诊断日志里快速定位。
+// 分类与文案由同一次判断产出，避免「改文案 → 分类失效」。
+func classifyRequestError(err error) (FailureReason, string) {
 	if err == nil {
-		return ""
+		return ReasonNone, ""
 	}
 	target := err
 	var ue *url.Error
@@ -1635,19 +1730,19 @@ func classifyRequestError(err error) string {
 	lower := strings.ToLower(stripHTTPURLs(target.Error()))
 	switch {
 	case strings.Contains(lower, "context deadline exceeded"), strings.Contains(lower, "timeout"), strings.Contains(lower, "i/o timeout"):
-		return "连接超时（可能端口被墙 / 节点不可达）"
+		return ReasonTimeout, "连接超时（可能端口被墙 / 节点不可达）"
 	case strings.Contains(lower, "connection refused"):
-		return "连接被拒绝（服务端未监听该端口）"
+		return ReasonRefused, "连接被拒绝（服务端未监听该端口）"
 	case strings.Contains(lower, "connection reset"):
-		return "连接被重置（可能被中间设备阻断）"
+		return ReasonReset, "连接被重置（可能被中间设备阻断）"
 	case strings.Contains(lower, "no such host"), strings.Contains(lower, "dns resolve failed"), strings.Contains(lower, "couldn't find ip"):
-		return "域名解析失败（DNS 无结果）"
+		return ReasonDNS, "域名解析失败（DNS 无结果）"
 	case strings.Contains(lower, "tls"), strings.Contains(lower, "x509"), strings.Contains(lower, "handshake"), strings.Contains(lower, "certificate"), strings.Contains(lower, "fingerprint"), strings.Contains(lower, "crypto_error"):
-		return "TLS/握手失败（证书或 SNI 不匹配）"
+		return ReasonTLS, "TLS/握手失败（证书或 SNI 不匹配）"
 	case strings.Contains(lower, "quic"), strings.Contains(lower, "no recent network activity"):
-		return "QUIC 连接失败或超时（可能 UDP 被阻断）"
+		return ReasonQUIC, "QUIC 连接失败或超时（可能 UDP 被阻断）"
 	case strings.Contains(lower, "unexpected eof"), strings.Contains(lower, "eof"):
-		return "连接被对端提前关闭（协议或密码不匹配）"
+		return ReasonClosed, "连接被对端提前关闭（协议或密码不匹配）"
 	case strings.Contains(lower, "authentication"),
 		strings.Contains(lower, "unauthorized"),
 		strings.Contains(lower, "invalid password"),
@@ -1659,12 +1754,12 @@ func classifyRequestError(err error) string {
 		strings.Contains(lower, "407 proxy"),
 		strings.Contains(lower, "http 407"),
 		strings.Contains(lower, "status 407"):
-		return "认证失败（密码 / UUID 错误）"
+		return ReasonAuth, msgProxyAuth
 	}
 	if target != err {
-		return "请求失败: " + target.Error()
+		return ReasonOther, "请求失败: " + target.Error()
 	}
-	return "请求失败: " + err.Error()
+	return ReasonOther, "请求失败: " + err.Error()
 }
 
 func sanitizeServerFromError(msg, server string) string {
@@ -1705,11 +1800,18 @@ func isValidISO2Country(cc string) bool {
 	return len(cc) == 2 && cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z' && cc != "XX" && cc != "T1"
 }
 
-// detectLandingGeo 多源探测节点落地出口 IP 与 ISO-2 地区码（共享 10s 总预算，单源 4s 超时）
+// detectLandingGeo 多源探测节点落地出口 IP 与 ISO-2 地区码。
+// 单源超时取 latency.timeout_ms，总预算取单源的 4 倍（最多 4 个源依次回退），并夹在 [2s, 10s]：
+// 让「把 latency.timeout_ms 调小以快速排空死节点」或「调大以适配慢落地」都真的生效。
 func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Client) (ip, country string) {
-	geoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	perReq := 4 * time.Second
+	if r.cfg != nil && r.cfg.Latency.TimeoutMS > 0 {
+		perReq = time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+	}
+	total := min(max(perReq*4, 2*time.Second), 10*time.Second)
+	geoCtx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
-	cli := pClient.HTTPClient(4*time.Second, 3)
+	cli := pClient.HTTPClient(perReq, 3)
 	// IP 与地区必须来自同一个响应，并校验 IP 与 ISO-2 地区码合法性；部分结果只用于保留合法 IP，不拼接其他出口。
 	accept := func(candidateIP, candidateCountry string) bool {
 		candidateIP = strings.TrimSpace(candidateIP)
@@ -1743,9 +1845,10 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 		if err != nil {
 			continue
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
+		// 读失败时 data 可能是半截，按「本来源无效」跳过，避免把截断内容当完整响应解析
+		if readErr != nil || resp.StatusCode != http.StatusOK {
 			continue
 		}
 		var candidateIP, candidateCountry string
@@ -1768,13 +1871,13 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 	if req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, "https://api.ip.sb/geoip", nil); err == nil {
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 		if resp, err := cli.Do(req); err == nil {
-			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()
 			var res struct {
 				IP      string `json:"ip"`
 				Country string `json:"country_code"`
 			}
-			if resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && accept(res.IP, res.Country) {
+			if readErr == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && accept(res.IP, res.Country) {
 				return ip, country
 			}
 		}
@@ -1785,14 +1888,14 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 	// HTTPS 备用源只用于获取同一响应中的 IP 和国家；不推断托管/代理属性。
 	if req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, "https://ipwho.is/", nil); err == nil {
 		if resp, err := cli.Do(req); err == nil {
-			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()
 			var res struct {
 				Success bool   `json:"success"`
 				Country string `json:"country_code"`
 				IP      string `json:"ip"`
 			}
-			if resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && res.Success && accept(res.IP, res.Country) {
+			if readErr == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && res.Success && accept(res.IP, res.Country) {
 				return ip, country
 			}
 		}

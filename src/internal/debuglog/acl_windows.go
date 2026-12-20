@@ -59,6 +59,11 @@ func restrictDirACL(path string) error {
 		0,
 	)
 	if r1 == 0 {
+		// Win32 该 API 失败时 GetLastError 常为 0，直接 %w 会打印「The operation completed
+		// successfully」，看起来像成功，反而误导排查。
+		if callErr == syscall.Errno(0) {
+			return fmt.Errorf("解析安全描述符失败（GetLastError=0，多半是 SDDL 非法）: %s", sddl)
+		}
 		return fmt.Errorf("解析安全描述符失败: %w", callErr)
 	}
 	defer syscall.LocalFree(syscall.Handle(sd))

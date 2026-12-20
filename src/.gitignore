@@ -10,6 +10,8 @@
 # 运行产物
 /result*.csv
 /output/
+/logs/
+# 旧版日志目录名
 /crash-logs/
 
 # 调试与编辑器

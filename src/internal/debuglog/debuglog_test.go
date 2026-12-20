@@ -35,7 +35,7 @@ func TestDisabledCreatesNoDir(t *testing.T) {
 }
 
 func TestEnabledWritesArtifacts(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "crash-logs")
+	dir := filepath.Join(t.TempDir(), "logs")
 	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true, MaxLogLines: 5})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -90,10 +90,10 @@ func TestEnabledWritesArtifacts(t *testing.T) {
 	if err := s.Close(Summary{Total: 3, Alive: 1, Dead: 2, Retried: 1, CSVPath: "result.csv"}); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	index, _ := os.ReadFile(filepath.Join(runDir, "index.md"))
+	index, _ := os.ReadFile(filepath.Join(runDir, "README.md"))
 	for _, want := range []string{"输入节点: 3", "可用节点: 1", "自动重测节点: 1"} {
 		if !strings.Contains(string(index), want) {
-			t.Errorf("index.md 缺少 %q:\n%s", want, index)
+			t.Errorf("README.md 缺少 %q:\n%s", want, index)
 		}
 	}
 }
@@ -205,7 +205,7 @@ func TestRegisteredSecretsAreRedactedInDiagnostics(t *testing.T) {
 
 func TestSeparateSourceLogsAndCollisionSafety(t *testing.T) {
 	root := t.TempDir()
-	s, err := Init(Options{Enabled: true, Dir: root, Prefix: "运行"})
+	s, err := Init(Options{Enabled: true, Dir: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,8 +217,17 @@ func TestSeparateSourceLogsAndCollisionSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.RunDir() == second.RunDir() || !strings.HasPrefix(filepath.Base(first.RunDir()), "example.test_") {
-		t.Fatalf("incorrect source folders: %s %s", first.RunDir(), second.RunDir())
+	// 目录按「来源桶/本次运行」两级；同桶同一分钟重跑必须换到 -2 目录而不是复用。
+	if first.RunDir() == second.RunDir() {
+		t.Fatalf("source run dirs must differ: %s", first.RunDir())
+	}
+	for _, dir := range []string{first.RunDir(), second.RunDir()} {
+		if got := filepath.Base(filepath.Dir(dir)); got != "example.test" {
+			t.Fatalf("source dir %s should live under example.test/ (got %s)", dir, got)
+		}
+	}
+	if got := filepath.Base(filepath.Dir(s.RunDir())); got != GlobalBucket {
+		t.Fatalf("global run dir %s should live under %s/ (got %s)", s.RunDir(), GlobalBucket, got)
 	}
 	for _, index := range []int{1, 2, 3} {
 		if err := s.WriteNodeTrace(&NodeTrace{Index: index, Name: "node"}); err != nil {
@@ -248,7 +257,7 @@ func TestSeparateSourceLogsAndCollisionSafety(t *testing.T) {
 func TestConcurrentRunsDoNotReuseLogDirectory(t *testing.T) {
 	root := t.TempDir()
 	started := time.Date(2026, 11, 30, 22, 50, 29, 0, time.UTC)
-	opts := Options{Enabled: true, Dir: root, Prefix: "example.test"}
+	opts := Options{Enabled: true, Dir: root, Bucket: "example.test"}
 	const n = 8
 	startCh := make(chan struct{})
 	dirs := make([]string, n)
@@ -366,12 +375,12 @@ func TestCloseDoesNotPromiseMissingEnvTxt(t *testing.T) {
 	if err := s.Close(Summary{}); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(s.RunDir(), "index.md"))
+	data, err := os.ReadFile(filepath.Join(s.RunDir(), "README.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(data), "运行环境（版本") || !strings.Contains(string(data), "本次写入失败") {
-		t.Fatalf("index.md promised missing env.txt:\n%s", data)
+		t.Fatalf("README.md promised missing env.txt:\n%s", data)
 	}
 }
 

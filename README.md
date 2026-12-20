@@ -54,7 +54,7 @@
 | `.\node-checker-windows-amd64.exe -list-platforms` | 查看所有支持的检测项 ID |
 | `.\node-checker-windows-amd64.exe -c config.yaml -platforms chatgpt_web,netflix` | 只测指定的几个项目 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -n 20` | 把并发数改成 20 |
-| `.\node-checker-windows-amd64.exe -c config.yaml -debug` | 开启详细日志（保存到 `crash-logs\`） |
+| `.\node-checker-windows-amd64.exe -c config.yaml -debug` | 开启详细日志（保存到 `logs\`） |
 | `.\node-checker-windows-amd64.exe -u "订阅链接1" -u "订阅链接2"` | 临时用命令行追加订阅 |
 | `.\node-checker-windows-amd64.exe -version` | 查看软件版本 |
 
@@ -62,7 +62,7 @@
 
 ## 注意事项（隐私与流量）
 
-- **别泄露订阅链接**：真实订阅链接不要提交到公开仓库，分享 `config.yaml` 或 `crash-logs\` 日志前先检查脱敏。
+- **别泄露订阅链接**：真实订阅链接不要提交到公开仓库，分享 `config.yaml` 或 `logs\` 日志前先检查脱敏。
 - **会消耗流量**：下载测速会实际下载文件；流量紧张可以加 `-no-speed`，或在 `config.yaml` 调小 `download_mb`。
 - **会查第三方 IP 服务**：IP 情报默认开启，会把节点出口 IP 发给 `ip-api.com`（免费版是明文 HTTP）、`ipinfo.io`、`ippure`、RIPEstat（代理失败时会尝试本机直连兜底）、Scamalytics、StopForumSpam、Tor Exit List 等服务。`unlock.ip_api_url: "off"` 仅关闭 `ip-api.com` 明文源；想完全关闭 IP 情报，可在 `platforms` 中移除所有 `ip_*` 项，或直接加 `-no-unlock`。
 - **云端运行（Actions）**：私密订阅只放在仓库 Secrets 的 `SUBSCRIPTION_URL`，不要填进手动输入框，也不要勾选 `publish_results`（公开仓库发的 Issue 所有人都能看见）。

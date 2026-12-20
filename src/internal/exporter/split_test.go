@@ -255,7 +255,9 @@ func TestSplitSubscriptionDomainNamesAndCollisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"example.com", "EXAMPLE.com_2", "example.com_3", "example.com_4", "我的机场"}
+	// 桶名只由来源自身决定（域名 + 路径里最能区分来源的一段），因此互不干扰、也不随来源增删漂移；
+	// 别名仍然优先，且令牌（token= / key=）与通用段（private 之外）不会进入文件名。
+	want := []string{"example.com_private", "EXAMPLE.com_other", "example.com_3", "example.com_third", "我的机场"}
 	for i, f := range result.Files {
 		if f.Err != nil {
 			t.Fatal(f.Err)

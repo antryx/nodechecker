@@ -16,7 +16,7 @@ func TestBatch4ClassifyAuthErrorsAndSkipRetry(t *testing.T) {
 		"407 proxy error",
 	}
 	for _, raw := range cases {
-		classified := classifyRequestError(errors.New(raw))
+		_, classified := classifyRequestError(errors.New(raw))
 		if classified != "认证失败（密码 / UUID 错误）" {
 			t.Errorf("classifyRequestError(%q) = %q, want 认证失败（密码 / UUID 错误）", raw, classified)
 		}
@@ -30,7 +30,7 @@ func TestBatch4ClassifyAuthErrorsAndSkipRetry(t *testing.T) {
 	}
 
 	// Ensure unrelated numeric strings containing 407 do not misclassify as auth failures.
-	if got := classifyRequestError(errors.New("dial tcp 198.51.100.1:14070: connection reset by peer")); got == "认证失败（密码 / UUID 错误）" {
+	if _, got := classifyRequestError(errors.New("dial tcp 198.51.100.1:14070: connection reset by peer")); got == "认证失败（密码 / UUID 错误）" {
 		t.Errorf("port 14070 falsely classified as auth error: %q", got)
 	}
 }

@@ -337,8 +337,10 @@ func normalizeWsFields(m map[string]any) {
 					wsOpts["headers"] = map[string]any{"Host": h}
 				}
 			}
-			delete(m, "httpupgrade-opts")
 		}
+		// 无条件删除：Mihomo 不认识 httpupgrade-opts，若上游给的是字符串/数组等非 map 形态，
+		// 之前「只在是 map 时才删」会残留该字段，导致整个节点被 Mihomo 判为未知字段。
+		delete(m, "httpupgrade-opts")
 		wsOpts["v2ray-http-upgrade"] = true
 		m["ws-opts"] = wsOpts
 	}

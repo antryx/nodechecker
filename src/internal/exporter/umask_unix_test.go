@@ -14,7 +14,9 @@ import (
 
 func TestCSVHonorsRestrictiveUmask(t *testing.T) {
 	if path := os.Getenv("NODECHECKER_UMASK_TEST_PATH"); path != "" {
-		syscall.Umask(0o777)
+		// 0o077 而不是 0o777：仍然验证「不给其他人读」，同时让 go test -cover 的子进程
+		// 还能往 $GOCOVERDIR 写覆盖率元数据（0o777 会让子进程必然 permission denied）。
+		syscall.Umask(0o077)
 		if _, err := WriteCSVToPath(config.DefaultConfig(), nil, path); err != nil {
 			t.Fatal(err)
 		}
@@ -27,7 +29,7 @@ func TestCSVHonorsRestrictiveUmask(t *testing.T) {
 		t.Fatalf("child: %v: %s", err, output)
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0 {
+	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode: %v, error: %v", info, err)
 	}
 }

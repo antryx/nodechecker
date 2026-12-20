@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -1260,7 +1261,9 @@ func ConvertGeneralJSONArray(list []any) []map[string]any {
 
 		// 2. 已经包含 "type" 字段：标准/Clash 节点
 		if _, hasType := m["type"]; hasType {
-			node := m
+			// 复制一份再改写：m 来自上游解析结果，直接在上面写 name 属于别名写入，
+			// 一旦同一 map 被多处引用（例如 provider 展开）就会互相污染。
+			node := maps.Clone(m)
 			if name, ok := m["remarks"].(string); ok && name != "" && node["name"] == nil {
 				node["name"] = name
 			}

@@ -558,12 +558,12 @@ func TestParseFailureDoesNotRetry(t *testing.T) {
 
 func TestClassifyAndSanitizeRequestError(t *testing.T) {
 	dnsErr := &url.Error{Op: "Get", URL: "https://cp.cloudflare.com/generate_204", Err: errors.New("secret.node.example:443 connect error: dns resolve failed: couldn't find ip")}
-	if got := classifyRequestError(dnsErr); got != "域名解析失败（DNS 无结果）" {
+	if _, got := classifyRequestError(dnsErr); got != "域名解析失败（DNS 无结果）" {
 		t.Fatalf("dns error = %q", got)
 	}
 
 	statusErr := &url.Error{Op: "Get", URL: "https://cp.cloudflare.com/generate_204", Err: errors.New("146.75.57.238:443 connect error: unexpected status: 503 Service Unavailable")}
-	classified := classifyRequestError(statusErr)
+	_, classified := classifyRequestError(statusErr)
 	if strings.Contains(classified, "cp.cloudflare.com") {
 		t.Fatalf("probe URL should be unwrapped from fallback error: %q", classified)
 	}

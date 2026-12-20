@@ -143,7 +143,7 @@ func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 		if netflixAllForbidden(probes) {
 			return Result{
 				Status:   StatusLocked,
-				Region:   netflixWaveRegion(netflixTitleProbe{}, probes),
+				Region:   netflixWaveRegion(probes),
 				Evidence: "全部探针标题均返回 Netflix 地区/代理阻断标记 " + netflixProbeTokens(probes),
 				Reason:   "netflix_geo_blocked",
 			}
@@ -153,7 +153,7 @@ func detectNetflix(ctx context.Context, env *SharedEnv) Result {
 	summary := "Netflix 影片页面证据不足 " + netflixProbeTokens(probes)
 	return Result{
 		Status:   StatusError,
-		Region:   netflixWaveRegion(netflixTitleProbe{}, probes),
+		Region:   netflixWaveRegion(probes),
 		Reason:   reason,
 		Err:      &netflixProbeSummaryError{summary: summary, cause: cause},
 		Evidence: summary,
@@ -314,10 +314,9 @@ func netflixAllForbidden(probes []netflixTitleProbe) bool {
 	return true
 }
 
-func netflixWaveRegion(primary netflixTitleProbe, probes []netflixTitleProbe) string {
-	if primary.region != "" {
-		return primary.region
-	}
+// netflixWaveRegion 只在所有观测到的标题地区一致时返回该地区：
+// 单个标题的重定向不足以证明另一个标题的地区。
+func netflixWaveRegion(probes []netflixTitleProbe) string {
 	// Aggregate diagnostics may use a region only when every observed title
 	// agrees. A single title's redirect is not evidence for another title.
 	region := ""
