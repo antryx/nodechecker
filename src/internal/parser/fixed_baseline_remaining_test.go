@@ -58,9 +58,9 @@ func TestFixedBaselineM03NumericYAMLAndJSONScalarsSurvive(t *testing.T) {
 	t.Run("XHTTP numeric options use Mihomo string fields", func(t *testing.T) {
 		opts := map[string]any{}
 		applyXhttpExtraMap(opts, map[string]any{
-			"scMaxEachPostBytes": uint64(1000000),
+			"scMaxEachPostBytes":   uint64(1000000),
 			"scMinPostsIntervalMs": uint64(30),
-			"xPaddingKey": uint64(123),
+			"xPaddingKey":          uint64(123),
 		})
 		if opts["sc-max-each-post-bytes"] != "1000000" || opts["sc-min-posts-interval-ms"] != "30" || opts["x-padding-key"] != "123" {
 			t.Fatalf("numeric XHTTP options were lost: %+v", opts)

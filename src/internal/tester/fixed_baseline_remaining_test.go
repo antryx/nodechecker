@@ -12,8 +12,8 @@ import (
 
 func TestFixedBaselineRandomSpeedURLKeepsFallbackChain(t *testing.T) {
 	cfg := config.SpeedTestConfig{
-		DownloadURL:  "https://main.test/speed",
-		FallbackURLs: []string{"https://a.test/f1", "https://b.test/f2"},
+		DownloadURL:    "https://main.test/speed",
+		FallbackURLs:   []string{"https://a.test/f1", "https://b.test/f2"},
 		RandomSpeedURL: true,
 	}
 	shuffle := func(n int, swap func(i, j int)) {
