@@ -37,7 +37,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 		noUnlock:    true,
 		noPreflight: true,
 		noRetry:     true,
-		crashLog:    true,
+		diagnostics: true,
 		debug:       true,
 		noProgress:  true,
 		noColor:     true,
@@ -129,14 +129,14 @@ func TestSpeedTestRuntimeBoundsRejectUnsafeValues(t *testing.T) {
 	}
 }
 
-func TestCrashLogOverridesEnablePanicAndFailureCapture(t *testing.T) {
+func TestDiagnosticsOverridesEnablePanicAndFailureCapture(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Advanced.Logs.Enabled = false
 	cfg.Advanced.Logs.CapturePanic = false
 	cfg.Advanced.Logs.CaptureNodeError = false
-	applyCLIOverrides(cfg, cliOverrides{crashLog: true, nodeTimeout: -1})
+	applyCLIOverrides(cfg, cliOverrides{diagnostics: true, nodeTimeout: -1})
 	if !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError {
-		t.Fatalf("-crash-log must enable panic and failed-node capture: %+v", cfg.Advanced.Logs)
+		t.Fatalf("-diagnostics must enable panic and failed-node capture: %+v", cfg.Advanced.Logs)
 	}
 }
 

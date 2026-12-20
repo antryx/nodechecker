@@ -40,7 +40,7 @@ type cliOverrides struct {
 	noSpeed     bool
 	noUnlock    bool
 	noRetry     bool
-	crashLog    bool
+	diagnostics bool
 	debug       bool
 	noProgress  bool
 	noColor     bool
@@ -97,7 +97,7 @@ func main() {
 		noProgress     bool
 		noColor        bool
 		noRetry        bool
-		crashLog       bool
+		diagnostics    bool
 		noPreflight    bool
 		cliPlatforms   string
 	)
@@ -114,7 +114,7 @@ func main() {
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
-	flag.BoolVar(&crashLog, "crash-log", false, "启用诊断日志（崩溃堆栈 + 失败明细；不含逐节点链路，后者用 -debug；也可在 config.yaml 的 advanced.logs.enabled 开启）")
+	flag.BoolVar(&diagnostics, "diagnostics", false, "启用诊断日志（崩溃堆栈 + 失败明细；不含逐节点链路，后者用 -debug；也可在 config.yaml 的 advanced.logs.enabled 开启）")
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
@@ -143,7 +143,7 @@ func main() {
 		noSpeed:     noSpeed,
 		noUnlock:    noUnlock,
 		noRetry:     noRetry,
-		crashLog:    crashLog,
+		diagnostics: diagnostics,
 		noPreflight: noPreflight,
 		platforms:   cliPlatforms,
 		debug:       debugMode,
@@ -809,7 +809,7 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.noRetry {
 		cfg.Advanced.Retry.Enabled = false
 	}
-	if opts.crashLog {
+	if opts.diagnostics {
 		cfg.Advanced.Logs.Enabled = true
 		cfg.Advanced.Logs.CapturePanic = true
 		cfg.Advanced.Logs.CaptureNodeError = true

@@ -13,7 +13,8 @@
 #
 # 输出：<目录>/csv/{v2free,shaoyouvip,cfmem,clashstair,jichangx}_<时间>.csv
 #       <目录>/matrix.log（完整控制台输出）、<目录>/logs/（debug 链路）
-# 期望：208 行、存活约 125、CSV 5 份、[诊断] 节点链路 208/208 份。
+# 期望：CSV 5 份，输出行数与诊断链路数量一致。
+# 订阅内容会随时间漂移，行数/存活数以本次实测为准，不固定历史基线。
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

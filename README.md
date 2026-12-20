@@ -67,7 +67,8 @@
 | `.\node-checker-windows-amd64.exe -u "订阅链接1" -u "订阅链接2"` | 临时用命令行追加订阅 |
 | `.\node-checker-windows-amd64.exe -version` | 查看软件版本 |
 
-更多开关（并发、超时、测速源、只输出某几列等）直接看 `config.yaml` 里的中文注释即可。
+更多开关（并发、超时、测速源、只输出某几列等）直接看 `config.yaml` 里的中文注释即可；
+各个判定规则与算法口径（P95 怎么采样、测速源怎么回退、解锁怎么判、日志目录怎么排）见 [`docs/config.md`](docs/config.md)。
 
 ## 注意事项（隐私与流量）
 

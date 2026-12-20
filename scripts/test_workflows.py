@@ -95,6 +95,55 @@ exit 0
             self.assertIn("::warning::", result.stdout)
             self.assertFalse(closed_log.exists(), "old issue must not be closed when create fails")
 
+    def test_go_ci_failure_issue_is_reused_instead_of_spawning_new_ones(self):
+        text = (ROOT / ".github/workflows/go-ci.yml").read_text(encoding="utf-8")
+        body = text.rsplit("          EXISTING=", 1)[1].split("\n\n  windows-exporter:", 1)[0]
+        script = "EXISTING=" + body
+        # 标题里不能再带 run id：带 id 就只能每次新开一条，攒一堆已关闭记录。
+        self.assertEqual(text.count('--title "Go CI failure"'), 2,
+                         "编译门与 test 任务都应复用同一条失败 Issue")
+        self.assertNotIn('--title "Go CI failure $GITHUB_RUN_ID"', text)
+
+        cases = {
+            # 已有开放 issue：追加评论，不新建
+            "existing": ("42", ["issue comment 42"], ["issue create"]),
+            # 没有开放 issue：新建一条
+            "empty": ("", ["issue create --title Go CI failure"], ["issue comment"]),
+        }
+        for name, (listed, must_call, must_not_call) in cases.items():
+            with tempfile.TemporaryDirectory() as directory:
+                bin_dir = pathlib.Path(directory) / "bin"
+                bin_dir.mkdir()
+                calls = pathlib.Path(directory) / "calls.log"
+                stub = bin_dir / "gh"
+                stub.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f'echo "$@" >> "{calls}"\n'
+                    'if [ "$1" = "issue" ] && [ "$2" = "list" ]; then\n'
+                    f"  [ -n '{listed}' ] && echo '{listed}'\n"
+                    "  exit 0\n"
+                    "fi\n"
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                stub.chmod(0o755)
+                ci_feedback = pathlib.Path(directory) / "ci-feedback.md"
+                ci_feedback.write_text("CI failed: example", encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-eo", "pipefail", "-c", script],
+                    cwd=directory,
+                    env={**os.environ, "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+                         "RUNNER_TEMP": directory, "GITHUB_RUN_ID": "1"},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                logged = calls.read_text(encoding="utf-8")
+                for want in must_call:
+                    self.assertIn(want, logged, f"{name}: {logged}")
+                for unwanted in must_not_call:
+                    self.assertNotIn(unwanted, logged, f"{name}: {logged}")
+
     def test_issue_aggregation_audit_categories_and_noise_filters(self):
         text = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
         script = textwrap.dedent(text.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])

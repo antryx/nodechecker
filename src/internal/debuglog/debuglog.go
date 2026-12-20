@@ -246,7 +246,7 @@ func (s *Sink) WritePanic(recovered any) {
 	}
 	fmt.Fprintf(os.Stderr, "\n[崩溃] 程序发生未预期异常: %s\n", redact.Text(fmt.Sprint(recovered)))
 	if s == nil || !s.opts.Enabled || !s.opts.CapturePanic || s.runDir == "" {
-		fmt.Fprintln(os.Stderr, "[提示] 当前未启用崩溃日志（可用 -crash-log 或 -debug 重新运行以保留完整堆栈）")
+		fmt.Fprintln(os.Stderr, "[提示] 当前未启用崩溃日志（可用 -diagnostics 或 -debug 重新运行以保留完整堆栈）")
 		return
 	}
 	path := filepath.Join(s.runDir, "panic.txt")
