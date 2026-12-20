@@ -19,9 +19,9 @@ func TestDeriveSourceBucket(t *testing.T) {
 			want:  "raw.githubusercontent.com_shaoyouvip_free_all",
 		},
 		{
-			name:  "GitHub raw 同账号同仓库：靠最具体的一段区分",
+			name:  "GitHub raw 同账号同仓库：靠路径末尾那一段区分",
 			group: parser.SourceGroup{Kind: "subscription", Source: "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/cfmem.yaml"},
-			want:  "raw.githubusercontent.com_FreeNodes_cfmem",
+			want:  "raw.githubusercontent.com_Barabama_FreeNodes_cfmem",
 		},
 		{
 			name:  "通用段全部跳过：域名 + 哈希",
