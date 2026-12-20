@@ -7,8 +7,8 @@ func TestAliasForSubscriptionIgnoresCaseAndSpaces(t *testing.T) {
 		"https://Sub.Example.com/link?token=abc": "机场A",
 	}
 	for _, key := range []string{
-		"https://Sub.Example.com/link?token=abc",      // 原文精确匹配
-		"  https://sub.example.com/link?token=abc  ",  // 大小写 + 首尾空白不一致
+		"https://Sub.Example.com/link?token=abc",     // 原文精确匹配
+		"  https://sub.example.com/link?token=abc  ", // 大小写 + 首尾空白不一致
 	} {
 		if got, ok := AliasFor(names, key); !ok || got != "机场A" {
 			t.Fatalf("AliasFor(%q) = %q,%v; want 机场A", key, got, ok)
