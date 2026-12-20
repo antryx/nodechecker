@@ -36,7 +36,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 		noUnlock:    true,
 		noPreflight: true,
 		noRetry:     true,
-		crashLog:    true,
+		diagnostics: true,
 		debug:       true,
 		noProgress:  true,
 		noColor:     true,

@@ -119,8 +119,8 @@ jobs:
             echo "已启用临时配置：debug_keep_mihomo_logs=true, debug_log_max_per_node=1000"
           elif [ "$DIAGNOSTICS" = "true" ]; then
             # 仅启用逐节点诊断日志，不强制打开 Mihomo 内核日志（保持 config.yaml 中 debug_keep_mihomo_logs=false）。
-            EXTRA+=(-crash-log)
-            echo "已启用逐节点诊断（-crash-log），保持 debug_keep_mihomo_logs=false。"
+            EXTRA+=(-diagnostics)
+            echo "已启用逐节点诊断（-diagnostics），保持 debug_keep_mihomo_logs=false。"
           fi
           ./node-checker-linux-amd64 -validate -u "$EFFECTIVE_SUB_URL" -c "$CFG_FILE" -o output/result.csv -no-progress -no-color "${EXTRA[@]}"
           ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c "$CFG_FILE" -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
