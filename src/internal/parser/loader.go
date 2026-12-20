@@ -66,6 +66,47 @@ func (g SourceGroup) Label() string {
 	}
 }
 
+// AliasFor 查 source_names 里的别名：先按原文精确匹配（与原行为一致），
+// 未命中再忽略首尾空白与大小写重试 —— 手抄链接时最常犯的错就是这两处，
+// 而键写错时别名会静默失效、日志目录与 CSV 退化成哈希名，很难看出原因。
+// 只用于订阅链接：本地文件路径在类 Unix 系统上大小写不同就是不同的文件。
+func AliasFor(names map[string]string, keys ...string) (string, bool) {
+	if len(names) == 0 {
+		return "", false
+	}
+	for _, k := range keys {
+		if v, ok := names[k]; ok {
+			return v, true
+		}
+	}
+	for name, v := range names {
+		name = strings.TrimSpace(name)
+		for _, k := range keys {
+			if strings.EqualFold(name, strings.TrimSpace(k)) {
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
+// AliasForPath 查本地文件来源的别名：只忽略键的首尾空白，不忽略大小写 ——
+// 在类 Unix 系统上 Nodes.txt 与 nodes.txt 是两个不同的文件，忽略大小写会张冠李戴。
+func AliasForPath(names map[string]string, path string) (string, bool) {
+	if len(names) == 0 {
+		return "", false
+	}
+	if v, ok := names[path]; ok {
+		return v, true
+	}
+	for name, v := range names {
+		if strings.TrimSpace(name) == path {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 // ParseSources 按「每个订阅链接 / 每个本地文件 / 手动节点」分别解析，保留分组信息，
 // 便于把每个来源单独导出为一份 CSV。返回的分组顺序与配置书写顺序一致。
 func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
@@ -101,11 +142,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				defer subWG.Done()
 				defer func() { <-subSem }()
 				g := SourceGroup{Kind: "subscription", Source: t.url}
-				if alias, ok := cfg.SourceNames[t.url]; ok {
-					g.Alias = alias
-				} else if alias, ok := cfg.SourceNames[t.trimmed]; ok {
-					g.Alias = alias
-				} else if alias, ok := cfg.SourceNames[t.rawURL]; ok {
+				if alias, ok := AliasFor(cfg.SourceNames, t.url, t.trimmed, t.rawURL); ok {
 					g.Alias = alias
 				}
 				budget, cancel := newProviderBudget(cfg)
@@ -113,7 +150,9 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				entries, err := loadFromRemoteURL(t.url, cfg, budget.fetcher(cfg))
 				if err != nil {
 					g.Err = redact.Text(err.Error())
-					subWarns[t.idx] = fmt.Sprintf("订阅 [%s] 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
+					// 不要给 URL 外包方括号/引号：main.go 打印前还会再跑一次 redact.Text，
+					// 紧贴 URL 的标点会被 URL 正则一并匹配、再被 URL() 吃掉，导致后半句丢失。
+					subWarns[t.idx] = fmt.Sprintf("订阅 %s 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
 					subGroups[t.idx] = g
 					return
 				}
@@ -137,10 +176,10 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 			continue
 		}
 		g := SourceGroup{Kind: "file", Source: path}
-		if alias, ok := cfg.SourceNames[path]; ok {
+		if alias, ok := AliasForPath(cfg.SourceNames, path); ok {
 			g.Alias = alias
 		}
-		data, err := readLocalFileLimited(path, maxSubscriptionBytes)
+		data, err := readLocalFileLimited(path, MaxSubscriptionBytes)
 		if err != nil {
 			g.Err = err.Error()
 			warnings = append(warnings, fmt.Sprintf("读取本地文件 [%s] 失败: %v", path, err))
@@ -249,10 +288,12 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		}
 		downloaded++
 		// 先于 ParseContentOrderPreserving 去重，避免重复展开 proxy-providers。
+		// 重复只证明当前两个 UA 看到同一体，不能证明后续 UA 也会相同；
+		// 尤其是 HTML/空/占位响应，必须继续尝试后面的 Chrome 等候选。
 		sum := sha256.Sum256(data)
 		if _, dup := seenHashes[sum]; dup {
-			slog.Debug("订阅内容与此前 UA 完全一致，跳过重复解析与剩余 UA 重试", "previous_ua", prevUA)
-			break
+			slog.Debug("订阅内容与此前 UA 完全一致，跳过重复解析并继续后续 UA", "previous_ua", prevUA)
+			continue
 		}
 		seenHashes[sum] = struct{}{}
 		prevUA = ua
@@ -289,6 +330,10 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 			lastStatus, lastBytes = code, len(data)
 		} else {
 			downloaded++
+			// 兜底先只记「本次响应」的状态；如果它既没产出可用节点、也没给出新原因
+			// （内容与前面 UA 重复 / 0 条 / 全部无效且 invalidEntries 已非空），
+			// 下面会恢复此前更具体的原因，避免泛化成「未从订阅中解析到任何节点」。
+			prevErr, prevStatus, prevBytes := lastErr, lastStatus, lastBytes
 			lastErr = nil
 			lastStatus, lastBytes = code, len(data)
 			sum := sha256.Sum256(data)
@@ -307,6 +352,9 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 						lastErr = fmt.Errorf("未解析出任何有效节点（%d 行均解析失败）", invalid)
 					}
 				}
+			}
+			if lastErr == nil {
+				lastErr, lastStatus, lastBytes = prevErr, prevStatus, prevBytes
 			}
 		}
 	}
@@ -379,8 +427,6 @@ func isNonRetryableSubError(err error) bool {
 
 // MaxSubscriptionBytes 限制远程订阅与本地节点文件的最大读取字节数，防止异常大文件耗尽内存。
 const MaxSubscriptionBytes = 64 * 1024 * 1024
-
-const maxSubscriptionBytes = MaxSubscriptionBytes
 
 func readLocalFileLimited(path string, maxBytes int64) ([]byte, error) {
 	f, err := os.Open(path)
@@ -627,7 +673,7 @@ func fetchWithPolicyBudget(parentCtx context.Context, subURL, ua string, timeout
 	}
 
 	// 限制最大 64MB 防止异常响应耗尽内存；provider 展开时边读边扣共享预算。
-	var reader io.Reader = io.LimitReader(resp.Body, maxSubscriptionBytes+1)
+	var reader io.Reader = io.LimitReader(resp.Body, MaxSubscriptionBytes+1)
 	if totalBytes != nil && byteLimit > 0 {
 		reader = &providerBudgetReader{r: reader, total: totalBytes, limit: byteLimit}
 	}
@@ -635,7 +681,7 @@ func fetchWithPolicyBudget(parentCtx context.Context, subURL, ua string, timeout
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxSubscriptionBytes {
+	if len(data) > MaxSubscriptionBytes {
 		return nil, fmt.Errorf("订阅内容超过 64 MiB 上限")
 	}
 	return data, nil
@@ -664,22 +710,40 @@ func validateFetchURL(raw string) error {
 	return nil
 }
 
-// Reserved and transition networks that IsGlobalUnicast alone does not reject.
+// Reserved, documentation, benchmarking and transition networks that
+// IsGlobalUnicast alone does not reject. Keep this list conservative: a
+// subscription/provider fetch must never be used as a SSRF or privacy bypass.
+// In particular, fec0::/10 (deprecated site-local) is still reported as global
+// unicast by net/netip and must be listed explicitly.
 var subscriptionBlockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
 	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.31.196.0/24"),
+	netip.MustParsePrefix("192.52.193.0/24"),
 	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.175.48.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("198.51.100.0/24"),
 	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("::/128"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("::ffff:0:0/96"),
 	netip.MustParsePrefix("64:ff9b::/96"),
 	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
 	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
 	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2001:10::/28"),
+	netip.MustParsePrefix("2001:20::/28"),
 	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("ff00::/8"),
 }
 
 func isPublicProviderIP(ip netip.Addr) bool {
@@ -997,6 +1061,8 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 	var out []NodeEntry
 	var block, plain bytes.Buffer
 	inBlock := false
+	blockItemIndent := -1
+	blockHasStructuredItem := false
 
 	flushBlock := func() {
 		if block.Len() > 0 {
@@ -1016,6 +1082,8 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			block.Reset()
 		}
 		inBlock = false
+		blockItemIndent = -1
+		blockHasStructuredItem = false
 	}
 
 	flushPlain := func() {
@@ -1048,6 +1116,8 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			flushPlain()
 			flushBlock()
 			inBlock = true
+			blockItemIndent = -1
+			blockHasStructuredItem = false
 			block.Write(line)
 			block.WriteByte('\n')
 			// 流式写法 proxies: [{...}] 单行即完整块
@@ -1057,9 +1127,46 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			return true
 		}
 		if inBlock {
-			if len(trim) == 0 || trim[0] == '#' ||
-				bytes.HasPrefix(line, []byte(" ")) || bytes.HasPrefix(line, []byte("\t")) ||
-				bytes.HasPrefix(line, []byte("- ")) || bytes.Equal(trim, []byte("-")) {
+			indent := 0
+			for indent < len(line) && (line[indent] == ' ' || line[indent] == '\t') {
+				indent++
+			}
+			isList := bytes.Equal(trim, []byte("-")) || bytes.HasPrefix(trim, []byte("- "))
+			isURIListItem := false
+			if isList {
+				content := bytes.TrimSpace(bytes.TrimPrefix(trim, []byte("-")))
+				if idx := bytes.Index(content, []byte("://")); idx > 0 {
+					isURIListItem = isValidSchemePrefix(string(content[:idx]))
+				}
+			}
+
+			shouldFlush := false
+			switch {
+			case len(trim) == 0 || trim[0] == '#':
+				// Blank and comment lines do not change the indentation of the
+				// surrounding YAML block. A following dedented list item will
+				// still flush it below.
+			case blockItemIndent < 0 && isList:
+				blockItemIndent = indent
+				if !isURIListItem {
+					blockHasStructuredItem = true
+				}
+			case blockItemIndent < 0 && indent == 0:
+				// A top-level scalar/key after an empty proxies block belongs
+				// to the plain mixed-content stream.
+				shouldFlush = true
+			case blockItemIndent >= 0 && indent < blockItemIndent:
+				// In particular, a column-0 Markdown '- ss://...' after an
+				// indented proxies item is not another YAML list item.
+				shouldFlush = true
+			case blockItemIndent >= 0 && indent == blockItemIndent && !isList:
+				shouldFlush = true
+			case blockItemIndent >= 0 && indent == blockItemIndent && isURIListItem && blockHasStructuredItem:
+				// Also handle an unindented proxies list followed by Markdown
+				// links, where indentation alone cannot distinguish the rows.
+				shouldFlush = true
+			}
+			if !shouldFlush {
 				block.Write(line)
 				block.WriteByte('\n')
 				return true
@@ -1179,6 +1286,15 @@ func parseClashProxySliceAt(proxies []any, source string, indexOffset int) []Nod
 	out := make([]NodeEntry, 0, len(proxies))
 	for idx, item := range proxies {
 		slotIdx := indexOffset + idx
+		// Some subscriptions put sharing links directly in a YAML proxies
+		// sequence. They are still nodes, not anonymous/unknown rows; parse
+		// them through the same line parser while retaining their slot order.
+		if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+			if parsed, err := parseLinesOrderPreserving([]byte(text), source); err == nil && len(parsed) > 0 {
+				out = append(out, parsed...)
+				continue
+			}
+		}
 		m, ok := item.(map[string]any)
 		if !ok || m == nil {
 			out = append(out, NodeEntry{Source: source, Name: fmt.Sprintf("未命名节点-%d", slotIdx+1), Type: "unknown", ParseError: "节点配置格式不合法"})
@@ -1529,6 +1645,9 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 
 	// 提取 # 后的显式节点名（若有），避免底层转换器篡改同名后缀
 	explicitName := extractURIFragmentName(cleaned)
+	if err := echURIParseError(cleaned); err != nil {
+		return []NodeEntry{brokenURIEntry(explicitName, scheme, source, err.Error())}
+	}
 
 	switch scheme {
 	case "wireguard", "wg":
@@ -1565,23 +1684,8 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 	triedExtra := false
 	if needExtraFirst {
 		triedExtra = true
-		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
-			var res []NodeEntry
-			for _, n := range extraNodes {
-				if scheme == "http" {
-					if _, hasTLS := n["tls"]; !hasTLS {
-						n["tls"] = false
-					}
-				}
-				if NormalizeNode(n) {
-					nameOverride := ""
-					if len(extraNodes) == 1 {
-						nameOverride = explicitName
-					}
-					res = append(res, mapToEntry(n, nameOverride, source))
-				}
-			}
-			if len(res) > 0 {
+		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil {
+			if res := nodesToEntries(extraNodes, scheme, explicitName, source); len(res) > 0 {
 				return res
 			}
 		}
@@ -1592,45 +1696,15 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		if needsMihomoLinkPatchStr(fixed) {
 			patchMihomoNodesFromLinks(stdNodes, []string{fixed})
 		}
-		var res []NodeEntry
-		for _, n := range stdNodes {
-			if scheme == "http" {
-				if _, hasTLS := n["tls"]; !hasTLS {
-					n["tls"] = false
-				}
-			}
-			if NormalizeNode(n) {
-				nameOverride := ""
-				if len(stdNodes) == 1 {
-					nameOverride = explicitName
-				}
-				res = append(res, mapToEntry(n, nameOverride, source))
-			}
-		}
-		if len(res) > 0 {
+		if res := nodesToEntries(stdNodes, scheme, explicitName, source); len(res) > 0 {
 			return res
 		}
 	}
 
 	// 3. 扩展转换兜底（若步骤 1 已尝试过则不重复调用）
 	if !triedExtra {
-		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil && len(extraNodes) > 0 {
-			var res []NodeEntry
-			for _, n := range extraNodes {
-				if scheme == "http" {
-					if _, hasTLS := n["tls"]; !hasTLS {
-						n["tls"] = false
-					}
-				}
-				if NormalizeNode(n) {
-					nameOverride := ""
-					if len(extraNodes) == 1 {
-						nameOverride = explicitName
-					}
-					res = append(res, mapToEntry(n, nameOverride, source))
-				}
-			}
-			if len(res) > 0 {
+		if extraNodes, err := ConvertsV2RayExtra(fixedBytes); err == nil {
+			if res := nodesToEntries(extraNodes, scheme, explicitName, source); len(res) > 0 {
 				return res
 			}
 		}
@@ -1931,9 +2005,49 @@ func mapsToEntries(nodes []map[string]any, source string) []NodeEntry {
 	return out
 }
 
+// nodesToEntries 把内核转换结果统一成 NodeEntry：http 链接补 tls=false、NormalizeNode 过滤，
+// 单节点时把显式名字当成节点名。三条转换兜底（扩展优先 / 标准 / 扩展收尾）共用同一套规则，
+// 避免同一段循环抄三遍后只改到其中一处。
+func nodesToEntries(nodes []map[string]any, scheme, explicitName, source string) []NodeEntry {
+	var res []NodeEntry
+	for _, n := range nodes {
+		if scheme == "http" {
+			if _, hasTLS := n["tls"]; !hasTLS {
+				n["tls"] = false
+			}
+		}
+		// Unsupported ECH options are a row-level parse error, not a reason to
+		// silently drop the slot before NormalizeNode can handle the node.
+		if err := echOptionsMapParseError(n); err != nil {
+			n["_node_checker_parse_error"] = err.Error()
+			res = append(res, mapToEntry(n, explicitName, source))
+			continue
+		}
+		if !NormalizeNode(n) {
+			continue
+		}
+		nameOverride := ""
+		if len(nodes) == 1 {
+			nameOverride = explicitName
+		}
+		res = append(res, mapToEntry(n, nameOverride, source))
+	}
+	return res
+}
+
 func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {
-	if reason, ok := n["_node_checker_parse_error"].(string); ok && reason != "" {
-		return NodeEntry{Source: source, Name: toString(n["name"]), Type: toString(n["type"]), ParseError: reason}
+	reason, _ := n["_node_checker_parse_error"].(string)
+	if reason == "" {
+		if err := echOptionsMapParseError(n); err != nil {
+			reason = err.Error()
+		}
+	}
+	if reason != "" {
+		name := strings.TrimSpace(explicitName)
+		if name == "" {
+			name = strings.TrimSpace(toString(n["name"]))
+		}
+		return NodeEntry{Source: source, Name: name, Type: toString(n["type"]), ParseError: reason}
 	}
 	name := strings.TrimSpace(explicitName)
 	if name != "" {

@@ -19,7 +19,6 @@ import (
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/parser"
 	"github.com/antryx/nodechecker/internal/proxyclient"
-	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 // isLoopbackTestHost keeps the test-only forwarding proxies from becoming an
@@ -558,12 +557,12 @@ func TestParseFailureDoesNotRetry(t *testing.T) {
 
 func TestClassifyAndSanitizeRequestError(t *testing.T) {
 	dnsErr := &url.Error{Op: "Get", URL: "https://cp.cloudflare.com/generate_204", Err: errors.New("secret.node.example:443 connect error: dns resolve failed: couldn't find ip")}
-	if got := classifyRequestError(dnsErr); got != "域名解析失败（DNS 无结果）" {
+	if _, got := classifyRequestError(dnsErr); got != "域名解析失败（DNS 无结果）" {
 		t.Fatalf("dns error = %q", got)
 	}
 
 	statusErr := &url.Error{Op: "Get", URL: "https://cp.cloudflare.com/generate_204", Err: errors.New("146.75.57.238:443 connect error: unexpected status: 503 Service Unavailable")}
-	classified := classifyRequestError(statusErr)
+	_, classified := classifyRequestError(statusErr)
 	if strings.Contains(classified, "cp.cloudflare.com") {
 		t.Fatalf("probe URL should be unwrapped from fallback error: %q", classified)
 	}
@@ -586,33 +585,5 @@ func TestNewRunnerHandlesZeroConcurrency(t *testing.T) {
 	reports := r.RunAll(ctx, []parser.NodeEntry{{Index: 1, Name: "n"}}, nil)
 	if len(reports) != 1 || reports[0].FailureKind != "cancelled" {
 		t.Fatalf("unexpected reports: %+v", reports)
-	}
-}
-
-func TestMergeUnlockResultsBackfillsWeakEntries(t *testing.T) {
-	dst := map[string]unlock.Result{
-		"netflix":     {Status: unlock.StatusUnlocked, Region: "US"},
-		"claude":      {Status: unlock.StatusError, Reason: "challenge"},
-		"ip_native":   {RawValue: "未知"},
-		"ip_anon":     {RawValue: "未核全"},
-		"chatgpt_web": {Status: unlock.StatusLocked},
-	}
-	// 强结论不覆盖；弱结论/缺失项按 src 强结论回填；仍弱的项不写入
-	src := map[string]unlock.Result{
-		"netflix":   {Status: unlock.StatusLocked},
-		"claude":    {Status: unlock.StatusUnlocked, Region: "US"},
-		"ip_native": {RawValue: "原生"},
-		"ip_anon":   {RawValue: "无"},
-		"disney":    {Status: unlock.StatusError},
-	}
-	mergeUnlockResults(dst, src)
-	if dst["netflix"].Status != unlock.StatusUnlocked {
-		t.Fatalf("strong result overwritten: %+v", dst["netflix"])
-	}
-	if dst["claude"].Status != unlock.StatusUnlocked || dst["ip_native"].RawValue != "原生" || dst["ip_anon"].RawValue != "无" {
-		t.Fatalf("expected weak/missing entries to backfill: %+v", dst)
-	}
-	if _, ok := dst["disney"]; ok {
-		t.Fatalf("weak src entry should not be added: %+v", dst["disney"])
 	}
 }

@@ -2,7 +2,6 @@ package exporter
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -100,11 +99,11 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 	}
 
 	res := &SplitResult{OutputDir: outDir}
-	usedNames := map[string]bool{}
-	nextSuffix := map[string]int{}
 	inputIds := collectInputIdentities(groups)
+	// CSV 文件名与诊断日志目录共用同一套桶名，便于「按来源」在两个位置对账。
+	buckets := DeriveSourceBuckets(groups)
 
-	for _, g := range groups {
+	for i, g := range groups {
 		label := g.Label()
 		f := SplitFile{Label: label}
 
@@ -121,35 +120,9 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 			}
 		}
 
-		// 别名优先；未设置别名的订阅只取域名，避免文件名暴露路径或令牌。
-		// 统一先经过 redact.Text，避免已登记敏感值原样进入文件名或终端摘要。
-		fileLabel := label
-		if g.Kind == "subscription" && strings.TrimSpace(g.Alias) == "" {
-			fileLabel = "subscription"
-			if u, err := url.Parse(g.Source); err == nil && u.Hostname() != "" {
-				fileLabel = u.Hostname()
-			}
-		}
-		base := SanitizeSourceName(redact.Text(fileLabel))
-		baseKey := strings.ToLower(base)
-		name := base
-		// Windows 文件名不区分大小写，同时避免 A、A_2、A 的覆盖；按基础名缓存下次序号避免 O(n²)。
-		if usedNames[baseKey] {
-			n := nextSuffix[baseKey]
-			if n < 2 {
-				n = 2
-			}
-			for {
-				candidate := fmt.Sprintf("%s_%d", base, n)
-				n++
-				if !usedNames[strings.ToLower(candidate)] {
-					name = candidate
-					nextSuffix[baseKey] = n
-					break
-				}
-			}
-		}
-		usedNames[strings.ToLower(name)] = true
+		// 文件名沿用桶名（别名优先；未设置别名的订阅取「域名 + 路径片段/哈希」，
+		// 绝不把完整链接、凭据或查询参数写进文件名）。
+		name := buckets[i]
 
 		finalizeName := func(raw string) string {
 			if !hasTemplateExt {
@@ -177,7 +150,24 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 				fileName = filepath.Base(strings.ReplaceAll(templateWithTime, "{source}", name))
 				f.Path = filepath.Join(outDir, finalizeName(fileName))
 			} else {
-				f.Path = filepath.Join(outDir, withDefaultTimestamp(fileName))
+				// -o/csv_file 指定的主干是用户显式的输出合同。单来源直接保留；
+				// 多来源在主干和时间戳之间追加来源桶，避免互撞，而不是把用户主干
+				// 静默替换成桶名。最终仍由 finalizeName 统一处理扩展名和时间戳。
+				rawBase := filepath.Base(rawTemplate)
+				if !hasTemplateExt {
+					// rawTemplate 没有扩展名时，rawBase 本身就是主干。
+				} else {
+					rawBase = strings.TrimSuffix(rawBase, filepath.Ext(rawBase))
+				}
+				if len(groups) > 1 {
+					if strings.Contains(rawBase, "{time}") {
+						rawBase = strings.ReplaceAll(rawBase, "{time}", name+"_{time}")
+					} else {
+						rawBase += "_" + name
+					}
+				}
+				fileName = strings.ReplaceAll(rawBase, "{time}", ts) + ext
+				f.Path = filepath.Join(outDir, finalizeName(fileName))
 			}
 		}
 		if len(filepath.Base(f.Path)) > maxFileNameBytes {

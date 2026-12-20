@@ -189,8 +189,13 @@ func disneyReadBody(resp *http.Response, maxBytes int) ([]byte, bool, error) {
 func disneyChallenge(status int, lower string) bool {
 	is2xx := status >= 200 && status < 300
 	denyStatus := status == http.StatusForbidden || status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable
+	explicitChallengeDocument := strings.Contains(lower, "<title>just a moment") ||
+		strings.Contains(lower, "verify you are human") ||
+		strings.Contains(lower, "access to this page has been denied") ||
+		strings.Contains(lower, "/captcha/challenge") || strings.Contains(lower, "captcha-challenge") ||
+		strings.Contains(lower, "px-captcha")
 	for _, tok := range []string{"px-captcha", "challenges.cloudflare.com", "cf_chl", "/captcha/challenge", "captcha-challenge"} {
-		if strings.Contains(lower, tok) {
+		if strings.Contains(lower, tok) && (!is2xx || len(lower) < 64*1024 || explicitChallengeDocument) {
 			return true
 		}
 	}
@@ -730,6 +735,12 @@ func classifyDisneyAPIFromHTTP(res disneyHTTP, v disneySessionView, parsed bool,
 		p.code = "http_error"
 		return p
 	}
+	//errors与受支持地区同时出现时，二者不能被业务错误直接掩盖。
+	// rate/challenge 等较早分支已优先保留，这里只处理其余响应。
+	if v.HasErrors && v.Supported != nil && *v.Supported {
+		p.code = "conflict"
+		return p
+	}
 	if res.code != "ok" {
 		if v.ErrKind == "bad_request" || res.code == "bad_request" {
 			p.code = "bad_request"
@@ -988,7 +999,7 @@ func probeDisneyLegacy(ctx context.Context, cli *http.Client, key, keySrc, clien
 				}
 				payload, _ := json.Marshal(map[string]any{
 					"operationName": "refreshToken",
-					"query":         "mutation refreshToken($input: RefreshTokenInput!) { refreshToken(refreshToken: $input) { activeSession { sessionId } } }",
+					"query":         "mutation refreshToken($input: RefreshTokenInput!) { refreshToken(refreshToken: $input) { activeSession { sessionId inSupportedLocation location { countryCode } } } }",
 					"variables":     map[string]any{"input": map[string]string{"refreshToken": tok.accessTok}},
 				})
 				gres := disneyDoOnce(ctx, cli, http.MethodPost, disneyBAMBase+"/graph/v1/device/graphql",
@@ -1619,6 +1630,9 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 		case "cf_country":
 			negCC = orFirstCC(negCC, p.cc)
 			denyForbid = true
+			// CloudFront 的国家封锁也必须否决正会话分支；
+			// 不能只进入后续 denyForbid 分支而让 pos 提前解锁。
+			pubDeny = true
 			rank["cf_country"] = 1
 		case "conflict":
 			sawConflict = true
@@ -1720,10 +1734,7 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 		})
 	}
 	if denyUnreliable || (denyForbid && (sawSupportedHint || s.web.supportedMarketHint())) {
-		cc := ""
-		for c := range validCCs {
-			cc = c
-		}
+		cc := onlyCC(validCCs)
 		if cc == "" && s.web.supportedMarketHint() {
 			cc = s.web.cc()
 		}
@@ -1733,10 +1744,7 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 		})
 	}
 	if denyForbid {
-		cc := ""
-		for c := range validCCs {
-			cc = c
-		}
+		cc := onlyCC(validCCs)
 		ev := "Disney+ BAM 接口返回结构化 forbidden-location（未开放地区或被拒出口）"
 		if rank["cf_country"] == 1 {
 			return attach(Result{Status: StatusLocked, Region: cc, Reason: "region_blocked", Evidence: "Disney+ CloudFront 明确按访问国家封锁"})
@@ -1813,4 +1821,17 @@ func orFirstCC(cur, next string) string {
 		return cur
 	}
 	return next
+}
+
+// onlyCC 返回唯一确定的国家码；集合为空返回 ""。
+// 上游在 len(validCCs) > 1 时已按 region_conflict 提前返回，这里仍显式判唯一，
+// 是为了不依赖那个隐式不变量：将来若调整分支顺序，也不会退化成「随机取一个键」。
+func onlyCC(ccs map[string]bool) string {
+	if len(ccs) != 1 {
+		return ""
+	}
+	for c := range ccs {
+		return c
+	}
+	return ""
 }

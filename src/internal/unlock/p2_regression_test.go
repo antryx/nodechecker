@@ -73,22 +73,22 @@ func TestP2EvaluateCleanIPModelWordBoundaries(t *testing.T) {
 		},
 		{
 			name: "Federal Government Agency",
-			prof: &IPProfile{IP: "203.0.113.21", LandingCountry: "US", WHOISCountry: "US", ASOrg: "U.S. Federal Agency", HasIPAPI: true, HasWHOIS: true},
+			prof: &IPProfile{IP: "203.0.113.21", LandingCountry: "US", WHOISCountry: "US", ASOrg: "U.S. Federal Agency", HasIPAPI: true, HasRawHosting: true, HasWHOIS: true},
 			want: TypeGovernment,
 		},
 		{
 			name: "UK gov rDNS",
-			prof: &IPProfile{IP: "203.0.113.22", LandingCountry: "GB", WHOISCountry: "GB", ReverseDNS: "www.cabinet.gov.uk", HasIPAPI: true, HasWHOIS: true},
+			prof: &IPProfile{IP: "203.0.113.22", LandingCountry: "GB", WHOISCountry: "GB", ReverseDNS: "www.cabinet.gov.uk", HasIPAPI: true, HasRawHosting: true, HasWHOIS: true},
 			want: TypeGovernment,
 		},
 		{
 			name: "Oxford ac.uk rDNS",
-			prof: &IPProfile{IP: "203.0.113.23", LandingCountry: "GB", WHOISCountry: "GB", ReverseDNS: "host.ox.ac.uk", HasIPAPI: true, HasWHOIS: true},
+			prof: &IPProfile{IP: "203.0.113.23", LandingCountry: "GB", WHOISCountry: "GB", ReverseDNS: "host.ox.ac.uk", HasIPAPI: true, HasRawHosting: true, HasWHOIS: true},
 			want: TypeEducation,
 		},
 		{
 			name: "MIT edu rDNS",
-			prof: &IPProfile{IP: "203.0.113.24", LandingCountry: "US", WHOISCountry: "US", ReverseDNS: "foo.mit.edu", HasIPAPI: true, HasWHOIS: true},
+			prof: &IPProfile{IP: "203.0.113.24", LandingCountry: "US", WHOISCountry: "US", ReverseDNS: "foo.mit.edu", HasIPAPI: true, HasRawHosting: true, HasWHOIS: true},
 			want: TypeEducation,
 		},
 	}

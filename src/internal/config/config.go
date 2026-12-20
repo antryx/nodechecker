@@ -40,13 +40,17 @@ type Config struct {
 	Advanced  AdvancedConfig  `yaml:"advanced"`
 }
 
-// AdvancedConfig 失败重测、崩溃日志与进度条等高级选项
+// AdvancedConfig 失败重测、诊断日志与进度条等高级选项
 type AdvancedConfig struct {
 	Retry               RetryConfig       `yaml:"retry"`                  // 失败节点自动重测
-	CrashLog            CrashLogConfig    `yaml:"crash_log"`              // 崩溃 / 异常节点日志
+	Logs                LogsConfig        `yaml:"logs"`                   // 诊断日志（崩溃堆栈 + 失败明细；键名与目录名统一为 logs）
 	ProgressBar         ProgressBarConfig `yaml:"progress_bar"`           // 实时进度条
 	DebugLogMaxPerNode  int               `yaml:"debug_log_max_per_node"` // 单个节点日志最多记录的内核日志行数
 	DebugKeepMihomoLogs bool              `yaml:"debug_keep_mihomo_logs"` // 是否保留（并写入日志）Mihomo 内核自身的日志
+	// Debug 是「详细诊断」总开关，等价于命令行的 -debug：开启后展开成
+	// logs.enabled + logs.capture_node_error + debug_keep_mihomo_logs，
+	// 即逐节点链路、内核日志、失败明细一次性打开。想要单项控制就别开它，直接写下面的键。
+	Debug bool `yaml:"debug"`
 }
 
 // RetryConfig 失败节点自动重测配置
@@ -57,10 +61,19 @@ type RetryConfig struct {
 	MaxAttempts    int  `yaml:"max_attempts"`     // 单个节点总尝试次数上限（含首次，建议 2）
 }
 
-// CrashLogConfig 崩溃日志配置
-type CrashLogConfig struct {
+// DefaultLogDir 是诊断日志的默认根目录名。
+// 目录里是「一条来源一个子目录、每次运行一个时间戳子目录」的运行日志
+// （README.md / env.txt / failed-nodes.log / node-traces/ / panic.txt），
+// 因此叫 logs 而不是 crash-logs：绝大多数时候这里根本没有崩溃。
+const DefaultLogDir = "logs"
+
+// LogsConfig 诊断日志配置（目录名与键名都叫 logs）
+//
+// 历史包袱：这个键曾叫 crash_log，但目录里绝大多数时候并没有崩溃，装的是运行日志
+// （README.md / env.txt / failed-nodes.log / node-traces/），因此按内容改名为 logs。
+type LogsConfig struct {
 	Enabled          bool   `yaml:"enabled"`            // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
-	Dir              string `yaml:"dir"`                // 日志目录（默认 crash-logs）
+	Dir              string `yaml:"dir"`                // 日志目录（默认 logs，见 DefaultLogDir）
 	CapturePanic     bool   `yaml:"capture_panic"`      // 捕获未预期 panic 并写盘（便于反馈问题）
 	CaptureNodeError bool   `yaml:"capture_node_error"` // 记录失败节点的原因汇总到 failed-nodes.log
 }
@@ -172,12 +185,7 @@ func DefaultConfig() *Config {
 			NodeTimeoutSec:  180,
 			EnableIPv6:      false,
 			Preflight:       true,
-			DNSServers: []string{
-				"223.5.5.5",
-				"119.29.29.29",
-				"1.1.1.1",
-				"8.8.8.8",
-			},
+			DNSServers:      DefaultDNSServers(),
 		},
 		Latency: LatencyConfig{
 			Enabled:          true,
@@ -225,9 +233,9 @@ func DefaultConfig() *Config {
 				RetryZeroSpeed: true,
 				MaxAttempts:    2,
 			},
-			CrashLog: CrashLogConfig{
+			Logs: LogsConfig{
 				Enabled:          false,
-				Dir:              "crash-logs",
+				Dir:              DefaultLogDir,
 				CapturePanic:     true,
 				CaptureNodeError: true,
 			},
@@ -265,6 +273,30 @@ const MaxSpeedDownloadMB = int(math.MaxInt64 / (1024 * 1024))
 
 // MaxSpeedStreams 是单节点并发测速流的硬上限，防止异常配置创建海量协程。
 const MaxSpeedStreams = 64
+
+// MaxLatencyTimeoutMS 是 latency.timeout_ms 换算为 time.Duration 前的安全上限。
+// 运行时也会夹紧，直接构造 Runner 的调用方不会把 MaxInt 回绕成负超时。
+const MaxLatencyTimeoutMS = int(math.MaxInt64 / int64(time.Millisecond))
+
+// MaxLatencyPingCount 是每次节点检测的 RTT 采样硬上限。普通配置仍只 warnings
+// 100 次以上，但异常值不能触发巨大 slice 分配或无限采样。
+const MaxLatencyPingCount = 1000
+
+// MaxTotalSpeedLimitMBps 保证 MB/s → 字节/秒以及容量换算都不溢出 int64，
+// 同时留在 juju/ratelimit 可构造的有限速率范围内。
+const MaxTotalSpeedLimitMBps = float64(math.MaxInt64/5) / (1024 * 1024)
+
+// LatencyTimeoutDuration 安全地把毫秒配置换算为 Duration。无效的超大值先
+// 夹紧到可表示的最大Duration；配置校验会同时报错，运行时不允许回绕。
+func LatencyTimeoutDuration(timeoutMS int) time.Duration {
+	if timeoutMS <= 0 {
+		return 0
+	}
+	if timeoutMS > MaxLatencyTimeoutMS {
+		timeoutMS = MaxLatencyTimeoutMS
+	}
+	return time.Duration(timeoutMS) * time.Millisecond
+}
 
 // DefaultDNSServers 返回默认上游 DNS 列表的独立副本，供 Mihomo 与预检共用。
 func DefaultDNSServers() []string {
@@ -378,12 +410,25 @@ func (c *Config) Normalize() {
 	if c.Advanced.Retry.MaxAttempts > 3 {
 		c.Advanced.Retry.MaxAttempts = 3
 	}
-	if strings.TrimSpace(c.Advanced.CrashLog.Dir) == "" {
-		c.Advanced.CrashLog.Dir = "crash-logs"
+	if strings.TrimSpace(c.Advanced.Logs.Dir) == "" {
+		c.Advanced.Logs.Dir = DefaultLogDir
 	}
 	if c.Advanced.DebugLogMaxPerNode <= 0 {
 		c.Advanced.DebugLogMaxPerNode = 200
 	}
+	c.ApplyDebugBundle()
+}
+
+// ApplyDebugBundle 把 Advanced.Debug 展开成三个具体开关（幂等）。
+// 命令行 -debug 与配置文件 advanced.debug 走同一个展开点，避免两处各写一遍后漂移。
+func (c *Config) ApplyDebugBundle() {
+	if !c.Advanced.Debug {
+		return
+	}
+	c.Advanced.Logs.Enabled = true
+	c.Advanced.Logs.CapturePanic = true
+	c.Advanced.Logs.CaptureNodeError = true
+	c.Advanced.DebugKeepMihomoLogs = true
 }
 
 // CleanSplitSubdir 校验并归一化 output.split_subdir，只允许相对于 csv_file 所在目录的安全子目录。

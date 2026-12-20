@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -28,7 +29,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.20.2 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.21.0 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files       []string
@@ -53,6 +54,29 @@ func nodeBudgetText(sec int) string {
 		return "不限制"
 	}
 	return fmt.Sprintf("%ds", sec)
+}
+
+// speedTestRuntimeBoundsError 把正常运行与 -validate 共用的安全边界落到
+// 同一处常量上。直接运行也不能静默夹紧后继续，否则展示值与实际预算会不一致。
+func speedTestRuntimeBoundsError(cfg *config.Config) error {
+	s := cfg.SpeedTest
+	if math.IsNaN(s.TotalSpeedLimitMBps) || math.IsInf(s.TotalSpeedLimitMBps, 0) ||
+		s.TotalSpeedLimitMBps < 0 || s.TotalSpeedLimitMBps > config.MaxTotalSpeedLimitMBps {
+		return fmt.Errorf("speedtest.total_speed_limit_mbps 必须是有限的非负数值，且不得超出安全上限")
+	}
+	if !s.Enabled {
+		return nil
+	}
+	if s.DownloadMB > config.MaxSpeedDownloadMB {
+		return fmt.Errorf("speedtest.download_mb (%d) 超出 64 位字节上限（最大 %d MB）", s.DownloadMB, config.MaxSpeedDownloadMB)
+	}
+	if s.TimeoutSec > config.MaxSpeedTimeoutSec {
+		return fmt.Errorf("speedtest.timeout_sec (%d) 超出 64 位时长上限（最大 %d 秒）", s.TimeoutSec, config.MaxSpeedTimeoutSec)
+	}
+	if s.Streams > config.MaxSpeedStreams {
+		return fmt.Errorf("speedtest.streams (%d) 超出安全上限（最大 %d）", s.Streams, config.MaxSpeedStreams)
+	}
+	return nil
 }
 
 func main() {
@@ -90,7 +114,7 @@ func main() {
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
-	flag.BoolVar(&crashLog, "crash-log", false, "强制启用崩溃日志（也可在 config.yaml 的 advanced.crash_log.enabled 开启）")
+	flag.BoolVar(&crashLog, "crash-log", false, "启用诊断日志（崩溃堆栈 + 失败明细；不含逐节点链路，后者用 -debug；也可在 config.yaml 的 advanced.logs.enabled 开启）")
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
@@ -188,19 +212,30 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[错误] unlock.retries (%d) 超出安全退避范围（最大 %d）\n", cfg.Unlock.Retries, config.MaxUnlockRetries)
 		os.Exit(1)
 	}
+	if cfg.Latency.TimeoutMS > config.MaxLatencyTimeoutMS {
+		fmt.Fprintf(os.Stderr, "[错误] latency.timeout_ms (%d) 超出安全上限（最大 %d ms）\n", cfg.Latency.TimeoutMS, config.MaxLatencyTimeoutMS)
+		os.Exit(1)
+	}
+	if cfg.Latency.PingCount > config.MaxLatencyPingCount {
+		fmt.Fprintf(os.Stderr, "[错误] latency.ping_count (%d) 超出安全上限（最大 %d）\n", cfg.Latency.PingCount, config.MaxLatencyPingCount)
+		os.Exit(1)
+	}
+	if err := speedTestRuntimeBoundsError(cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "[错误] %v\n", err)
+		os.Exit(1)
+	}
 	redact.SetSubscriptionSecrets(append(append([]string(nil), cfg.Inputs.Subscriptions...), cfg.Inputs.SubProxy))
 
-	// 崩溃日志：panic 先落盘再继续抛出，绝不吞异常
+	// 诊断日志：panic 先落盘再继续抛出，绝不吞异常
 	sink, sinkErr := debuglog.Init(debuglog.Options{
-		Enabled:      cfg.Advanced.CrashLog.Enabled,
-		Dir:          cfg.Advanced.CrashLog.Dir,
-		CapturePanic: cfg.Advanced.CrashLog.CapturePanic,
+		Enabled:      cfg.Advanced.Logs.Enabled,
+		Dir:          cfg.Advanced.Logs.Dir,
+		CapturePanic: cfg.Advanced.Logs.CapturePanic,
 		MaxLogLines:  cfg.Advanced.DebugLogMaxPerNode,
-		Prefix:       "运行",
 		Version:      AppVersion,
 	})
 	if sinkErr != nil {
-		fmt.Fprintf(os.Stderr, "[警告] 崩溃日志初始化失败（不影响检测）: %v\n", sinkErr)
+		fmt.Fprintf(os.Stderr, "[警告] 诊断日志初始化失败（不影响检测）: %v\n", sinkErr)
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -226,16 +261,18 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[警告] %s\n", redact.Text(w))
 	}
 
-	// 每个来源独立保存节点日志；启动阶段 panic 和总览仍保存在运行目录。
+	// 每个来源独立保存节点日志（logs/<来源桶>/<本次时间>/）；启动阶段 panic 和运行摘要
+	// 仍在 logs/_runs/<本次时间>/。
 	var sourceSinks []*debuglog.Sink
 	if sink.Enabled() {
 		sourceSinks = make([]*debuglog.Sink, len(groups))
+		buckets := exporter.DeriveSourceBuckets(groups)
 		for i, g := range groups {
 			indices := make([]int, 0, len(g.Entries))
 			for _, entry := range g.Entries {
 				indices = append(indices, entry.Index)
 			}
-			child, err := sink.AddSource(sourceLogName(g), indices)
+			child, err := sink.AddSource(buckets[i], indices)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "[警告] 创建来源日志目录失败，改存运行目录: %v\n", err)
 			}
@@ -266,7 +303,7 @@ func main() {
 			resolvedPlatforms[def.ID] = struct{}{}
 		}
 	}
-	fmt.Printf("[就绪] 共载入 %d 个节点（严格 1:1 模式：不去重、不丢弃，原样输出 %d 行）\n", len(entries), len(entries))
+	fmt.Printf("[就绪] 共载入 %d 个节点（严格 1:1 模式：保留行位、不丢弃，相同配置可复用检测结果，原样输出 %d 行）\n", len(entries), len(entries))
 	if len(groups) > 1 {
 		for i, g := range groups {
 			status := fmt.Sprintf("%d 个节点", len(g.Entries))
@@ -296,20 +333,20 @@ func main() {
 			features = append(features, "失败重测(仅1次尝试)")
 		}
 	}
-	if cfg.Advanced.CrashLog.Enabled {
-		features = append(features, "崩溃日志")
+	if cfg.Advanced.Logs.Enabled {
+		features = append(features, "诊断日志")
 	}
 	if cfg.Advanced.ProgressBar.Enabled {
 		features = append(features, "实时进度条")
 	}
-	if debugMode {
-		features = append(features, "详细诊断(-debug)")
+	if cfg.Advanced.Debug {
+		features = append(features, "详细诊断")
 	}
 	if len(features) > 0 {
 		fmt.Printf("[增强] %s\n", strings.Join(features, " | "))
 	}
 	if sink.Enabled() {
-		fmt.Printf("[日志] 崩溃 / 诊断日志目录: %s\n", sink.RunDir())
+		fmt.Printf("[日志] 诊断日志目录: %s\n", sink.RunDir())
 	}
 	fmt.Println()
 
@@ -317,9 +354,9 @@ func main() {
 	defer stopSig()
 
 	runner := tester.NewRunner(cfg)
-	runner.SetDiagnostics(sink, debugMode || sink.Enabled())
+	runner.SetDiagnostics(sink, cfg.Advanced.Debug)
 	// 仅在显式 -debug 且开启 debug_keep_mihomo_logs 时采集 Mihomo 进程级内核日志
-	runner.SetKernelLogCapture(debugMode && cfg.Advanced.DebugKeepMihomoLogs)
+	runner.SetKernelLogCapture(cfg.Advanced.Debug && cfg.Advanced.DebugKeepMihomoLogs)
 
 	// 服务器域名可达性预检：在 Mihomo 全局解析器就绪之后、任何节点拨号之前，
 	// 把各域名解析出的可达 IP 钉进全局 hosts，避免随机解析到被封锁的 IP 而误判节点不可用。
@@ -360,6 +397,9 @@ func main() {
 			retryMark += " [预算截断]"
 		}
 		if rep.Alive {
+			if rep.SpeedFailed {
+				retryMark += " [测速失败]"
+			}
 			p95 := "-"
 			if rep.P95Samples >= 20 {
 				p95 = fmt.Sprintf("%.0f", rep.P95Ms)
@@ -398,8 +438,10 @@ func main() {
 	wasCancelled := ctx.Err() != nil
 	printRunSummaryWithOptions(reports, time.Since(runStart), cfg.SpeedTest.Enabled)
 
-	// 大量失败节点时集中落盘一份明细，方便反馈与自查
-	if sink.Enabled() && cfg.Advanced.CrashLog.CaptureNodeError {
+	// 大量失败节点时集中落盘一份明细，方便反馈与自查。
+	// 每个失败行会同时写进「根目录 failed-nodes.log（全量总览）」和「所属来源目录 failed-nodes.log（分源视图）」，
+	// 内容重复是有意的：前者一次看全，后者配合该来源的 node-traces/ 定位问题 —— 这不是重复写入的 bug。
+	if sink.Enabled() && cfg.Advanced.Logs.CaptureNodeError {
 		var failedLines []string
 		// 按来源攒批后每来源只打开一次日志文件，避免逐节点开关文件。
 		failedBySource := make(map[*debuglog.Sink][]string)
@@ -431,7 +473,7 @@ func main() {
 		}
 	}
 
-	printTraceSelfCheck(sink, entries, debugMode)
+	printTraceSelfCheck(sink, entries, cfg.Advanced.Debug)
 	if n := runner.ReusedRowCount(); n > 0 {
 		fmt.Printf("[提示] 其中 %d 行与前面的节点配置完全相同（仅名字不同），已复用同一次检测结果、未重复拨号\n", n)
 	}
@@ -439,13 +481,13 @@ func main() {
 	splitRes, splitErr := exporter.WriteSplitBySource(cfg, groups, reports)
 	if splitErr != nil {
 		exporter.PrintSplitSummary(splitRes)
-		closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+		closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, cfg.Advanced.Debug)
 		// 文案与真实原因对齐：写盘失败 / 全部来源都没有节点，才是整轮失败
 		fmt.Fprintf(os.Stderr, "\n[错误] 按订阅源拆分导出失败: %v\n", splitErr)
 		os.Exit(1)
 	}
 	exporter.PrintSplitSummary(splitRes)
-	closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, debugMode)
+	closeDebugLogs(sink, sourceSinks, groups, reports, splitRes, cfg.Advanced.Debug)
 	if wasCancelled {
 		fmt.Fprintln(os.Stderr, "\n[已中止] 收到中断信号，已保存已完成的结果与日志，但整轮检测未完成。")
 		os.Exit(1)
@@ -538,7 +580,7 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 		}
 		summary.Dead = summary.Total - summary.Alive - summary.Cancelled
 		if err := child.Close(summary); err != nil {
-			fmt.Fprintf(os.Stderr, "[警告] 写入来源日志索引失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "[警告] 写入来源日志摘要失败: %v\n", err)
 		}
 		fmt.Printf("[日志] 来源日志: %s\n", child.RunDir())
 	}
@@ -548,48 +590,49 @@ func closeDebugLogs(sink *debuglog.Sink, sourceSinks []*debuglog.Sink, groups []
 	fmt.Printf("[日志] 本次运行日志已写入: %s\n", sink.RunDir())
 }
 
+// deadReasonBucket 把一次失败归到「失败分布」里的展示分类。
+// 分类来自 tester 产出的稳定枚举，这里只做枚举 → 标签的映射：
+// 不再对中文文案做子串匹配（旧实现按 contains("超时") 先命中，导致 QUIC 分支永远不可达）。
 func deadReasonBucket(r tester.NodeReport) string {
-	if r.FailureKind == "parse" {
+	switch r.FailureKind {
+	case "parse":
 		return "解析失败"
-	}
-	if r.FailureKind == "budget" {
+	case "budget":
 		return "预算耗尽"
-	}
-	if r.FailureKind == "cancelled" {
+	case "cancelled":
 		return "已取消"
 	}
-	msg := r.ErrorMsg
-	switch {
-	case strings.Contains(msg, "认证失败"):
+	switch r.FailureReason {
+	case tester.ReasonAuth:
 		return "认证失败"
-	case strings.Contains(msg, "超时"):
+	case tester.ReasonTimeout:
 		return "超时"
-	case strings.Contains(msg, "DNS") || strings.Contains(msg, "域名解析"):
+	case tester.ReasonDNS:
 		return "DNS无结果"
-	case strings.Contains(msg, "TLS") || strings.Contains(msg, "握手"):
+	case tester.ReasonTLS:
 		return "握手/TLS"
-	case strings.Contains(msg, "被拒绝"):
+	case tester.ReasonRefused:
 		return "连接拒绝"
-	case strings.Contains(msg, "重置"):
+	case tester.ReasonReset:
 		return "连接重置"
-	case strings.Contains(msg, "提前关闭"):
+	case tester.ReasonClosed:
 		return "提前关闭"
-	case strings.Contains(msg, "QUIC"):
+	case tester.ReasonQUIC:
 		return "QUIC失败"
-	default:
-		return "其他"
+	case tester.ReasonIPv6Disabled:
+		return "IPv6禁用"
 	}
+	return "其他"
 }
 
-func printRunSummary(reports []tester.NodeReport, elapsed time.Duration) {
-	printRunSummaryWithOptions(reports, elapsed, true)
-}
+// maxDeadBuckets 是「失败分布」里逐项列出的分类上限，其余合并成「其余 N」。
+const maxDeadBuckets = 4
 
 func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Duration, speedEnabled bool) {
 	if len(reports) == 0 {
 		return
 	}
-	alive, bwPos, zeroAlive, retried, truncated, cancelled := 0, 0, 0, 0, 0, 0
+	alive, bwPos, zeroAlive, speedFailed, retried, truncated, cancelled := 0, 0, 0, 0, 0, 0, 0
 	deadBuckets := make(map[string]int)
 	for _, r := range reports {
 		if r.Retried {
@@ -600,6 +643,9 @@ func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Durati
 		}
 		if r.Alive {
 			alive++
+			if r.SpeedFailed {
+				speedFailed++
+			}
 			if r.BandwidthMBps > 0 {
 				bwPos++
 			} else {
@@ -615,7 +661,11 @@ func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Durati
 	}
 	dead := len(reports) - alive - cancelled
 	if speedEnabled {
-		fmt.Printf("[汇总] 共 %d 行：存活 %d（带宽>0 %d，零带宽 %d）、不可达 %d、重测 %d", len(reports), alive, bwPos, zeroAlive, dead, retried)
+		fmt.Printf("[汇总] 共 %d 行：存活 %d（带宽>0 %d，零带宽 %d", len(reports), alive, bwPos, zeroAlive)
+		if speedFailed > 0 {
+			fmt.Printf("，测速失败 %d", speedFailed)
+		}
+		fmt.Printf("）、不可达 %d、重测 %d", dead, retried)
 	} else {
 		fmt.Printf("[汇总] 共 %d 行：存活 %d（未测速）、不可达 %d、重测 %d", len(reports), alive, dead, retried)
 	}
@@ -641,37 +691,19 @@ func printRunSummaryWithOptions(reports []tester.NodeReport, elapsed time.Durati
 			}
 			return strings.Compare(a.k, b.k)
 		})
-		parts := make([]string, 0, min(5, len(items)))
-		for i := 0; i < len(items) && i < 4; i++ {
+		parts := make([]string, 0, min(maxDeadBuckets, len(items)))
+		for i := 0; i < len(items) && i < maxDeadBuckets; i++ {
 			parts = append(parts, fmt.Sprintf("%s %d", items[i].k, items[i].v))
 		}
-		if len(items) > 4 {
+		if len(items) > maxDeadBuckets {
 			rest := 0
-			for _, it := range items[4:] {
+			for _, it := range items[maxDeadBuckets:] {
 				rest += it.v
 			}
 			parts = append(parts, fmt.Sprintf("其余 %d", rest))
 		}
 		fmt.Printf("[失败分布] %s\n", strings.Join(parts, " / "))
 	}
-}
-
-// sourceLogName 优先使用显式别名（经脱敏与文件名清理）；未设置别名时不使用订阅路径、凭据或查询参数，也不把手动节点内容写进目录名。
-func sourceLogName(g parser.SourceGroup) string {
-	if alias := strings.TrimSpace(g.Alias); alias != "" {
-		return exporter.SanitizeSourceName(redact.Text(alias))
-	}
-	label := "手动节点"
-	switch g.Kind {
-	case "subscription":
-		label = "订阅"
-		if u, err := url.Parse(g.Source); err == nil && u.Hostname() != "" {
-			label = u.Hostname()
-		}
-	case "file":
-		label = filepath.Base(g.Source)
-	}
-	return exporter.SanitizeSourceName(label)
 }
 
 // printValidation 以表格形式输出配置校验结果
@@ -778,12 +810,12 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 		cfg.Advanced.Retry.Enabled = false
 	}
 	if opts.crashLog {
-		cfg.Advanced.CrashLog.Enabled = true
+		cfg.Advanced.Logs.Enabled = true
+		cfg.Advanced.Logs.CapturePanic = true
+		cfg.Advanced.Logs.CaptureNodeError = true
 	}
 	if opts.debug {
-		cfg.Advanced.CrashLog.Enabled = true
-		cfg.Advanced.CrashLog.CaptureNodeError = true
-		cfg.Advanced.DebugKeepMihomoLogs = true
+		cfg.Advanced.Debug = true
 	}
 	if opts.noProgress {
 		cfg.Advanced.ProgressBar.Enabled = false
@@ -794,6 +826,8 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.noPreflight {
 		cfg.Network.Preflight = false
 	}
+	// -debug 与 advanced.debug 共用同一个展开点：三个具体开关只在这里定义一次。
+	cfg.ApplyDebugBundle()
 }
 
 func collectCLIURLs(args []string) []string {

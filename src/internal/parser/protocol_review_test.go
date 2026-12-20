@@ -44,8 +44,11 @@ func TestECHConfigAndSingBoxPorts(t *testing.T) {
 	if got := parseECHParam(encoded); got["config"] != encoded {
 		t.Fatalf("static ECH lost: %v", got)
 	}
-	if got := parseECHParam("ech.example+https://dns.example/dns-query"); got["query-server-name"] != "ech.example" {
-		t.Fatalf("DNS ECH: %v", got)
+	if got := parseECHParam("ech.example+https://dns.example/dns-query"); got != nil {
+		t.Fatalf("unsupported DNS resolver must not silently fall back: %v", got)
+	}
+	if _, err := parseECHParamChecked("ech.example+https://dns.example/dns-query"); err == nil {
+		t.Fatal("DNS ECH resolver must return an explicit unsupported-format error")
 	}
 	pemText := pem.EncodeToMemory(&pem.Block{Type: "ECH CONFIGS", Bytes: list})
 	lines := strings.Split(strings.TrimSpace(string(pemText)), "\n")

@@ -352,7 +352,7 @@ func TestB3ClassifyRequestErrorStripsURLs(t *testing.T) {
 		URL: "https://example.invalid/timeout?auth=1&tls=2",
 		Err: errors.New("GET https://example.invalid/timeout?auth=1&tls=2 returned unexpected status 418"),
 	}
-	got := classifyRequestError(err)
+	_, got := classifyRequestError(err)
 	for _, bad := range []string{"超时", "认证", "TLS", "证书"} {
 		if strings.Contains(got, bad) {
 			t.Fatalf("URL keywords leaked into error classification: %q", got)
@@ -387,17 +387,17 @@ func TestB3DetectLandingGeoValidatesIPAndISO2(t *testing.T) {
 	}
 }
 
-func TestB3CutUnlockResultsPreservesTimeoutReason(t *testing.T) {
+func TestB3CutUnlockResultsMarksTimeoutAsSkippedAfterBudgetCut(t *testing.T) {
 	unlocks := map[string]unlock.Result{
 		"real_timeout": {PlatformID: "real_timeout", Status: unlock.StatusError, Reason: "timeout", Err: context.DeadlineExceeded},
 		"budget_cut":   {PlatformID: "budget_cut", Status: unlock.StatusError, Reason: "", Err: context.DeadlineExceeded},
 	}
 	cutUnlockResults(unlocks)
-	if unlocks["real_timeout"].Status != unlock.StatusError || unlocks["real_timeout"].Reason != "timeout" {
-		t.Fatalf("real platform timeout overwritten: %+v", unlocks["real_timeout"])
-	}
-	if unlocks["budget_cut"].Status != unlock.StatusSkipped {
-		t.Fatalf("budget-cut entry should be marked skipped: %+v", unlocks["budget_cut"])
+	for _, id := range []string{"real_timeout", "budget_cut"} {
+		got := unlocks[id]
+		if got.Status != unlock.StatusSkipped || got.Note != nodeBudgetCutNote {
+			t.Fatalf("budget-cut entry %s should be marked skipped: %+v", id, got)
+		}
 	}
 }
 

@@ -106,16 +106,16 @@ inputs:
 		}
 	})
 
-	t.Run("CON14_colon_crash_log_dir_non_windows_warns", func(t *testing.T) {
+	t.Run("CON14_colon_logs_dir_non_windows_warns", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("non-Windows behavior test")
 		}
 		cfg := config.DefaultConfig()
-		cfg.Advanced.CrashLog.Enabled = true
-		cfg.Advanced.CrashLog.Dir = "logs/run:01"
+		cfg.Advanced.Logs.Enabled = true
+		cfg.Advanced.Logs.Dir = "logs/run:01"
 		res := &Result{}
 		checkAdvanced(res, cfg)
-		is := findIssue(res.Issues, "advanced.crash_log.dir")
+		is := findIssue(res.Issues, "advanced.logs.dir")
 		if is == nil || is.Level != LevelWarn {
 			t.Fatalf("expected LevelWarn on non-Windows for colon dir, got %+v", is)
 		}

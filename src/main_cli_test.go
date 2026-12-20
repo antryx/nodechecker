@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/antryx/nodechecker/internal/config"
@@ -60,7 +61,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 	if cfg.Network.Preflight {
 		t.Error("-no-preflight should disable the server preflight")
 	}
-	if cfg.Advanced.Retry.Enabled || !cfg.Advanced.CrashLog.Enabled || !cfg.Advanced.CrashLog.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
+	if cfg.Advanced.Retry.Enabled || !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
 		t.Errorf("retry/crash/debug overrides not applied: %+v", cfg.Advanced)
 	}
 	if cfg.Advanced.ProgressBar.Enabled || cfg.Advanced.ProgressBar.UseColor {
@@ -93,6 +94,49 @@ func TestApplyCLIOverrides(t *testing.T) {
 	}
 	if want := []string{"netflix"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms with -no-unlock = %#v, want %#v", cfg.Unlock.Platforms, want)
+	}
+}
+
+func TestSpeedTestRuntimeBoundsRejectUnsafeValues(t *testing.T) {
+	maxInt := int(^uint(0) >> 1)
+	cases := []struct {
+		name   string
+		mutate func(*config.Config)
+		field  string
+	}{
+		{name: "download bytes", mutate: func(c *config.Config) { c.SpeedTest.DownloadMB = maxInt }, field: "speedtest.download_mb"},
+		{name: "duration", mutate: func(c *config.Config) { c.SpeedTest.TimeoutSec = maxInt }, field: "speedtest.timeout_sec"},
+		{name: "stream allocation", mutate: func(c *config.Config) { c.SpeedTest.Streams = config.MaxSpeedStreams + 1 }, field: "speedtest.streams"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			tc.mutate(cfg)
+			err := speedTestRuntimeBoundsError(cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Fatalf("unsafe speed config was not rejected for %s: %v", tc.field, err)
+			}
+		})
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.SpeedTest.Enabled = false
+	cfg.SpeedTest.DownloadMB = maxInt
+	cfg.SpeedTest.TimeoutSec = maxInt
+	cfg.SpeedTest.Streams = maxInt
+	if err := speedTestRuntimeBoundsError(cfg); err != nil {
+		t.Fatalf("disabled speed test should not execute unsafe speed settings: %v", err)
+	}
+}
+
+func TestCrashLogOverridesEnablePanicAndFailureCapture(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Advanced.Logs.Enabled = false
+	cfg.Advanced.Logs.CapturePanic = false
+	cfg.Advanced.Logs.CaptureNodeError = false
+	applyCLIOverrides(cfg, cliOverrides{crashLog: true, nodeTimeout: -1})
+	if !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError {
+		t.Fatalf("-crash-log must enable panic and failed-node capture: %+v", cfg.Advanced.Logs)
 	}
 }
 

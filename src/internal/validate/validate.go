@@ -6,6 +6,7 @@ package validate
 import (
 	"fmt"
 	"io"
+	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -163,7 +164,8 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		fmt.Sprintf("解锁检测：%s（实际生效 %d 项）", onOff(cfg.Unlock.Enabled), activePlatformCount(cfg)),
 		fmt.Sprintf("带宽测速：%s（每次尝试单地址预算 %d MB，换源与重测另计）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
 		fmt.Sprintf("失败自动重测：%s（最多 %d 次尝试）", onOff(cfg.Advanced.Retry.Enabled), max(cfg.Advanced.Retry.MaxAttempts, 1)),
-		fmt.Sprintf("崩溃日志：%s（目录 %s）", onOff(cfg.Advanced.CrashLog.Enabled), cfg.Advanced.CrashLog.Dir),
+		fmt.Sprintf("诊断日志：%s（目录 %s）", onOff(cfg.Advanced.Logs.Enabled), cfg.Advanced.Logs.Dir),
+		fmt.Sprintf("详细诊断：%s（逐节点链路 / 内核日志）", onOff(cfg.Advanced.Debug)),
 		"导出模式：始终按来源拆分为独立 CSV",
 	)
 	return res
@@ -207,6 +209,8 @@ func checkInputs(res *Result, cfg *config.Config) {
 	}
 
 	seen := map[string]int{}
+	hostSubs := map[string][]int{}
+	var hostOrder []string
 	providedSources := 0
 	usableSources := 0
 	for _, raw := range in.ManualNodes {
@@ -244,6 +248,16 @@ func checkInputs(res *Result, cfg *config.Config) {
 		} else {
 			usableSources++
 		}
+		if _, hasAlias := parser.AliasFor(in.SourceNames, u); !hasAlias {
+			// 诊断日志与分源 CSV 都以「来源桶名」分目录；同主机多条订阅只能靠路径片段
+			// 或短哈希区分。这里只给建议，不影响运行。
+			if h := parsed.Hostname(); h != "" {
+				if _, ok := hostSubs[h]; !ok {
+					hostOrder = append(hostOrder, h)
+				}
+				hostSubs[h] = append(hostSubs[h], i)
+			}
+		}
 		if n, dup := seen[u]; dup {
 			res.add(LevelWarn, field, fmt.Sprintf("与第 %d 个订阅完全相同（会重复拉取并保留来源行；相同节点配置可复用同一次检测）", n+1),
 				"1:1 模式下程序保留全部来源行；若确是笔误请删除")
@@ -254,6 +268,18 @@ func checkInputs(res *Result, cfg *config.Config) {
 		if strings.Contains(pathQuery, "token=") &&
 			(strings.Contains(pathQuery, "token=xxx") || strings.Contains(pathQuery, "your_token")) {
 			res.add(LevelWarn, field, "订阅链接里仍是示例占位 token", "把 YOUR_TOKEN 换成机场给你的真实 token")
+		}
+	}
+
+	for _, h := range hostOrder {
+		if idxs := hostSubs[h]; len(idxs) > 1 {
+			fields := make([]string, len(idxs))
+			for k, idx := range idxs {
+				fields[k] = fmt.Sprintf("inputs.subscriptions[%d]", idx)
+			}
+			res.add(LevelInfo, strings.Join(fields, ", "),
+				fmt.Sprintf("%d 条订阅同属主机 %s 且都未配别名：日志目录（logs/<来源名>/）与分源 CSV 只能靠路径片段或 4 位哈希区分", len(idxs), h),
+				"在 inputs.source_names 为它们各配一个易读别名（键写订阅链接原文，值写别名），目录与文件名会直接用别名")
 		}
 	}
 
@@ -372,7 +398,10 @@ func checkLatency(res *Result, cfg *config.Config) {
 		res.add(LevelInfo, "latency.enabled", "已关闭延迟检测，TTFB / P95 将无法反映真实情况", "除非只需解锁结果，否则建议开启")
 	}
 	if l.Enabled {
-		if l.PingCount > 100 {
+		if l.PingCount > config.MaxLatencyPingCount {
+			res.add(LevelError, "latency.ping_count", fmt.Sprintf("采样次数超出安全上限（%d，最大 %d）", l.PingCount, config.MaxLatencyPingCount),
+				fmt.Sprintf("请设为 1~%d；30~50 次通常已足够", config.MaxLatencyPingCount))
+		} else if l.PingCount > 100 {
 			res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数过多（%d）", l.PingCount), "30~50 次已足够，再多只增加耗时")
 		}
 		if l.PingCount < 20 {
@@ -380,10 +409,12 @@ func checkLatency(res *Result, cfg *config.Config) {
 				"有效样本不足 20 个时不会显示 P95（导出为 -）；建议设 30")
 		}
 	}
-	if l.TimeoutMS < 1000 {
+	if l.TimeoutMS > config.MaxLatencyTimeoutMS {
+		res.add(LevelError, "latency.timeout_ms", fmt.Sprintf("单次探测超时超出安全上限（%d ms，最大 %d）", l.TimeoutMS, config.MaxLatencyTimeoutMS),
+			"请改用可表示的毫秒值，避免 time.Duration 换算溢出")
+	} else if l.TimeoutMS < 1000 {
 		res.add(LevelWarn, "latency.timeout_ms", fmt.Sprintf("单次探测超时过短（%d ms）", l.TimeoutMS), "跨境节点冷启动常需 2~5 秒，建议 3000~5000")
-	}
-	if l.TimeoutMS > 15000 {
+	} else if l.TimeoutMS > 15000 {
 		res.add(LevelWarn, "latency.timeout_ms", fmt.Sprintf("单次探测超时过长（%d ms）", l.TimeoutMS), "死节点会长时间占用并发槽位，建议不超过 8000")
 	}
 	if !validHTTPURL(l.ProbeURL) {
@@ -400,6 +431,11 @@ func checkLatency(res *Result, cfg *config.Config) {
 
 func checkSpeed(res *Result, cfg *config.Config) {
 	s := cfg.SpeedTest
+	if math.IsNaN(s.TotalSpeedLimitMBps) || math.IsInf(s.TotalSpeedLimitMBps, 0) ||
+		s.TotalSpeedLimitMBps < 0 || s.TotalSpeedLimitMBps > config.MaxTotalSpeedLimitMBps {
+		res.add(LevelError, "speedtest.total_speed_limit_mbps", "全局限速必须是有限的非负数值，且不得超出安全上限",
+			fmt.Sprintf("请设为 0（不限速）或不超过 %.0f MB/s", config.MaxTotalSpeedLimitMBps))
+	}
 	if !s.Enabled {
 		res.add(LevelInfo, "speedtest.enabled", "已关闭带宽测速，CSV 中「带宽」列将全部为 0.00", "试试 -no-speed 更快，但报表会失去带宽信息")
 		return
@@ -579,19 +615,25 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 			"开启后可以显著减少「明明能用却显示不通」的误判")
 	}
 
-	if a.CrashLog.Enabled {
-		dir := strings.TrimSpace(a.CrashLog.Dir)
+	if a.Debug {
+		res.add(LevelInfo, "advanced.debug",
+			"详细诊断已开启：逐节点链路、失败明细与 Mihomo 内核日志都会落盘",
+			"等价于命令行 -debug；仅在排查问题时开启，日常跑测会明显变慢并占用磁盘，日志含节点名与来源，分享前请脱敏")
+	}
+
+	if a.Logs.Enabled {
+		dir := strings.TrimSpace(a.Logs.Dir)
 		if dir == "" {
-			res.add(LevelWarn, "advanced.crash_log.dir", "日志目录为空（程序会回退到默认目录 crash-logs）", "建议显式写 crash-logs 或绝对路径")
+			res.add(LevelWarn, "advanced.logs.dir", "日志目录为空（程序会回退到默认目录 logs）", "建议显式写 logs 或绝对路径")
 		} else if hasInvalidWindowsPathChars(dir) {
 			level := LevelError
 			if runtime.GOOS != "windows" && !strings.ContainsRune(dir, 0) && !strings.ContainsAny(dir, `*?"<>|`) {
 				level = LevelWarn
 			}
-			res.add(level, "advanced.crash_log.dir", fmt.Sprintf("日志目录包含 Windows 非法字符: %s", dir), "Windows 路径不能包含控制字符、* ? \" < > | 或盘符之外的 :")
+			res.add(level, "advanced.logs.dir", fmt.Sprintf("日志目录包含 Windows 非法字符: %s", dir), "Windows 路径不能包含控制字符、* ? \" < > | 或盘符之外的 :")
 		} else {
 			if info, err := os.Stat(dir); err == nil && !info.IsDir() {
-				res.add(LevelError, "advanced.crash_log.dir", "日志路径已存在且不是目录", "请选择一个目录")
+				res.add(LevelError, "advanced.logs.dir", "日志路径已存在且不是目录", "请选择一个目录")
 			} // 静态校验不创建目录；写权限以实际运行结果为准。
 		}
 	}

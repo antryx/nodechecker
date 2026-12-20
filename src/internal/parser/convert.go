@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -812,9 +813,7 @@ func convertXrayOutbound(out map[string]any) map[string]any {
 					node["client-fingerprint"] = fp
 				}
 				if ech := strField(tlsSet, "echConfigList"); ech != "" {
-					if eo := parseECHParam(ech); eo != nil {
-						node["ech-opts"] = eo
-					}
+					setECHOptions(node, ech)
 				}
 			}
 		case "reality":
@@ -1260,7 +1259,9 @@ func ConvertGeneralJSONArray(list []any) []map[string]any {
 
 		// 2. 已经包含 "type" 字段：标准/Clash 节点
 		if _, hasType := m["type"]; hasType {
-			node := m
+			// 复制一份再改写：m 来自上游解析结果，直接在上面写 name 属于别名写入，
+			// 一旦同一 map 被多处引用（例如 provider 展开）就会互相污染。
+			node := maps.Clone(m)
 			if name, ok := m["remarks"].(string); ok && name != "" && node["name"] == nil {
 				node["name"] = name
 			}
@@ -1402,7 +1403,7 @@ func isBracketKVKeyToken(s string) bool {
 }
 
 func isBracketKVArg(a string) bool {
-	k, v, ok := strings.Cut(a, "=")
+	k, _, ok := strings.Cut(a, "=")
 	if !ok {
 		return false
 	}
@@ -1410,14 +1411,13 @@ func isBracketKVArg(a string) bool {
 	if kLower == "" {
 		return false
 	}
-	if _, known := knownBracketKVKeys[kLower]; known {
-		return true
-	}
-	// Bare Base64 positional values ending in '=' / '==' (e.g. dGVzdA==) are not KV options.
-	if v == "" || strings.Trim(v, "=") == "" {
-		return false
-	}
-	return isBracketKVKeyToken(kLower)
+	// Only schema-known options may be removed from the positional stream.
+	// An arbitrary `ab=cd` can be a legitimate trojan/SS password containing
+	// '='; treating every key-looking token as KV silently deletes credentials.
+	// Unknown tokens are therefore preserved as positional values and passed
+	// to the protocol/authentication layer unchanged.
+	_, known := knownBracketKVKeys[kLower]
+	return known
 }
 
 // Only remove a matched pair; a bare value can legitimately end in a quote.

@@ -19,7 +19,7 @@ func TestSplitConcurrentSameTimestampNoClobber(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(dir, "custom.csv")
 	fixed := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
-	original := filepath.Join(dir, "source_20261214_120000.csv")
+	original := filepath.Join(dir, "custom_20261214_120000.csv")
 	if err := os.WriteFile(original, []byte("historic"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestSplitConcurrentSameTimestampNoClobber(t *testing.T) {
 		if len(rows) != 2 || rows[1][0] != fmt.Sprintf("node-%02d", i) {
 			t.Fatalf("unexpected rows %d: %v", i, rows)
 		}
-		if strings.Contains(filepath.Base(path), "custom") {
+		if !strings.Contains(filepath.Base(path), "custom") {
 			t.Fatalf("changed -o filename compatibility: %s", path)
 		}
 	}

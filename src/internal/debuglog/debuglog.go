@@ -3,7 +3,9 @@
 // 设计要点：
 //   - panic 会先落盘再继续抛出（不吞掉、不改变程序原有行为）；
 //   - 单个节点的详细请求链路写入独立文件，主 CSV 与终端输出完全不受影响；
-//   - 所有文件按次写入 runDir/<时间戳>/，按订阅源再分子目录（AddSource）；
+//   - 目录按「来源桶 → 本次运行」两级组织：logs/<来源桶>/<时间戳>/，
+//     程序级信息（运行摘要、panic、未归属节点）写入 logs/_runs/<时间戳>/，
+//     这样每条订阅拥有自己的历史，删掉一条订阅只需删一个目录；
 //   - 节点名称等用户输入经 redact 脱敏并剔除不安全字符后才进入文件名。
 //
 // 终端进度条由 progressbar 包负责，不在本包。
@@ -30,7 +32,7 @@ type Options struct {
 	Dir          string
 	CapturePanic bool
 	MaxLogLines  int
-	Prefix       string // 已清理的来源名；空值保持时间戳命名
+	Bucket       string // 已清理的来源桶名；空值表示程序级摘要目录（GlobalBucket）
 	Version      string // 程序版本号（写入 env.txt 便于排查）
 }
 
@@ -51,6 +53,10 @@ var restrictDirACLFn = restrictDirACL
 
 const maxSavedNodePanicStacks = 5
 
+// GlobalBucket 是程序级日志的固定一级目录：没有归属来源的内容（启动阶段 panic、
+// 运行摘要、未注册来源的节点链路）都落在这里，与「一条订阅一个目录」的桶并列。
+const GlobalBucket = "_runs"
+
 // traceStats 记录节点链路的写入情况。写入失败不再被静默丢弃：
 // 调用方必须把错误交给 RecordTraceFailure，运行结束时由 TraceStats 汇总自检。
 type traceStats struct {
@@ -68,7 +74,7 @@ func (s *Sink) RecordTraceFailure(index int, name string, err error) {
 	if s == nil || err == nil {
 		return
 	}
-	st := s.statsOrNew()
+	st := s.statsShared()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.errs = append(st.errs, fmt.Sprintf("#%03d %s: %s", index, clipRunes(redact.Text(name), 24), redact.Text(err.Error())))
@@ -88,11 +94,15 @@ func (s *Sink) TraceStats() (map[int]struct{}, []string) {
 	return written, append([]string(nil), s.stats.errs...)
 }
 
-func (s *Sink) statsOrNew() *traceStats {
-	if s.stats == nil {
-		s.stats = newTraceStats()
+// zeroTraceStats 是零值 Sink（未经 initAt 构造，仅测试可能触发）的兜底计数。
+// 原先的惰性写入会在 WriteNodeTrace / RecordTraceFailure 并发调用时无锁写 s.stats。
+var zeroTraceStats = newTraceStats()
+
+func (s *Sink) statsShared() *traceStats {
+	if s.stats != nil {
+		return s.stats
 	}
-	return s.stats
+	return zeroTraceStats
 }
 
 // Init 初始化全局崩溃日志写入器（Enabled 为 false 时返回惰性对象，不创建任何目录）
@@ -100,54 +110,76 @@ func Init(opts Options) (*Sink, error) {
 	return initAt(opts, time.Now())
 }
 
+// ensureDir 创建目录（已存在则跳过）并把权限收紧到 0o700，避免历史日志被同机其他用户读取。
+func ensureDir(dir, kind string) error {
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("创建%s失败: %w", kind, err)
+	}
+	if err := restrictDirACLFn(dir); err != nil {
+		warnIfACLError(dir, err)
+		_ = os.Remove(dir)
+		return fmt.Errorf("收紧%s权限失败: %w", kind, err)
+	}
+	return nil
+}
+
+// createRunDir 在桶目录下按「到分钟」的时间戳新建本次运行目录；
+// 同一分钟重跑时追加 -2/-3，绝不复用已有目录，避免两次运行互相覆盖。
+func createRunDir(parent string, started time.Time) (string, error) {
+	base := started.Format("2006-01-02_1504")
+	for n := 1; ; n++ {
+		name := base
+		if n > 1 {
+			name = fmt.Sprintf("%s-%d", base, n)
+		}
+		dir := filepath.Join(parent, name)
+		err := os.Mkdir(dir, 0o700)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("创建日志目录 %s 失败: %w", dir, err)
+		}
+		if err := restrictDirACLFn(dir); err != nil {
+			warnIfACLError(dir, err)
+			_ = os.Remove(dir)
+			return "", fmt.Errorf("收紧日志目录权限失败: %w", err)
+		}
+		return dir, nil
+	}
+}
+
 func initAt(opts Options, started time.Time) (*Sink, error) {
 	if opts.MaxLogLines <= 0 {
 		opts.MaxLogLines = 200
 	}
 	if strings.TrimSpace(opts.Dir) == "" {
-		opts.Dir = "crash-logs"
+		opts.Dir = "logs" // 与 config.DefaultLogDir 保持一致；调用方（main）正常都会传入已归一化的值
 	}
 	s := &Sink{opts: opts, started: started, stats: newTraceStats()}
 	if !opts.Enabled {
 		return s, nil
 	}
 
-	_, rootStatErr := os.Stat(opts.Dir)
-	rootExisted := rootStatErr == nil
-	if err := os.MkdirAll(opts.Dir, 0o700); err != nil {
-		return nil, fmt.Errorf("创建日志根目录失败: %w", err)
+	bucket := strings.TrimSpace(opts.Bucket)
+	if bucket == "" {
+		bucket = GlobalBucket
 	}
-	if !rootExisted {
-		if err := restrictDirACLFn(opts.Dir); err != nil {
-			warnIfACLError(opts.Dir, err)
-			_ = os.Remove(opts.Dir)
-			return nil, fmt.Errorf("收紧日志根目录权限失败: %w", err)
-		}
+	// 两级目录：根目录与来源桶长期存在，只在新建时收紧一次权限；
+	// 时间目录每次新建，必须单独收紧。
+	if err := ensureDir(opts.Dir, "日志根目录"); err != nil {
+		return nil, err
 	}
-	base := s.started.Format("20060102_150405")
-	if opts.Prefix != "" {
-		base = opts.Prefix + "_" + base
+	bucketDir := filepath.Join(opts.Dir, bucket)
+	if err := ensureDir(bucketDir, "来源日志目录"); err != nil {
+		return nil, err
 	}
-	var runDir string
-	for n := 1; ; n++ {
-		name := base
-		if n > 1 {
-			name = fmt.Sprintf("%s_%d", base, n)
-		}
-		runDir = filepath.Join(opts.Dir, name)
-		err := os.Mkdir(runDir, 0o700)
-		if os.IsExist(err) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("创建日志目录 %s 失败: %w", runDir, err)
-		}
-		break
-	}
-	if err := restrictDirACLFn(runDir); err != nil {
-		warnIfACLError(runDir, err)
-		_ = os.Remove(runDir)
-		return nil, fmt.Errorf("收紧日志目录权限失败: %w", err)
+	runDir, err := createRunDir(bucketDir, s.started)
+	if err != nil {
+		return nil, err
 	}
 	s.runDir = runDir
 
@@ -175,19 +207,19 @@ func initAt(opts Options, started time.Time) (*Sink, error) {
 	return s, nil
 }
 
-// AddSource 为一个来源创建独立目录。必须在并发检测开始前调用。
-func (s *Sink) AddSource(prefix string, indices []int) (*Sink, error) {
+// AddSource 为一个来源创建独立目录（logs/<桶名>/<时间戳>/）。必须在并发检测开始前调用。
+func (s *Sink) AddSource(bucket string, indices []int) (*Sink, error) {
 	if !s.Enabled() {
 		return nil, nil
 	}
 	opts := s.opts
-	opts.Prefix = prefix
+	opts.Bucket = bucket
 	child, err := initAt(opts, s.started)
 	if err != nil {
 		return nil, err
 	}
 	// 子 sink 与父共享同一份写入计数：否则主流程只看得到根目录里的那几份链路。
-	child.stats = s.statsOrNew()
+	child.stats = s.statsShared()
 	if s.sources == nil {
 		s.sources = make(map[int]*Sink)
 	}
@@ -283,7 +315,7 @@ func (s *Sink) RunDir() string {
 	return s.runDir
 }
 
-// Close 在程序结束时补写 index.md（可在资源管理器中直接看到日志清单与反馈指引）
+// Close 在程序结束时补写 README.md（打开目录第一眼即可看到日志清单与反馈指引）
 func (s *Sink) Close(summary Summary) error {
 	if !s.Enabled() {
 		return nil
@@ -328,6 +360,11 @@ func (s *Sink) Close(summary Summary) error {
 		"- `node-traces/`：每个节点的执行链路（启用诊断日志时生成）；其中 kernel_logs 是进程级日志，可能混入其他节点。",
 		"- `panic.txt`：仅在程序崩溃时生成",
 	)
+	// 程序级摘要目录里提示「各来源在哪儿」，避免用户在 _runs/ 里找不到某个订阅的链路。
+	if filepath.Base(filepath.Dir(s.runDir)) == GlobalBucket {
+		root := filepath.Base(filepath.Dir(filepath.Dir(s.runDir)))
+		lines = append(lines, fmt.Sprintf("- 各来源的明细：`%s/<来源名>/%s/`（与本次运行同一时间戳）", root, filepath.Base(s.runDir)))
+	}
 	s.panicMu.Lock()
 	hasNodePanics := s.nodePanicCount > 0
 	s.panicMu.Unlock()
@@ -340,13 +377,13 @@ func (s *Sink) Close(summary Summary) error {
 		"",
 		"日志可能仍含节点、账号及本机路径信息，分享前请逐项检查并手动脱敏。",
 	)
-	if err := os.WriteFile(filepath.Join(s.runDir, "index.md"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(s.runDir, "README.md"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return err
 	}
 	return nil
 }
 
-// Summary 运行摘要（用于 index.md）
+// Summary 运行摘要（用于 README.md）
 type Summary struct {
 	Total     int
 	Alive     int
@@ -463,7 +500,7 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600); err != nil {
 		return err
 	}
-	st := s.statsOrNew()
+	st := s.statsShared()
 	st.mu.Lock()
 	st.written[tr.Index] = struct{}{}
 	st.mu.Unlock()
@@ -559,7 +596,7 @@ func (s *Sink) AppendFailed(lines []string) error {
 	return closeErr
 }
 
-// OpenRunDir 在资源管理器中打开本次运行日志目录（含 index.md 与全部 CSV 路径清单）。
+// OpenRunDir 在资源管理器中打开本次运行日志目录（含 README.md 与全部 CSV 路径清单）。
 func (s *Sink) OpenRunDir() {
 	if !s.Enabled() {
 		return

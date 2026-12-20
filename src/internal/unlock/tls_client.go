@@ -33,14 +33,15 @@ func (c *utlsStdConn) ConnectionState() tls.ConnectionState {
 	}
 }
 
-// browserRoundTripper 使用 Chrome uTLS 指纹建立代理出站 TLS 连接，
-// 并按 ALPN 协商结果分发至 HTTP/2 或 HTTP/1.1 传输层，规避严格 TLS 指纹风控。
+// h2Flight 汇总一次 HTTP/2 连接建立的在途状态，让并发请求共享同一次握手结果。
 type h2Flight struct {
 	done chan struct{}
 	cc   *http2.ClientConn
 	err  error
 }
 
+// browserRoundTripper 使用 Chrome uTLS 指纹建立代理出站 TLS 连接，
+// 并按 ALPN 协商结果分发至 HTTP/2 或 HTTP/1.1 传输层，规避严格 TLS 指纹风控。
 type browserRoundTripper struct {
 	base      *http.Transport
 	dialFn    func(ctx context.Context, addr, host string) (net.Conn, string, error)

@@ -1,0 +1,30 @@
+# 订阅回归矩阵（scripts/verify-matrix.sh 使用）
+#
+# 五条公开订阅，覆盖形态 / 协议 / 失败类别三个维度，实测数据见 REVIEW_REPORT.md §12：
+#   v2free      61 行 · base64 单行链接列表（唯一的 base64 形态，认证失败/连接拒绝样本）
+#   shaoyouvip  13 行 · Clash YAML（唯一的 http×5 与 wireguard，最省的行数换最多的协议）
+#   cfmem       50 行 · Clash YAML（存活率最高、含 IPv6 字面量、18 行配置重复走查重路径）
+#   clashstair  41 行 · 明文链接列表（存活率 98%，噪声最小）
+#   jichangx    43 行 · 明文链接列表（trojan/vmess 链接、TLS 握手失败、解析失败样本）
+#
+# 全量 208 行 / 存活约 125 / `-no-speed -n 32` 实测 76~86 秒。
+# 换订阅时请保持「一个来源只承担一类形态」的结构，否则某条链接失效会同时丢掉一整类覆盖。
+
+inputs:
+  subscriptions:
+    - "https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub"
+    - "https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml"
+    - "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/cfmem.yaml"
+    - "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/clashstair.txt"
+    - "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/jichangx.txt"
+  # 别名决定 CSV 文件名与 logs/ 下诊断目录名，跑完能一眼看出是哪条订阅
+  source_names:
+    "https://raw.githubusercontent.com/free-nodes/v2rayfree/refs/heads/main/sub": v2free
+    "https://raw.githubusercontent.com/shaoyouvip/free/refs/heads/main/all.yaml": shaoyouvip
+    "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/cfmem.yaml": cfmem
+    "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/clashstair.txt": clashstair
+    "https://raw.githubusercontent.com/Barabama/FreeNodes/refs/heads/main/nodes/jichangx.txt": jichangx
+
+network:
+  concurrent: 32
+  node_timeout_sec: 60

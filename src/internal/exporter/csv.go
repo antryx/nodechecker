@@ -163,7 +163,7 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			row = append(row, safeCSVText(emptyDash(rep.Server)))
 		}
 		p95 := "-"
-		if rep.P95Samples >= 20 {
+		if rep.P95Samples >= tester.MinP95Samples {
 			p95 = fmt.Sprintf("%.0f", rep.P95Ms)
 		}
 		row = append(row,

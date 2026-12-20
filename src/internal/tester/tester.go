@@ -34,6 +34,58 @@ import (
 	"github.com/antryx/nodechecker/internal/unlock"
 )
 
+// 错误分类的文案常量：既是面向用户的展示文本，也参与控制流（是否重测、是否跳过备用探测）。
+// 生产与比较共用同一个常量，避免「改文案 → 判定静默失效」。
+const (
+	msgProxyAuth    = "认证失败（密码 / UUID 错误）"
+	msgIPv6Disabled = "IPv6 入口但 network.enable_ipv6=false，无法测试"
+)
+
+// FailureReason 是失败原因的稳定分类，由本包在归类错误的那一刻一次性确定；
+// 展示方（main 的「失败分布」）只做「枚举 → 标签」的映射，不再对中文文案做子串匹配。
+// 之前 main.deadReasonBucket 靠 strings.Contains("超时") 之类的顺序判断，文案重叠时谁先谁赢
+// （QUIC 的文案里带「超时」，于是 QUIC 分支永远不可达），改一个字的文案就会让分类静默漂移。
+type FailureReason uint8
+
+const (
+	ReasonNone FailureReason = iota // 未归类：成功、预算截断、已取消、内部异常、HTTP 非 2xx 等
+	ReasonTimeout
+	ReasonRefused
+	ReasonReset
+	ReasonDNS
+	ReasonTLS
+	ReasonQUIC
+	ReasonClosed
+	ReasonAuth
+	ReasonIPv6Disabled
+	ReasonOther // 已确定是请求失败，但不属于上面任何一类（文案带原始错误）
+)
+
+// retryBackoffStep 是失败重测的线性退避步长（第 N 次重测等待 N×step）。
+const retryBackoffStep = 700 * time.Millisecond
+
+// retryReuseDetail 只列出本次实际已有结果的阶段，避免在前置阶段失败时
+// 仍然声称复用了延迟、落地或解锁结论。
+func retryReuseDetail(rep NodeReport) string {
+	var reused []string
+	if rep.TTFBMs > 0 || rep.P95Ms > 0 || rep.P95Samples > 0 {
+		reused = append(reused, "延迟")
+	}
+	if rep.LandingIP != "" && rep.LandingIP != "-" {
+		reused = append(reused, "落地")
+	}
+	if len(rep.Unlocks) > 0 {
+		reused = append(reused, "解锁")
+	}
+	if len(reused) == 0 {
+		return "仅重测带宽；前置阶段未获得可复用结果"
+	}
+	return "仅重测带宽；复用已获得的" + strings.Join(reused, "、") + "结果"
+}
+
+// MinP95Samples 是 P95 被认为有统计意义的最小样本数；exporter 据此决定是否输出 P95。
+const MinP95Samples = 20
+
 // NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）
 type NodeReport struct {
 	Index         int
@@ -54,12 +106,20 @@ type NodeReport struct {
 	// 冷启动探测的分段耗时（仅 -debug 诊断链路展示，不进 CSV / 控制台）
 	ColdTiming ProbeTiming
 
+	// rawErr 是 classifyRequestError 翻译前的原始错误，仅详细诊断时采集并写进诊断链路。
+	// 中文译文面向普通用户；排查时要靠原始错误区分「译文相同但真因不同」的失败
+	// （例如 IPv6 不可用 / DNS 无记录 / TLS 握手被重置，译文可能都写成「连接失败」）。
+	rawErr string
+
 	// 失败自动重测
 	Attempts    int    // 实际尝试次数（含首次）
 	Retried     bool   // 是否发生过自动重测
 	RetryReason string // 触发重测的原因
 
 	FailureKind string // 失败分类：""（成功）/ network（网络不可达）/ parse（配置无法解析）/ cancelled（手动取消）/ budget（总预算在延迟探测期间耗尽）
+	// FailureReason 把 FailureKind == "network" 进一步细分（认证 / 超时 / DNS / TLS / …），
+	// 供「失败分布」直接按枚举归类；为 ReasonNone 时由展示方兜底成「其他」。
+	FailureReason FailureReason
 
 	// 单节点总预算（network.node_timeout_sec）耗尽时的截断标记：后续阶段被跳过，已得结果保留，不影响 Alive 结论
 	Truncated      bool   // 是否因总预算耗尽而截断
@@ -106,16 +166,33 @@ func (r *Runner) SetPreflightHints(h preflight.Hints) {
 	r.preflightHints = h
 }
 
+// newSpeedLimitBucket 在第三方令牌桶构造前完成数值边界检查。异常配置由
+// validate/main 拒绝；这里仍失败闭合，直接调用 NewRunner 也不会 panic。
+func newSpeedLimitBucket(mbps float64) (bucket *ratelimit.Bucket) {
+	if mbps <= 0 || math.IsNaN(mbps) || math.IsInf(mbps, 0) || mbps > config.MaxTotalSpeedLimitMBps {
+		return nil
+	}
+	bps := mbps * 1024 * 1024
+	if math.IsInf(bps, 0) || bps > float64(math.MaxInt64/5) {
+		return nil
+	}
+	if bps < 1 {
+		bps = 1
+	}
+	capBytes := max(int64(bps/5), 64*1024)
+	defer func() {
+		if recover() != nil {
+			bucket = nil
+		}
+	}()
+	return ratelimit.NewBucketWithRate(bps, capBytes)
+}
+
 // NewRunner 创建检测调度器
 func NewRunner(cfg *config.Config) *Runner {
 	proxyclient.SetupMihomo(cfg.Network.DNSServers, cfg.Network.EnableIPv6)
 
-	var bucket *ratelimit.Bucket
-	if cfg.SpeedTest.TotalSpeedLimitMBps > 0 {
-		bps := cfg.SpeedTest.TotalSpeedLimitMBps * 1024 * 1024
-		capBytes := max(int64(bps/5), 64*1024)
-		bucket = ratelimit.NewBucketWithRate(bps, capBytes)
-	}
+	bucket := newSpeedLimitBucket(cfg.SpeedTest.TotalSpeedLimitMBps)
 
 	baseConcurrent := max(cfg.Network.Concurrent, 1)
 	speedConcurrent := max(cfg.Network.SpeedConcurrent, 1)
@@ -327,7 +404,7 @@ func (r *Runner) testSingleNodeSafelyWithHosts(ctx context.Context, entry parser
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			r.sink.WriteNodePanic(entry.Index, entry.Name, recovered)
-			rep = deadReportKind(entry, "检测时发生内部异常，请查看崩溃日志", "internal")
+			rep = deadReportKind(entry, "检测时发生内部异常，请查看诊断日志", "internal")
 		}
 	}()
 	return r.testSingleNodeWithHosts(ctx, entry, nodeHosts)
@@ -410,16 +487,33 @@ func (b *nodeBudget) markTruncated(rep *NodeReport, stage string, tr *debuglog.N
 	return true
 }
 
+// markRetryBudgetTruncated 统一处理重测退避结束时的预算耗尽。
+// 此时不能把尚未完成的带宽测速留成 SpeedFailed，也不能静默 break。
+func markRetryBudgetTruncated(rep *NodeReport, b *nodeBudget, stage string, tr *debuglog.NodeTrace, started time.Time) bool {
+	if !b.exhausted() {
+		return false
+	}
+	rep.SpeedFailed = false
+	if !rep.Alive {
+		rep.FailureKind = "budget"
+		rep.ErrorMsg = "单节点总预算耗尽，" + stage + "未完成"
+	}
+	b.markTruncated(rep, stage, tr, started)
+	return true
+}
+
 // cutUnlockResults 预算在解锁阶段耗尽时，把因 ctx 取消而失败/跳过的平台统一标成「未检测」，
 // 避免诊断链路把它们显示成「网络错误」（那是平台的 10s 超时或节点不通的语义，不是预算）。
 // 已经得出解锁/锁定结论的平台保持原样。
 func cutUnlockResults(unlocks map[string]unlock.Result) {
 	for id, res := range unlocks {
-		if res.Reason == "timeout" {
-			// unlock.detectWithRetry 仅在节点总预算仍存活而单平台超时耗尽时标记 Reason="timeout"。
+		// 已完成的解锁/锁区结论不会因为后续预算耗尽而被改写。
+		if res.Status == unlock.StatusUnlocked || res.Status == unlock.StatusLocked {
 			continue
 		}
-		cancelled := res.Status == unlock.StatusSkipped ||
+		// 本函数只在节点总预算耗尽后调用。此时 Reason=timeout 不再代表
+		// “单平台自己的超时”，而可能是父级预算 cancel 的结果，必须统一为未检测。
+		cancelled := res.Status == unlock.StatusSkipped || res.Reason == "timeout" ||
 			errors.Is(res.Err, context.DeadlineExceeded) || errors.Is(res.Err, context.Canceled)
 		if !cancelled {
 			continue
@@ -517,7 +611,17 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		cancelLat()
 		coldElapsed = time.Since(coldStart)
 		budget.settle(coldElapsed)
-		// 预算在冷启动探测期间就耗尽（只有把预算配得比两次探测超时还短才会发生）：
+		if ctx.Err() != nil && !rep.Alive {
+			// 父任务取消发生在途时，不能把 context canceled 当成节点网络故障。
+			rep.FailureKind = "cancelled"
+			rep.ErrorMsg = "任务已取消"
+			rep.FailureReason = ReasonNone
+			if r.cfg.Latency.Enabled {
+				addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, false, stage1Detail(&rep))
+			}
+			return rep, attemptCountry, attemptUnlock
+		}
+		// 预算在冷启动探测期间就耗尽（只有把预算配得比两次探测超时还短才会发生）:
 		// 这是「没测完」，不能报成「节点不可达」，也不该触发不可达重测。
 		if budget.exhausted() && !rep.Alive && rep.FailureKind == "network" {
 			rep.ErrorMsg = "单节点总预算耗尽（node_timeout_sec），延迟探测未完成"
@@ -637,7 +741,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		if !r.cfg.Latency.Enabled && !rep.Alive && r.cfg.SpeedTest.SkipIfDead {
 			start := time.Now()
 			probeCtx, cancelProbe := budget.context(ctx)
-			timeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+			timeout := config.LatencyTimeoutDuration(r.cfg.Latency.TimeoutMS)
 			cli := pClient.HTTPClient(timeout, 3)
 			first := probeHTTPOnceTimed(probeCtx, cli, r.cfg.Latency.ProbeURL, timeout, false)
 			ok := first.OK
@@ -670,6 +774,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			if !ok {
 				rep.FailureKind = "network"
 				rep.ErrorMsg = first.Err
+				rep.FailureReason = first.Reason
 				if rep.ErrorMsg == "" {
 					rep.ErrorMsg = "连通性确认失败"
 				}
@@ -856,10 +961,13 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			select {
 			case <-ctx.Done():
 				cancelled = true
-			case <-time.After(time.Duration(rep.Attempts) * 700 * time.Millisecond):
+			case <-time.After(time.Duration(rep.Attempts) * retryBackoffStep):
 			}
 			budget.settle(time.Since(backoffStart))
-			if cancelled || ctx.Err() != nil || budget.exhausted() {
+			if cancelled || ctx.Err() != nil {
+				break
+			}
+			if markRetryBudgetTruncated(&rep, budget, "带宽测速", tr, backoffStart) {
 				break
 			}
 			rep.Retried = true
@@ -868,7 +976,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				tr.Stages = append(tr.Stages, debuglog.Stage{
 					Name:   fmt.Sprintf("第 %d 次尝试结论：带宽为 0 → 仅重测带宽", rep.Attempts),
 					OK:     false,
-					Detail: "复用已获得的延迟、落地与解锁结果",
+					Detail: retryReuseDetail(rep),
 				})
 			}
 			rep.Attempts++
@@ -927,7 +1035,25 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 	budget := newNodeBudget(r.nodeBudgetDuration())
 	hasRep := false
 	attemptsMade := 0
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	// IPv6 字面量入口 + network.enable_ipv6=false：Mihomo 的 DisableIPv6 会把它当作
+	// 「只能解析 IPv4」而返回 ip version error，拨号层再统一包装成 "dns resolve failed"，
+	// 最终被归类成「域名解析失败（DNS 无结果）」。真因是配置限制且必然失败：
+	// 这里在拨号前给出明确原因，同时省掉必然失败的重测与超时等待。
+	skipDial := false
+	if !r.cfg.Network.EnableIPv6 && isIPv6LiteralServer(entry.Server) {
+		rep = deadReportKind(entry, msgIPv6Disabled, "network")
+		rep.FailureReason = ReasonIPv6Disabled
+		hasRep = true
+		skipDial = true
+		if trace != nil {
+			trace.Stages = append(trace.Stages, debuglog.Stage{
+				Name:   "第 1 次尝试 · 入口为 IPv6 字面量",
+				OK:     false,
+				Detail: fmt.Sprintf("server=%s，network.enable_ipv6=false，跳过拨号", entry.Server),
+			})
+		}
+	}
+	for attempt := 1; attempt <= maxAttempts && !skipDial; attempt++ {
 		if ctx.Err() != nil {
 			if !hasRep {
 				rep = deadReportKind(entry, "任务已取消", "cancelled")
@@ -1016,7 +1142,10 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		if reason == "" {
 			break
 		}
-		if ctx.Err() != nil || budget.exhausted() {
+		if ctx.Err() != nil {
+			break
+		}
+		if markRetryBudgetTruncated(&rep, budget, "整节点重测", trace, time.Now()) {
 			break
 		}
 		// 重测前短暂退避，避开瞬时拥塞；退避期间取消则不记为已重测。
@@ -1025,10 +1154,13 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		select {
 		case <-ctx.Done():
 			cancelled = true
-		case <-time.After(time.Duration(attempt) * 700 * time.Millisecond):
+		case <-time.After(time.Duration(attempt) * retryBackoffStep):
 		}
 		budget.settle(time.Since(backoffStart))
-		if cancelled || ctx.Err() != nil || budget.exhausted() {
+		if cancelled || ctx.Err() != nil {
+			break
+		}
+		if markRetryBudgetTruncated(&rep, budget, "整节点重测", trace, backoffStart) {
 			break
 		}
 		rep.Retried = true
@@ -1051,10 +1183,28 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 }
 
 func isNonRetryableDeadError(cur NodeReport) bool {
-	if cur.FailureKind == "parse" || cur.FailureKind == "budget" || cur.Truncated {
+	if cur.FailureKind == "parse" || cur.FailureKind == "budget" || cur.FailureKind == "cancelled" || cur.Truncated {
 		return true
 	}
-	return cur.ErrorMsg == "认证失败（密码 / UUID 错误）"
+	if cur.ErrorMsg == msgProxyAuth || cur.ErrorMsg == msgIPv6Disabled {
+		return true
+	}
+	return false
+}
+
+// isIPv6LiteralServer 判断入口地址是否为 IPv6 字面量（接受 host:port / [v6]:port / 裸 v6 三种写法）。
+func isIPv6LiteralServer(server string) bool {
+	host := strings.TrimSpace(server)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	// 回环/未指定地址不参与该判定：它们由本机直连处理，不受 enable_ipv6 影响。
+	return addr.Is6() && !addr.IsLoopback() && !addr.IsUnspecified()
 }
 
 func extractDomainHost(server string) string {
@@ -1129,78 +1279,11 @@ func makeKernelLogFilter(entry parser.NodeEntry, knownHosts map[string]struct{})
 	}
 }
 
-// mergeLiveRetry 保留首次冷启动和延迟采样作为一个整体，不把不同轮次的 TTFB、P95、
-// ColdTiming 拼在一起。带宽取最大；已知出口不一致时不合并地区和解锁结果。
-// 任一轮发生预算截断都保留截断标记，避免把未完成的重测误报为完整。
-func mergeLiveRetry(rep *NodeReport, cur NodeReport) {
-	if cur.BandwidthMBps > rep.BandwidthMBps {
-		rep.BandwidthMBps = cur.BandwidthMBps
-	}
-	if rep.BandwidthMBps > 0 {
-		rep.SpeedFailed = false
-	}
-	if cur.Truncated && !rep.Truncated {
-		rep.Truncated, rep.TruncatedStage = true, cur.TruncatedStage
-	}
-	sameExit := rep.LandingIP == "" || cur.LandingIP == "" || rep.LandingIP == cur.LandingIP
-	if !sameExit {
-		return
-	}
-	if rep.LandingIP == "" && cur.LandingIP != "" {
-		rep.LandingIP, rep.Region = cur.LandingIP, cur.Region
-	} else if rep.LandingIP != "" && rep.LandingIP == cur.LandingIP && (rep.Region == "" || rep.Region == "-") && cur.Region != "" && cur.Region != "-" {
-		rep.Region = cur.Region
-	}
-	if rep.Unlocks == nil {
-		rep.Unlocks = make(map[string]unlock.Result, len(cur.Unlocks))
-	}
-	mergeUnlockResults(rep.Unlocks, cur.Unlocks)
-}
-
 func isWeakUnlockResult(r unlock.Result) bool {
 	if r.RawValue != "" {
 		return r.RawValue == "-" || r.RawValue == "未知" || r.RawValue == "未核全"
 	}
 	return r.Status != unlock.StatusUnlocked && r.Status != unlock.StatusLocked
-}
-
-func mergeUnlockResults(dst, src map[string]unlock.Result) {
-	for pid, sr := range src {
-		if isWeakUnlockResult(sr) {
-			continue
-		}
-		if dr, ok := dst[pid]; !ok || isWeakUnlockResult(dr) {
-			dst[pid] = sr
-		}
-	}
-}
-
-// mergeUnlockTraceLines 按 mergeUnlockResults 的完全相同语义合并 trace 解锁项：
-// 已知首次强结论不覆盖，仅在缺项或原项为弱结果而新项为强结果时更新。
-func mergeUnlockTraceLines(dst, src []debuglog.UnlockTraceLine, dstRes, srcRes map[string]unlock.Result) []debuglog.UnlockTraceLine {
-	idxByPID := make(map[string]int, len(dst))
-	out := make([]debuglog.UnlockTraceLine, len(dst))
-	copy(out, dst)
-	for i, line := range out {
-		idxByPID[line.Platform] = i
-	}
-	for _, sl := range src {
-		pid := sl.Platform
-		sr, hasSR := srcRes[pid]
-		if !hasSR || isWeakUnlockResult(sr) {
-			continue
-		}
-		idx, exists := idxByPID[pid]
-		if !exists {
-			idxByPID[pid] = len(out)
-			out = append(out, sl)
-			continue
-		}
-		if dr, hasDR := dstRes[pid]; !hasDR || isWeakUnlockResult(dr) {
-			out[idx] = sl
-		}
-	}
-	return out
 }
 
 func syncCutUnlockTrace(lines []debuglog.UnlockTraceLine, unlocks map[string]unlock.Result) {
@@ -1238,7 +1321,7 @@ func msSince(started time.Time) float64 {
 // 1) 代理认证失败：换任何目标 URL 都会失败；
 // 2) 预检已确认域名 DNS 无结果或全部采样 IP:port 均 TCP 不可达（仅非 UDP、且排除目标 HTTP 状态码响应）。
 func (r *Runner) shouldSkipFallbackProbe(proto, server, firstErr string) bool {
-	if firstErr == "认证失败（密码 / UUID 错误）" {
+	if firstErr == msgProxyAuth {
 		return true
 	}
 	if strings.HasPrefix(firstErr, "探测地址返回 HTTP ") {
@@ -1271,7 +1354,14 @@ func hasHTTPResponse(code int) bool {
 }
 
 func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) (*http.Client, string, bool, bool) {
-	pingTimeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+	if errors.Is(ctx.Err(), context.Canceled) {
+		rep.Alive = false
+		rep.ErrorMsg = "任务已取消"
+		rep.FailureKind = "cancelled"
+		rep.FailureReason = ReasonNone
+		return nil, "", false, false
+	}
+	pingTimeout := config.LatencyTimeoutDuration(r.cfg.Latency.TimeoutMS)
 	httpCli := pClient.HTTPClient(pingTimeout, 3)
 
 	targetURL := r.cfg.Latency.ProbeURL
@@ -1279,13 +1369,25 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 	cold := probeHTTPOnceTimed(ctx, httpCli, targetURL, pingTimeout, true)
 	ttfbMs, ok, firstErr := cold.Ms, cold.OK, cold.Err
 	if !ok {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			rep.Alive = false
+			rep.ErrorMsg = "任务已取消"
+			rep.FailureKind = "cancelled"
+			rep.FailureReason = ReasonNone
+			return nil, "", false, hasHTTPResponse(cold.StatusCode)
+		}
 		if r.shouldSkipFallbackProbe(rep.Type, rep.Server, firstErr) {
 			rep.Alive = false
 			rep.ErrorMsg = firstErr
+			rep.FailureReason = cold.Reason
 			if rep.ErrorMsg == "" {
 				rep.ErrorMsg = "连接超时或握手不可达"
+				rep.FailureReason = ReasonTimeout
 			}
 			rep.FailureKind = "network"
+			if r.debug {
+				rep.rawErr = cold.RawErr
+			}
 			rep.ColdTiming = cold.Timing
 			return nil, "", false, hasHTTPResponse(cold.StatusCode)
 		}
@@ -1299,11 +1401,24 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 			cold = alt
 			ttfbMs, ok, targetURL = alt.Ms, true, altURL
 		} else {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				rep.Alive = false
+				rep.ErrorMsg = "任务已取消"
+				rep.FailureKind = "cancelled"
+				rep.FailureReason = ReasonNone
+				return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
+			}
 			rep.Alive = false
 			rep.ErrorMsg = "连接超时或握手不可达"
 			rep.FailureKind = "network"
+			rep.FailureReason = cold.Reason
 			if firstErr != "" {
 				rep.ErrorMsg = firstErr
+			} else {
+				rep.FailureReason = ReasonTimeout
+			}
+			if r.debug {
+				rep.rawErr = cold.RawErr
 			}
 			rep.ColdTiming = cold.Timing
 			return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
@@ -1317,8 +1432,14 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 }
 
 func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, targetURL string, rep *NodeReport) {
-	pingTimeout := time.Duration(r.cfg.Latency.TimeoutMS) * time.Millisecond
+	pingTimeout := config.LatencyTimeoutDuration(r.cfg.Latency.TimeoutMS)
 	totalCount := r.cfg.Latency.PingCount
+	if totalCount > config.MaxLatencyPingCount {
+		totalCount = config.MaxLatencyPingCount
+	}
+	if totalCount < 0 {
+		totalCount = 0
+	}
 	samples := make([]float64, 0, totalCount)
 
 	// 在 Keep-Alive 连接上执行 PingCount 轮 RTT 采样。
@@ -1348,9 +1469,9 @@ func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, t
 		}
 	}
 
-	rep.Alive = true
+	// 调用点（probeColdConnect 成功、生产路径的 rep.Alive 守卫）已保证节点可达，这里只记样本。
 	rep.P95Samples = len(samples)
-	if len(samples) < 20 {
+	if len(samples) < MinP95Samples {
 		return
 	}
 
@@ -1363,12 +1484,7 @@ func probeKeepAliveOnce(parentCtx context.Context, cli *http.Client, targetURL s
 	return out.Ms, out.OK, out.Reused
 }
 
-func probeHTTPOnce(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool) {
-	ms, ok, _ := probeHTTPOnceDetail(parentCtx, cli, targetURL, timeout, traceTTFB)
-	return ms, ok
-}
-
-// probeHTTPOnceDetail 与 probeHTTPOnce 相同，但额外返回失败原因（用于 -debug 诊断链路）
+// probeHTTPOnceDetail 发一次探测请求，返回耗时 / 成功与否 / 失败原因（用于 -debug 诊断链路）
 func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool, string) {
 	out := probeHTTPOnceTimed(parentCtx, cli, targetURL, timeout, traceTTFB)
 	return out.Ms, out.OK, out.Err
@@ -1394,6 +1510,8 @@ type probeOutcome struct {
 	Reused     bool
 	StatusCode int
 	Err        string
+	Reason     FailureReason // Err 的稳定分类，与 Err 由同一次 classifyRequestError 产出
+	RawErr     string        // 翻译前的原始错误（仅详细诊断采集，进诊断链路不进 CSV）
 	Timing     ProbeTiming
 }
 
@@ -1558,7 +1676,8 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 		}
 		// 失败时也带上已捕获的分段（例如隧道建好了但 TLS 握手失败），诊断链路能看到卡在哪一段。
 		// Do 可能同时返回响应和错误；保留状态码，便于区分“已收到 HTTP 响应”和“未建立连接”。
-		return probeOutcome{StatusCode: statusCode, Err: classifyRequestError(err), Timing: timing}
+		reason, msg := classifyRequestError(err)
+		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, RawErr: err.Error(), Timing: timing}
 	}
 	_, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -1567,7 +1686,8 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 		if readErr == nil {
 			readErr = reqCtx.Err()
 		}
-		return probeOutcome{StatusCode: statusCode, Err: classifyRequestError(readErr), Timing: timing}
+		reason, msg := classifyRequestError(readErr)
+		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, RawErr: readErr.Error(), Timing: timing}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1588,6 +1708,12 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 // stage1Detail 阶段 1 的诊断明细：失败原因 + 冷启动分段耗时（有数据时才附上）
 func stage1Detail(rep *NodeReport) string {
 	detail := rep.ErrorMsg
+	if rep.rawErr != "" {
+		if detail != "" {
+			detail += "｜"
+		}
+		detail += "原始错误 " + rep.rawErr
+	}
 	t := rep.ColdTiming
 	if t.TunnelMs <= 0 && t.TLSMs <= 0 && t.FirstByteMs <= 0 {
 		return detail
@@ -1622,10 +1748,11 @@ func stripHTTPURLs(s string) string {
 	return b.String()
 }
 
-// classifyRequestError 把 net/http 的底层错误翻译成中文，便于在诊断日志里快速定位
-func classifyRequestError(err error) string {
+// classifyRequestError 把 net/http 的底层错误归类为稳定枚举并翻译成中文，便于在诊断日志里快速定位。
+// 分类与文案由同一次判断产出，避免「改文案 → 分类失效」。
+func classifyRequestError(err error) (FailureReason, string) {
 	if err == nil {
-		return ""
+		return ReasonNone, ""
 	}
 	target := err
 	var ue *url.Error
@@ -1635,19 +1762,19 @@ func classifyRequestError(err error) string {
 	lower := strings.ToLower(stripHTTPURLs(target.Error()))
 	switch {
 	case strings.Contains(lower, "context deadline exceeded"), strings.Contains(lower, "timeout"), strings.Contains(lower, "i/o timeout"):
-		return "连接超时（可能端口被墙 / 节点不可达）"
+		return ReasonTimeout, "连接超时（可能端口被墙 / 节点不可达）"
 	case strings.Contains(lower, "connection refused"):
-		return "连接被拒绝（服务端未监听该端口）"
+		return ReasonRefused, "连接被拒绝（服务端未监听该端口）"
 	case strings.Contains(lower, "connection reset"):
-		return "连接被重置（可能被中间设备阻断）"
+		return ReasonReset, "连接被重置（可能被中间设备阻断）"
 	case strings.Contains(lower, "no such host"), strings.Contains(lower, "dns resolve failed"), strings.Contains(lower, "couldn't find ip"):
-		return "域名解析失败（DNS 无结果）"
+		return ReasonDNS, "域名解析失败（DNS 无结果）"
 	case strings.Contains(lower, "tls"), strings.Contains(lower, "x509"), strings.Contains(lower, "handshake"), strings.Contains(lower, "certificate"), strings.Contains(lower, "fingerprint"), strings.Contains(lower, "crypto_error"):
-		return "TLS/握手失败（证书或 SNI 不匹配）"
+		return ReasonTLS, "TLS/握手失败（证书或 SNI 不匹配）"
 	case strings.Contains(lower, "quic"), strings.Contains(lower, "no recent network activity"):
-		return "QUIC 连接失败或超时（可能 UDP 被阻断）"
+		return ReasonQUIC, "QUIC 连接失败或超时（可能 UDP 被阻断）"
 	case strings.Contains(lower, "unexpected eof"), strings.Contains(lower, "eof"):
-		return "连接被对端提前关闭（协议或密码不匹配）"
+		return ReasonClosed, "连接被对端提前关闭（协议或密码不匹配）"
 	case strings.Contains(lower, "authentication"),
 		strings.Contains(lower, "unauthorized"),
 		strings.Contains(lower, "invalid password"),
@@ -1659,12 +1786,12 @@ func classifyRequestError(err error) string {
 		strings.Contains(lower, "407 proxy"),
 		strings.Contains(lower, "http 407"),
 		strings.Contains(lower, "status 407"):
-		return "认证失败（密码 / UUID 错误）"
+		return ReasonAuth, msgProxyAuth
 	}
 	if target != err {
-		return "请求失败: " + target.Error()
+		return ReasonOther, "请求失败: " + target.Error()
 	}
-	return "请求失败: " + err.Error()
+	return ReasonOther, "请求失败: " + err.Error()
 }
 
 func sanitizeServerFromError(msg, server string) string {
@@ -1702,14 +1829,24 @@ func calcPercentile(sorted []float64, p float64) float64 {
 }
 
 func isValidISO2Country(cc string) bool {
-	return len(cc) == 2 && cc[0] >= 'A' && cc[0] <= 'Z' && cc[1] >= 'A' && cc[1] <= 'Z' && cc != "XX" && cc != "T1"
+	return unlock.IsValidISO2Country(cc)
 }
 
-// detectLandingGeo 多源探测节点落地出口 IP 与 ISO-2 地区码（共享 10s 总预算，单源 4s 超时）
+// detectLandingGeo 多源探测节点落地出口 IP 与 ISO-2 地区码。
+// 单源超时取 latency.timeout_ms，总预算取单源的 4 倍（最多 4 个源依次回退），并夹在 [2s, 10s]：
+// 让「把 latency.timeout_ms 调小以快速排空死节点」或「调大以适配慢落地」都真的生效。
 func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Client) (ip, country string) {
-	geoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	perReq := 4 * time.Second
+	if r.cfg != nil && r.cfg.Latency.TimeoutMS > 0 {
+		perReq = config.LatencyTimeoutDuration(r.cfg.Latency.TimeoutMS)
+	}
+	// detectLandingGeo 的总预算最大只有 10 秒；先夹紧单次请求，避免
+	// perReq*4 在异常超大 timeout_ms 下溢出。
+	perReq = min(perReq, 10*time.Second)
+	total := min(max(perReq*4, 2*time.Second), 10*time.Second)
+	geoCtx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()
-	cli := pClient.HTTPClient(4*time.Second, 3)
+	cli := pClient.HTTPClient(perReq, 3)
 	// IP 与地区必须来自同一个响应，并校验 IP 与 ISO-2 地区码合法性；部分结果只用于保留合法 IP，不拼接其他出口。
 	accept := func(candidateIP, candidateCountry string) bool {
 		candidateIP = strings.TrimSpace(candidateIP)
@@ -1743,9 +1880,10 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 		if err != nil {
 			continue
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
+		// 读失败时 data 可能是半截，按「本来源无效」跳过，避免把截断内容当完整响应解析
+		if readErr != nil || resp.StatusCode != http.StatusOK {
 			continue
 		}
 		var candidateIP, candidateCountry string
@@ -1768,13 +1906,13 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 	if req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, "https://api.ip.sb/geoip", nil); err == nil {
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 		if resp, err := cli.Do(req); err == nil {
-			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()
 			var res struct {
 				IP      string `json:"ip"`
 				Country string `json:"country_code"`
 			}
-			if resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && accept(res.IP, res.Country) {
+			if readErr == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && accept(res.IP, res.Country) {
 				return ip, country
 			}
 		}
@@ -1785,14 +1923,14 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 	// HTTPS 备用源只用于获取同一响应中的 IP 和国家；不推断托管/代理属性。
 	if req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, "https://ipwho.is/", nil); err == nil {
 		if resp, err := cli.Do(req); err == nil {
-			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()
 			var res struct {
 				Success bool   `json:"success"`
 				Country string `json:"country_code"`
 				IP      string `json:"ip"`
 			}
-			if resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && res.Success && accept(res.IP, res.Country) {
+			if readErr == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && res.Success && accept(res.IP, res.Country) {
 				return ip, country
 			}
 		}
@@ -1928,9 +2066,8 @@ func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *prox
 }
 
 // speedTestURLOrder 构造测速源尝试顺序：默认 [主测速源] + fallback_urls（去重）。
-// random 为 true 时把整个池子随机打乱（每个节点独立打乱一次），让整批节点
-// 均摊到不同测速 CDN 上，避免压同一边缘节点导致测速结果一起偏低；
-// 主源为空时池子只剩 fallback_urls，同样可用。
+// random 为 true 时只随机选择首个源，其余源保持原来的主源/回退链顺序；
+// 这样既能分散首次请求，又不会打乱后续源的回退语义。主源为空时同样适用。
 func speedTestURLOrder(cfg config.SpeedTestConfig, shuffle func(n int, swap func(i, j int))) []string {
 	urls := make([]string, 0, 1+len(cfg.FallbackURLs))
 	seen := make(map[string]struct{}, 1+len(cfg.FallbackURLs))
@@ -1950,7 +2087,15 @@ func speedTestURLOrder(cfg config.SpeedTestConfig, shuffle func(n int, swap func
 		add(u)
 	}
 	if cfg.RandomSpeedURL && len(urls) > 1 && shuffle != nil {
+		original := append([]string(nil), urls...)
 		shuffle(len(urls), func(i, j int) { urls[i], urls[j] = urls[j], urls[i] })
+		first := urls[0]
+		urls = urls[:1]
+		for _, u := range original {
+			if u != first {
+				urls = append(urls, u)
+			}
+		}
 	}
 	return urls
 }
@@ -1993,10 +2138,17 @@ func (r *Runner) tryDownloadStreamsDetailed(
 	timeout time.Duration,
 	headerTimeout time.Duration,
 ) speedMeasureResult {
+	if perStreamBytes <= 0 || streams <= 0 {
+		return speedMeasureResult{}
+	}
 	dlCtx := parentCtx
 	cancel := func() {}
-	if timeout > 0 {
+	ownDeadline := timeout > 0
+	if ownDeadline {
 		dlCtx, cancel = context.WithTimeout(parentCtx, timeout)
+	}
+	ownDeadlineExpired := func() bool {
+		return ownDeadline && dlCtx.Err() == context.DeadlineExceeded && parentCtx.Err() == nil
 	}
 	// 先取消单源 dlCtx，再恢复外层 throttle ctx，确保限速等待立即唤醒且多流不互相覆写节点状态。
 	restoreThrottle := func() {}
@@ -2010,10 +2162,20 @@ func (r *Runner) tryDownloadStreamsDetailed(
 
 	start := time.Now()
 
+	type streamOutcome struct {
+		bytes           int64
+		firstBodyAt     time.Time
+		wireAtFirstBody uint64
+		finishedAt      time.Time
+		wireAtFinish    uint64
+		accepted        bool
+	}
+	outcomes := make([]streamOutcome, streams)
+
 	var (
 		copiedTotal           atomic.Int64
-		okCount               atomic.Int32
 		sawOtherStreamTraffic atomic.Bool
+		failedWithBytes       atomic.Bool
 		wg                    sync.WaitGroup
 
 		timingMu        sync.Mutex
@@ -2028,10 +2190,18 @@ func (r *Runner) tryDownloadStreamsDetailed(
 		wireAtLastEnd   uint64
 	)
 
-	for range streams {
+	for streamIdx := range streams {
 		wg.Add(1)
-		go func() {
+		go func(idx int) {
 			defer wg.Done()
+			outcome := streamOutcome{}
+			defer func() {
+				if outcome.finishedAt.IsZero() {
+					outcome.finishedAt = time.Now()
+				}
+				outcome.wireAtFinish = pClient.BytesRead.Load()
+				outcomes[idx] = outcome
+			}()
 			reqCtx, cancelReq := context.WithCancel(dlCtx)
 			defer cancelReq()
 
@@ -2072,30 +2242,41 @@ func (r *Runner) tryDownloadStreamsDetailed(
 			// per-stream budget can still be consumed by a 4 KiB reader buffer.
 			reader := bufio.NewReader(io.LimitReader(resp.Body, perStreamBytes))
 			if peekLen := int(min(perStreamBytes, 512)); peekLen > 0 {
-				prefix, _ := reader.Peek(peekLen)
+				prefix, peekErr := reader.Peek(peekLen)
 				if looksLikeHTMLResponse(prefix) {
 					sawOtherStreamTraffic.Store(true)
 					return
 				}
+				// Peek 的错误不能被忽略并继续当成功。EOF 且已有前缀可以交给
+				// 下面的 Read 循环正式分类；意外 EOF/重置直接使该流失败。
+				if peekErr != nil && !errors.Is(peekErr, io.EOF) {
+					return
+				}
 			}
-
-			// 排除 TCP/代理/TLS 握手、HTTP 响应头与 HTML 嗅探耗时，从首个有效正文块开始计时。
-			timingMu.Lock()
-			if !bodyStarted {
-				bodyStarted = true
-				bodyStart = time.Now()
-				wireAtBodyStart = pClient.BytesRead.Load()
-			}
-			timingMu.Unlock()
-			okCount.Add(1)
 
 			limited := io.LimitReader(reader, perStreamBytes)
 			buf := make([]byte, 64*1024)
 			emptyReads := 0
+			var readErr error
 			for {
-				nr, readErr := limited.Read(buf)
+				nr, err := limited.Read(buf)
+				readErr = err
 				if nr > 0 {
 					emptyReads = 0
+					if outcome.bytes == 0 {
+						outcome.firstBodyAt = time.Now()
+						outcome.wireAtFirstBody = pClient.BytesRead.Load()
+						// 排除 TCP/代理/TLS 握手、HTTP 响应头与 HTML 嗅探耗时，
+						// 只从真正交付正文的首个块开始计时；零字节流不能影响体开始时间。
+						timingMu.Lock()
+						if !bodyStarted {
+							bodyStarted = true
+							bodyStart = outcome.firstBodyAt
+							wireAtBodyStart = outcome.wireAtFirstBody
+						}
+						timingMu.Unlock()
+					}
+					outcome.bytes += int64(nr)
 					curCopied := copiedTotal.Add(int64(nr))
 					if !warmDone.Load() && curCopied >= speedWarmupMinBytes {
 						timingMu.Lock()
@@ -2110,6 +2291,8 @@ func (r *Runner) tryDownloadStreamsDetailed(
 				} else if readErr == nil {
 					emptyReads++
 					if emptyReads >= 100 {
+						// 持续 0,nil 不是干净 EOF，也不应被当作完整下载。
+						readErr = io.ErrNoProgress
 						break
 					}
 				}
@@ -2118,25 +2301,51 @@ func (r *Runner) tryDownloadStreamsDetailed(
 				}
 			}
 
-			finishedAt := time.Now()
-			wireNow := pClient.BytesRead.Load()
-			timingMu.Lock()
-			if finishedAt.After(lastAcceptedEnd) {
-				lastAcceptedEnd = finishedAt
-				wireAtLastEnd = wireNow
+			// 只有干净 EOF、达到字节预算，或明确由本站 own timeout 导致的截止
+			// 才能接受该流。父级取消和普通网络超时/重置都不是成功证据。
+			switch {
+			case outcome.bytes >= perStreamBytes:
+				outcome.accepted = outcome.bytes > 0
+			case errors.Is(readErr, io.EOF):
+				outcome.accepted = outcome.bytes > 0
+			case readErr != nil && ownDeadlineExpired():
+				outcome.accepted = outcome.bytes > 0
 			}
-			timingMu.Unlock()
-		}()
+			if !outcome.accepted && outcome.bytes > 0 {
+				failedWithBytes.Store(true)
+			}
+		}(streamIdx)
 	}
 
 	wg.Wait()
 
-	// 以实际响应体字节判断有效下载，不能让 TLS / HTTP 头部构成假成功。
+	// 只汇总结束状态有效的流。失败流的字节不能进入分子，零字节/未完成流
+	// 也不能通过 lastAcceptedEnd 把分母拉到自己的超时时刻。
 	const minUsefulBytes = 32 * 1024
-	totalCopied := copiedTotal.Load()
-	if okCount.Load() == 0 || !bodyStarted || totalCopied < minUsefulBytes {
+	var acceptedCount int
+	var totalCopied int64
+	var acceptedBodyStart time.Time
+	var acceptedWireAtBodyStart uint64
+	for _, outcome := range outcomes {
+		if !outcome.accepted {
+			continue
+		}
+		acceptedCount++
+		totalCopied += outcome.bytes
+		if acceptedBodyStart.IsZero() || outcome.firstBodyAt.Before(acceptedBodyStart) {
+			acceptedBodyStart = outcome.firstBodyAt
+			acceptedWireAtBodyStart = outcome.wireAtFirstBody
+		}
+		if outcome.finishedAt.After(lastAcceptedEnd) {
+			lastAcceptedEnd = outcome.finishedAt
+			wireAtLastEnd = outcome.wireAtFinish
+		}
+	}
+	if acceptedCount == 0 || totalCopied < minUsefulBytes {
 		return speedMeasureResult{}
 	}
+	bodyStart = acceptedBodyStart
+	wireAtBodyStart = acceptedWireAtBodyStart
 
 	end := lastAcceptedEnd
 	if end.IsZero() {
@@ -2151,7 +2360,8 @@ func (r *Runner) tryDownloadStreamsDetailed(
 		totalBytes uint64
 		steady     bool
 	)
-	if warmDone.Load() && end.Sub(warmStart) >= speedSteadyMinTime && (totalCopied-copiedAtWarm) >= speedSteadyMinBytes {
+	if !failedWithBytes.Load() && warmDone.Load() && end.Sub(warmStart) >= speedSteadyMinTime &&
+		totalCopied >= copiedAtWarm && (totalCopied-copiedAtWarm) >= speedSteadyMinBytes {
 		elapsed = end.Sub(warmStart)
 		steady = true
 		if useWire && wireAtLastEnd > wireAtWarm {

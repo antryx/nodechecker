@@ -80,6 +80,10 @@ const (
 	chatGPTComplianceURL = "https://api.openai.com/compliance/cookie_requirements"
 	chatGPTSessionURL    = "https://chatgpt.com/api/auth/session"
 	chatGPTHomeURL       = "https://chatgpt.com/"
+
+	// trace 是可选交叉证据；首次响应已可用时只给它一个短缓冲，
+	// 不让一个慢 trace 消耗整个节点预算。
+	chatGPTOptionalTraceGrace = 100 * time.Millisecond
 )
 
 // chatGPTRegionEvidence 单节点共享的 OpenAI 地区证据（合规接口 + Cloudflare 边缘交叉核验）。
@@ -160,8 +164,48 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 		code, hdr, body, finalURL, err := doRequestReadHeaders(ctx, cli, http.MethodGet, chatGPTComplianceURL, nil, nil, 64*1024)
 		return complianceResp{code: code, hdr: hdr, body: body, finalURL: finalURL, err: err}
 	})
-	traceRegion, traceErr := e.getChatGPTTrace(ctx)
-	resp := <-ch
+	type traceResp struct {
+		region string
+		err    error
+	}
+	traceCh := make(chan traceResp, 1)
+	goSafeSend(traceCh, traceResp{err: fmt.Errorf("边缘地区探测异常")}, func() traceResp {
+		region, err := e.getChatGPTTrace(ctx)
+		return traceResp{region: region, err: err}
+	})
+	var traceRegion string
+	var traceErr error
+	traceRead := false
+	readTrace := func(wait bool) {
+		if traceRead {
+			return
+		}
+		traceRead = true
+		if !wait {
+			select {
+			case tr := <-traceCh:
+				traceRegion, traceErr = tr.region, tr.err
+			default:
+			}
+			return
+		}
+		timer := time.NewTimer(chatGPTOptionalTraceGrace)
+		defer timer.Stop()
+		select {
+		case tr := <-traceCh:
+			traceRegion, traceErr = tr.region, tr.err
+		case <-timer.C:
+			// trace 是可选证据；超时后继续使用合规响应，不再等待节点预算耗尽。
+		case <-ctx.Done():
+			traceErr = ctx.Err()
+		}
+	}
+	var resp complianceResp
+	select {
+	case resp = <-ch:
+	case <-ctx.Done():
+		return chatGPTRegionEvidence{reason: "request_error", err: ctx.Err()}
+	}
 	if resp.err != nil {
 		return chatGPTRegionEvidence{reason: "request_error", err: resp.err}
 	}
@@ -178,6 +222,8 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 		return chatGPTRegionEvidence{reason: "challenge_or_forbidden", err: fmt.Errorf("ChatGPT 接口受限或遇到验证，无法确认地区可用性")}
 	}
 	if country, blocked := chatGPTExplicitBlockKind(lower); blocked {
+		// 明确锁区不依赖 trace；已可用的 trace 可补充地区，慢 trace 不阻塞结论。
+		readTrace(false)
 		reason := "unsupported_region"
 		evidence := "OpenAI 合规接口返回不支持当前国家/地区"
 		if country == "ip" {
@@ -206,6 +252,8 @@ func (e *SharedEnv) probeChatGPTRegion(ctx context.Context) chatGPTRegionEvidenc
 	if json.Unmarshal(resp.body, &parsed) != nil {
 		return chatGPTRegionEvidence{reason: "invalid_response", err: fmt.Errorf("ChatGPT 合规响应无法解析")}
 	}
+	// 国家冲突/缺国家回退需要 trace，但只等待短的可选证据窗口。
+	readTrace(true)
 	region := strings.ToUpper(strings.TrimSpace(parsed.Country))
 	source := "openai_compliance"
 	evidence := "合规接口返回国家信息"
@@ -1271,7 +1319,9 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 	if cross.googleCC != "" && geminiBlockedAlpha3[cand] != geminiBlockedAlpha2[cross.googleCC] {
 		return conflict("region_conflict", fmt.Errorf("Gemini 页面地区 %s 与 Google policies 国家 %s 在受限属性上冲突", cand, cross.googleCC))
 	}
-	if cross.cfCC != "" && geminiBlockedAlpha3[cand] != geminiBlockedAlpha2[cross.cfCC] && cross.googleCC == "" {
+	if cross.cfCC != "" && geminiBlockedAlpha3[cand] != geminiBlockedAlpha2[cross.cfCC] {
+		// Google 与 Cloudflare 都是独立证据；有 Google 国家时也不能
+		// 忽略边缘国家给出的相反受限属性。
 		return conflict("region_conflict", fmt.Errorf("Gemini 页面地区 %s 与边缘国家 %s 在受限属性上冲突", cand, cross.cfCC))
 	}
 
@@ -1307,7 +1357,9 @@ func evaluateGeminiPages(ctx context.Context, env *SharedEnv, app, root geminiPa
 	if src == "alt" || src == "alt_in_main_multi" {
 		// 仅备正则给出受限区且无第二独立源印证：维持 #213 的保守处理；
 		// 落地国本身即同一受限国时与 #213 一致判限制，落地国不同或缺失则保持未知。
-		if landingCC == "" || (!geminiBlockedAlpha2[landingCC] && landingCC != candCC) {
+		if landingCC == "" || landingCC != candCC || !geminiBlockedAlpha2[landingCC] {
+			// 只有“同一个受限国家”才能支持备用正则的确定锁区；
+			// 另一个受限国即使都在黑名单，也不能替代地区一致性印证。
 			return conflict("suspect_region", fmt.Errorf("Gemini 备用正则提取到受限区 %s，缺少独立地区印证", cand))
 		}
 	}
@@ -1567,8 +1619,12 @@ func applyClaudeRegion(r *Result, bootstrapCC, traceLoc string) {
 // evidence white; only a backend country explicitly outside the static block
 // list can override it.
 func claudeUnresolvedStaticRegion(traceLoc, bootstrapCC string) bool {
-	return traceLoc != "" && claudeBlockedCountries[traceLoc] &&
-		(bootstrapCC == "" || claudeBlockedCountries[bootstrapCC])
+	// bootstrap 是后端自身的地区证据，独立于边缘 trace。即使 trace 为空或
+	// 来自支持区，明确受限的 bootstrap Country 也不能被 API 401 洗白。
+	if bootstrapCC != "" && claudeBlockedCountries[bootstrapCC] {
+		return true
+	}
+	return traceLoc != "" && claudeBlockedCountries[traceLoc] && bootstrapCC == ""
 }
 
 // probeClaudeBootstrap 读取 Anthropic 后端 /api/bootstrap：

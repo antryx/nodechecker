@@ -68,9 +68,9 @@ func TestWriteSplitBySource(t *testing.T) {
 	// 每份文件行数 = 该来源节点数 + 1 行表头，且节点顺序原样保留
 	// 分源导出的文件名默认自带时间戳：<来源>_<YYYYMMDD_HHMMSS>.csv
 	expect := map[string][]string{
-		"机场A":       {"A-1", "A-2"},
-		"nodes.txt": {"B-1", "B-2", "B-3"},
-		"手动节点":      {"M-1"},
+		"result_机场A":       {"A-1", "A-2"},
+		"result_nodes.txt": {"B-1", "B-2", "B-3"},
+		"result_手动节点":      {"M-1"},
 	}
 	entries, statErr := os.ReadDir(dir)
 	if statErr != nil {
@@ -188,7 +188,7 @@ func TestSanitizeSourceName(t *testing.T) {
 
 func TestSplitWindowsReservedSource(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "result.csv")
+	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "{source}.csv")
 	groups := []parser.SourceGroup{{Kind: "subscription", Source: "https://example.test", Alias: "CON.csv", Entries: []parser.NodeEntry{{Index: 1, Name: "node"}}}}
 	reports := []tester.NodeReport{{Index: 1, Name: "node", Alive: true, Region: "US"}}
 	result, err := WriteSplitBySource(cfg, groups, reports)
@@ -210,7 +210,7 @@ func TestSplitWindowsReservedSource(t *testing.T) {
 func TestSplitOutputDirectoryCreated(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
-	cfg.Output.CSVFile = filepath.Join(dir, "output", "result.csv")
+	cfg.Output.CSVFile = filepath.Join(dir, "output", "{source}.csv")
 	groups := []parser.SourceGroup{{Kind: "subscription", Source: "https://example.test", Alias: "订阅", Entries: []parser.NodeEntry{{Index: 1, Name: "节点"}}}}
 	reports := []tester.NodeReport{{Index: 1, Name: "节点", Alive: false, Region: "-"}}
 	result, err := WriteSplitBySource(cfg, groups, reports)
@@ -255,7 +255,9 @@ func TestSplitSubscriptionDomainNamesAndCollisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"example.com", "EXAMPLE.com_2", "example.com_3", "example.com_4", "我的机场"}
+	// 显式 result.csv 主干保留；多来源在它后面追加各自的稳定桶名，
+	// 别名仍然优先，且令牌（token= / key=）与通用段不会进入文件名。
+	want := []string{"result_example.com_private", "result_EXAMPLE.com_other", "result_example.com_3", "result_example.com_third", "result_我的机场"}
 	for i, f := range result.Files {
 		if f.Err != nil {
 			t.Fatal(f.Err)
@@ -313,8 +315,8 @@ func TestSplitTimeOnlyTemplateKeepsTimestamp(t *testing.T) {
 		t.Fatalf("result: %+v", res)
 	}
 	base := filepath.Base(res.Files[0].Path)
-	if !regexp.MustCompile(`^时间测试_\d{8}_\d{6}\.csv$`).MatchString(base) {
-		t.Fatalf("{time} 模板丢失时间戳，got %q", base)
+	if !regexp.MustCompile(`^result_\d{8}_\d{6}\.csv$`).MatchString(base) {
+		t.Fatalf("{time} 模板应保留用户主干并替换时间戳，got %q", base)
 	}
 }
 

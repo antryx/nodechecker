@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/antryx/nodechecker/internal/config"
@@ -82,6 +83,7 @@ type IPProfile struct {
 	RawRes            bool // ippure isResidential
 	RawMobile         bool // ip-api mobile
 	RawHosting        bool // ip-api hosting
+	HasRawHosting     bool // ip-api 是否显式返回 hosting；false 与缺失不能混用
 	RawProxy          bool // ip-api proxy
 	RawBroadcast      bool // ippure isBroadcast
 	HasRawBcast       bool
@@ -102,6 +104,7 @@ type IPProfile struct {
 	CoverageTotal int    // 按协议族动态计算的分母（IPv4 为 5，IPv6 为 3）
 
 	transportAborted bool // 发起节点的代理传输被提前关闭/取消，禁止将残缺画像固化到进程缓存
+	incomplete       bool // 本轮有适用数据源未完成；只允许同一节点复用，禁止跨节点缓存
 }
 
 type cachedIPProfile struct {
@@ -116,12 +119,52 @@ var (
 	ipProfileCacheCount atomic.Int64
 )
 
+// ipProfileBudget 是单次出口 IP 画像（RIR 反查 + 风险库）的总预算。
+// 外层 singleflight 与 buildIPProfile 各自设一次是有意的双重保险：
+// 任一处被绕过（例如将来新增调用方）都不会让画像阶段无上限等待。
+const ipProfileBudget = 9 * time.Second
+
+// directOriginTransport 只允许固定官方 HTTPS origin。重定向会被客户端关闭，
+// 同时 RoundTrip 还会二次校验 scheme/host/port，避免将来新增调用点绕过约束。
+type directOriginTransport struct {
+	allowedHost string
+	base        *http.Transport
+}
+
+func (t *directOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req == nil || req.URL == nil || !directOriginURL(req.URL, t.allowedHost) {
+		return nil, fmt.Errorf("direct request must use https://%s (443)", t.allowedHost)
+	}
+	return t.base.RoundTrip(req)
+}
+
+func directOriginURL(u *url.URL, allowedHost string) bool {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Hostname(), allowedHost) {
+		return false
+	}
+	port := u.Port()
+	return port == "" || port == "443"
+}
+
+func newDirectOriginClient(timeout time.Duration, allowedHost string) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &directOriginTransport{
+			allowedHost: allowedHost,
+			base:        &http.Transport{Proxy: nil},
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 // RIPEstat fallback is explicitly direct: ignore environment proxy settings.
-var directWHOISClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{Proxy: nil}}
+var directWHOISClient = newDirectOriginClient(6*time.Second, "stat.ripe.net")
 
 // 公共 Tor 出口列表不含任何被测节点 IP，生产环境优先直连拉取（忽略系统代理），
 // 避免首节点提前 Close() 或慢节点把失败缓存 2 分钟而连带废掉整轮检测。
-var directTorListClient = &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: nil}}
+var directTorListClient = newDirectOriginClient(4*time.Second, "check.torproject.org")
 
 // cachedWHOIS 合并同一 IP 的 RIPEstat WHOIS 查询。
 // 更宽的固定网段可能含有不同子分配，不能无验证地共享登记信息。
@@ -503,7 +546,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 						if shared == nil {
 							shared = context.Background()
 						}
-						qctx, cancel := context.WithTimeout(shared, 9*time.Second)
+						qctx, cancel := context.WithTimeout(shared, ipProfileBudget)
 						defer cancel()
 						entry.profile = e.buildIPProfile(qctx)
 						if entry.profile == nil || errors.Is(qctx.Err(), context.Canceled) || errors.Is(qctx.Err(), context.DeadlineExceeded) || entry.profile.transportAborted {
@@ -522,7 +565,9 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 				case <-entry.done:
 					if fetchCtx.Err() != nil {
 						timedOut = true
-					} else if entry.profile != nil {
+					} else if entry.profile != nil && (!loaded || !entry.profile.incomplete) {
+						// 领衔者可以保留本次半残诊断供同一节点复用；已经加入同一
+						// singleflight 的兄弟节点不能拿到它，必须各自重拉。
 						prof = entry.profile
 					} else if !loaded {
 						// 领跑者自身已中止/失败，避免在同一条已损坏的传输上立刻重跑
@@ -573,7 +618,7 @@ func cacheableNodeIPProfile(p *IPProfile) bool {
 // transport timeout, cancellation, or source conflict is only a partial
 // observation and must be retried by a later healthy connection.
 func cacheableIPProfile(p *IPProfile) bool {
-	if p == nil || p.SourceConflict || p.transportAborted || p.Attribution == "" || p.Attribution == "-" {
+	if p == nil || p.SourceConflict || p.transportAborted || p.incomplete || p.Attribution == "" || p.Attribution == "-" {
 		return false
 	}
 	hasAnySource := p.HasIPPure || p.HasIPAPI || p.HasIPInfo || p.HasWHOIS || p.HasPrefixOverview ||
@@ -614,16 +659,29 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		FraudScore:     -1,
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, 9*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, ipProfileBudget)
 	defer cancel()
 	cli := e.NewClient(3)
 
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var aborted atomic.Bool
+	var incomplete atomic.Bool
 	markIfAbort := func(err error) {
 		if isTransportAbortErr(ctx, err) {
 			aborted.Store(true)
+		}
+		// 即使错误不属于 transportAbort 的狭义子集，也不能把本轮画像
+		// 当作所有适用来源都已完成后再跨节点复用。
+		incomplete.Store(true)
+	}
+	markIncomplete := func() {
+		incomplete.Store(true)
+	}
+	markTorIncomplete := func(targetIP string) {
+		addr, err := netip.ParseAddr(strings.TrimSpace(targetIP))
+		if err == nil && addr.Unmap().Is4() && !checkIsBogon(addr.String()) {
+			markIncomplete()
 		}
 	}
 
@@ -650,12 +708,15 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	wg.Add(1)
 	goSafe(func() {
 		defer wg.Done()
-		code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, "https://my.ippure.com/v1/info", map[string]string{
+		code, body, _, err := doIPRequestRead(ctx, cli, http.MethodGet, "https://my.ippure.com/v1/info", map[string]string{
 			"Accept": "application/json",
 		}, nil, 16*1024)
 		if err != nil {
 			markIfAbort(err)
 			return
+		}
+		if incompleteIPSourceHTTPStatus(code) {
+			markIncomplete()
 		}
 		if code != http.StatusOK {
 			return
@@ -669,7 +730,8 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			IsResidential *bool  `json:"isResidential"`
 			IsBroadcast   *bool  `json:"isBroadcast"`
 		}
-		if json.Unmarshal(body, &res) != nil {
+		if err := json.Unmarshal(body, &res); err != nil {
+			markIncomplete()
 			return
 		}
 		mu.Lock()
@@ -726,6 +788,9 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			markIfAbort(err)
 			return
 		}
+		if incompleteIPSourceHTTPStatus(code) {
+			markIncomplete()
+		}
 		var res struct {
 			Status      string `json:"status"`
 			Message     string `json:"message"`
@@ -740,6 +805,9 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			Query       string `json:"query"`
 		}
 		unmarshalErr := json.Unmarshal(body, &res)
+		if unmarshalErr != nil {
+			markIncomplete()
+		}
 		quotaKey := initialIP
 		if quotaKey == "" && unmarshalErr == nil {
 			quotaKey = strings.TrimSpace(res.Query)
@@ -752,11 +820,12 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			if quotaKey != "" {
 				noteIPAPICooldown(quotaKey, ttl)
 			}
-			if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
-				return
-			}
 		}
 		if unmarshalErr != nil || code != http.StatusOK || res.Status != "success" {
+			return
+		}
+		if strings.TrimSpace(res.Query) == "" {
+			markIncomplete()
 			return
 		}
 		mu.Lock()
@@ -800,6 +869,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		}
 		if res.Hosting != nil {
 			p.RawHosting = *res.Hosting
+			p.HasRawHosting = true
 		}
 		if res.Proxy != nil {
 			p.RawProxy = *res.Proxy
@@ -826,12 +896,15 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			wg.Add(1)
 			goSafe(func() {
 				defer wg.Done()
-				code, hdr, body, _, err := doRequestReadHeaders(ctx, cli, http.MethodGet, ipInfoURL, map[string]string{
+				code, hdr, body, _, err := doIPRequestReadHeaders(ctx, cli, http.MethodGet, ipInfoURL, map[string]string{
 					"Accept": "application/json",
 				}, nil, 16*1024)
 				if err != nil {
 					markIfAbort(err)
 					return
+				}
+				if incompleteIPSourceHTTPStatus(code) {
+					markIncomplete()
 				}
 				if code == http.StatusTooManyRequests && initialIP != "" {
 					noteExitCooldown(&ipinfoCooldowns, &ipinfoCooldownsCount, initialIP, parseRetryAfterSec(hdr), 120)
@@ -848,7 +921,8 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 					Country  string `json:"country"`
 					Org      string `json:"org"` // 形如 "AS15169 Google LLC"
 				}
-				if json.Unmarshal(body, &res) != nil {
+				if err := json.Unmarshal(body, &res); err != nil {
+					markIncomplete()
 					return
 				}
 				// ipinfo.io 限速/错误时返回 429 状态码的 JSON（{"status":429,...}），该形状没有 ip 字段，这里自然丢弃
@@ -906,6 +980,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			defer wg.Done()
 			wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, e.RootCtx, cli, targetIP)
 			if wCountry == "" && wNet == "" && wDescr == "" {
+				markIncomplete()
 				return
 			}
 			mu.Lock()
@@ -963,6 +1038,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			defer wg.Done()
 			loaded, hit := queryTorExitListCached(ctx, e.RootCtx, cli, targetIP)
 			if !loaded {
+				markTorIncomplete(targetIP)
 				return
 			}
 			mu.Lock()
@@ -976,7 +1052,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 
 	if sourceConflict {
 		// 不基于先返回的地址补查 WHOIS/风险分，也不输出任何一方的画像。
-		return &IPProfile{SourceConflict: true, FraudScore: -1, Attribution: AttrUnknown, PrimaryType: TypeUnknown}
+		return &IPProfile{SourceConflict: true, FraudScore: -1, Attribution: AttrUnknown, PrimaryType: TypeUnknown, transportAborted: aborted.Load(), incomplete: incomplete.Load()}
 	}
 
 	// 若刚通过数据源 1/2 才拿到 IP（此前 initialIP 为空），并发补查 WHOIS / Scamalytics / StopForumSpam / Tor list；
@@ -989,6 +1065,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			defer wg2.Done()
 			wCountry, wNet, wDescr := cachedQueryRIPEStatWHOIS(ctx, e.RootCtx, cli, targetIP)
 			if wCountry == "" && wNet == "" && wDescr == "" {
+				markIncomplete()
 				return
 			}
 			mu.Lock()
@@ -1038,6 +1115,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			defer wg2.Done()
 			loaded, hit := queryTorExitListCached(ctx, e.RootCtx, cli, targetIP)
 			if !loaded {
+				markTorIncomplete(targetIP)
 				return
 			}
 			mu.Lock()
@@ -1055,6 +1133,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 			defer wg2.Done()
 			asn, holder := cachedQueryRIPEStatPrefixOverview(ctx, e.RootCtx, cli, targetIP)
 			if asn <= 0 && holder == "" {
+				markIncomplete()
 				return
 			}
 			mu.Lock()
@@ -1073,6 +1152,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	}
 	wg2.Wait()
 	p.transportAborted = aborted.Load()
+	p.incomplete = incomplete.Load()
 
 	if !p.HasIPPure && !p.HasIPAPI && !p.HasIPInfo && !p.HasWHOIS && !p.HasPrefixOverview && !validIPPureFraudScore(p.FraudScore) && !p.HasScamalytics && !p.HasStopForumSpam && !p.InTorList && !isPublicDNSIP(p.IP) {
 		// 没有证据时不推断机房，也不把无法检查的标签报告为“无”。
@@ -1084,13 +1164,26 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 	return p
 }
 
+func incompleteIPSourceHTTPStatus(code int) bool {
+	// 4xx（包括 429）可视为明确的业务拒绝/无数据；5xx、408 和
+	// 未知的服务端异常不能证明来源已完整响应。
+	return code == http.StatusRequestTimeout || code >= 500
+}
+
 // isTransportAbortErr 判断错误是否使本次画像不完整。除本地连接关闭和取消外，
-// DeadlineExceeded 也必须计为中止：任何数据源超时都不能被后续节点当作完整画像复用。
+// 不完整的 HTTP body、连接重置和超时也必须计为中止：任何数据源残缺都不能被
+// 后续节点当作完整画像复用。
 func isTransportAbortErr(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
 	// Keep ctx in the signature at call sites: it documents that the error is
@@ -1178,7 +1271,25 @@ func parseRetryAfterSec(h http.Header) int {
 	return 0
 }
 
-// fetchIPAPI 与 doRequestRead 类似，但额外返回响应头以读取 ip-api 官方限流配额 X-Rl / X-Ttl。
+// doIPRequestRead 是仅用于 IP 画像的完整响应读取包装。通用解锁探测仍
+// 使用 doRequestRead，避免 H-04 的缓存保护改变其他平台的响应语义。
+func doIPRequestRead(ctx context.Context, client *http.Client, method, targetURL string, headers map[string]string, reqBody io.Reader, maxBytes int64) (int, []byte, string, error) {
+	code, _, body, finalURL, truncated, err := doRequestReadHeadersTruncated(ctx, client, method, targetURL, headers, reqBody, maxBytes)
+	if err == nil && truncated {
+		err = fmt.Errorf("response body exceeds %d bytes", maxBytes)
+	}
+	return code, body, finalURL, err
+}
+
+func doIPRequestReadHeaders(ctx context.Context, client *http.Client, method, targetURL string, headers map[string]string, reqBody io.Reader, maxBytes int64) (int, http.Header, []byte, string, error) {
+	code, hdr, body, finalURL, truncated, err := doRequestReadHeadersTruncated(ctx, client, method, targetURL, headers, reqBody, maxBytes)
+	if err == nil && truncated {
+		err = fmt.Errorf("response body exceeds %d bytes", maxBytes)
+	}
+	return code, hdr, body, finalURL, err
+}
+
+// fetchIPAPI 与 doIPRequestRead 类似，但额外返回响应头以读取 ip-api 官方限流配额 X-Rl / X-Ttl。
 // 不显式设置 Accept-Encoding，让 http.Transport 自动协商并解压 gzip。
 func fetchIPAPI(ctx context.Context, cli *http.Client, targetURL string) (int, http.Header, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
@@ -1192,9 +1303,13 @@ func fetchIPAPI(ctx context.Context, cli *http.Client, targetURL string) (int, h
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
+	const maxBodyBytes = 16 * 1024
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if readErr != nil {
 		return resp.StatusCode, resp.Header, body, readErr
+	}
+	if len(body) > maxBodyBytes {
+		return resp.StatusCode, resp.Header, body[:maxBodyBytes], fmt.Errorf("ip-api response exceeds %d bytes", maxBodyBytes)
 	}
 	return resp.StatusCode, resp.Header, body, nil
 }
@@ -1351,7 +1466,7 @@ func resolveIPInfoURL(rawURL, initialIP string) string {
 }
 
 func queryRIPEStatPrefixOverview(ctx context.Context, cli *http.Client, ip string) (asn int, holder string) {
-	code, body, _, err := doRequestRead(
+	code, body, _, err := doIPRequestRead(
 		ctx,
 		cli,
 		http.MethodGet,
@@ -1449,6 +1564,7 @@ func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *
 	}
 }
 
+// queryScamalyticsScore 仅测试使用；生产路径走 queryScamalyticsScoreErr 以保留错误。
 func queryScamalyticsScore(ctx context.Context, cli *http.Client, ip string) int {
 	sc, _ := queryScamalyticsScoreErr(ctx, cli, ip)
 	return sc
@@ -1459,7 +1575,7 @@ func queryScamalyticsScoreErr(ctx context.Context, cli *http.Client, ip string) 
 	if exitCooldownActive(&scamalyticsCooldowns, &scamalyticsCooldownsCount, ip) {
 		return -1, nil
 	}
-	code, hdr, body, _, err := doRequestReadHeaders(
+	code, hdr, body, _, err := doIPRequestReadHeaders(
 		ctx,
 		cli,
 		http.MethodGet,
@@ -1475,6 +1591,9 @@ func queryScamalyticsScoreErr(ctx context.Context, cli *http.Client, ip string) 
 		noteExitCooldown(&scamalyticsCooldowns, &scamalyticsCooldownsCount, ip, parseRetryAfterSec(hdr), 120)
 		return -1, nil
 	}
+	if incompleteIPSourceHTTPStatus(code) {
+		return -1, fmt.Errorf("scamalytics HTTP %d", code)
+	}
 	if code != http.StatusOK {
 		return -1, nil
 	}
@@ -1487,7 +1606,7 @@ func queryScamalyticsScoreErr(ctx context.Context, cli *http.Client, ip string) 
 			return v, nil
 		}
 	}
-	return -1, nil
+	return -1, fmt.Errorf("scamalytics response did not contain a valid score")
 }
 
 type stopForumSpamResult struct {
@@ -1497,7 +1616,8 @@ type stopForumSpamResult struct {
 	torExit   bool
 }
 
-// queryStopForumSpam 查询 StopForumSpam 免费无 key 接口（不回退直连，避免泄漏被测 IP）。
+// queryStopForumSpam 仅测试使用（丢弃错误）；生产路径走 queryStopForumSpamErr 以保留错误。
+// 查询 StopForumSpam 免费无 key 接口，不回退直连，避免泄漏被测 IP。
 func queryStopForumSpam(ctx context.Context, cli *http.Client, ip string) stopForumSpamResult {
 	res, _ := queryStopForumSpamErr(ctx, cli, ip)
 	return res
@@ -1512,7 +1632,7 @@ func queryStopForumSpamErr(ctx context.Context, cli *http.Client, ip string) (st
 		return stopForumSpamResult{}, nil
 	}
 	u := "https://api.stopforumspam.org/api?ip=" + url.QueryEscape(ip) + "&json"
-	code, hdr, body, _, err := doRequestReadHeaders(ctx, cli, http.MethodGet, u, map[string]string{
+	code, hdr, body, _, err := doIPRequestReadHeaders(ctx, cli, http.MethodGet, u, map[string]string{
 		"Accept": "application/json",
 	}, nil, 16*1024)
 	if err != nil {
@@ -1521,6 +1641,9 @@ func queryStopForumSpamErr(ctx context.Context, cli *http.Client, ip string) (st
 	if code == http.StatusTooManyRequests {
 		noteExitCooldown(&stopforumspamCooldowns, &stopforumspamCooldownsCount, ip, parseRetryAfterSec(hdr), 120)
 		return stopForumSpamResult{}, nil
+	}
+	if incompleteIPSourceHTTPStatus(code) {
+		return stopForumSpamResult{}, fmt.Errorf("stopforumspam HTTP %d", code)
 	}
 	if code != http.StatusOK {
 		return stopForumSpamResult{}, nil
@@ -1534,8 +1657,14 @@ func queryStopForumSpamErr(ctx context.Context, cli *http.Client, ip string) (st
 			TorExit   *int   `json:"torexit"`
 		} `json:"ip"`
 	}
-	if json.Unmarshal(body, &res) != nil || res.Success != 1 || res.IP.Appears == nil || res.IP.Frequency == nil {
+	if err := json.Unmarshal(body, &res); err != nil {
+		return stopForumSpamResult{}, err
+	}
+	if res.Success != 1 {
 		return stopForumSpamResult{}, nil
+	}
+	if res.IP.Appears == nil || res.IP.Frequency == nil {
+		return stopForumSpamResult{}, fmt.Errorf("stopforumspam response missing appears/frequency")
 	}
 	if v := strings.TrimSpace(res.IP.Value); v != "" && !acceptProfileSourceIP(ip, v) {
 		return stopForumSpamResult{}, nil
@@ -1543,7 +1672,7 @@ func queryStopForumSpamErr(ctx context.Context, cli *http.Client, ip string) (st
 	appears := *res.IP.Appears
 	freq := *res.IP.Frequency
 	if (appears != 0 && appears != 1) || freq < 0 {
-		return stopForumSpamResult{}, nil
+		return stopForumSpamResult{}, fmt.Errorf("stopforumspam response contains invalid appears/frequency")
 	}
 	return stopForumSpamResult{
 		ok:        true,
@@ -1658,24 +1787,25 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 	}
 }
 
-func fetchTorExitList(parentCtx context.Context, cli *http.Client) map[netip.Addr]struct{} {
-	parsed, _ := fetchTorExitListDetailed(parentCtx, cli)
-	return parsed
-}
-
 func fetchTorExitListDetailed(parentCtx context.Context, cli *http.Client) (map[netip.Addr]struct{}, bool) {
 	qctx, cancel := context.WithTimeout(parentCtx, 4*time.Second)
 	defer cancel()
-	code, body, _, err := doRequestRead(qctx, cli, http.MethodGet, "https://check.torproject.org/torbulkexitlist", nil, nil, torExitListMaxBytes)
+	code, _, body, _, truncated, err := doRequestReadHeadersTruncated(qctx, cli, http.MethodGet, "https://check.torproject.org/torbulkexitlist", nil, nil, torExitListMaxBytes)
 	if err != nil {
-		// Both cancellation and deadline expiry of the owner context make
-		// this observation incomplete. A sibling's expired budget must not
-		// become a process-wide Tor-list failure cooldown.
-		aborted := isTransportAbortErr(parentCtx, err) || parentCtx.Err() != nil
-		return nil, aborted
+		// Any request/body-read error leaves the observation incomplete,
+		// including errors returned by a custom transport without a context
+		// error. Never turn that shared-path failure into a global negative
+		// cache entry; a later caller must be able to retry the fetch.
+		return nil, true
 	}
 	if code != http.StatusOK {
 		return nil, false
+	}
+	if truncated {
+		// The list is only a positive lookup table. Never publish a prefix as
+		// complete, and do not turn an incomplete response into a failure
+		// cooldown either: the next caller should be able to retry it.
+		return nil, true
 	}
 	out := make(map[netip.Addr]struct{}, 1024)
 	for _, line := range strings.Split(string(body), "\n") {
@@ -1701,7 +1831,7 @@ func fetchTorExitListDetailed(parentCtx context.Context, cli *http.Client) (map[
 
 func queryRIPEStatWHOIS(ctx context.Context, cli *http.Client, ip string) (country, netname, descr string) {
 	u := "https://stat.ripe.net/data/whois/data.json?resource=" + url.QueryEscape(ip)
-	code, body, _, err := doRequestRead(ctx, cli, http.MethodGet, u, map[string]string{
+	code, body, _, err := doIPRequestRead(ctx, cli, http.MethodGet, u, map[string]string{
 		"Accept": "application/json",
 	}, nil, 512*1024)
 	if err != nil || code != http.StatusOK {
@@ -1848,13 +1978,16 @@ func EvaluateCleanIPModel(p *IPProfile) {
 	orgHasHosting := containsAnyWordToken(strings.ToLower(p.OrgName+" "+p.WHOISDescr+" "+p.ASOrg), hostingKeywords)
 	isGov := containsAnyWordToken(allText, govKeywords) || isGovRDNS(p.ReverseDNS)
 	isEdu := containsAnyWordToken(allText, eduKeywords) || isEduRDNS(p.ReverseDNS)
+	// HasIPAPI=True但 hosting 字段缺失时，不能把零值 bool 当成显式 false。
+	// 没有 ip-api 的 profile 仍可依据其他正面证据分类。
+	hostingKnown := p.RawHosting || p.HasRawHosting || !p.HasIPAPI
 
 	switch {
-	case isGov && !p.RawHosting:
+	case isGov && hostingKnown && !p.RawHosting:
 		p.PrimaryType = TypeGovernment
 		p.SubnetFeature = "正常"
 
-	case isEdu && !p.RawHosting:
+	case isEdu && hostingKnown && !p.RawHosting:
 		p.PrimaryType = TypeEducation
 		p.SubnetFeature = "正常"
 
@@ -1880,7 +2013,7 @@ func EvaluateCleanIPModel(p *IPProfile) {
 			p.SubnetFeature = "正常"
 		}
 
-	case p.HasIPAPI && !p.RawHosting && (p.OrgName != "" || p.ASOrg != ""):
+	case p.HasIPAPI && hostingKnown && !p.RawHosting && (p.OrgName != "" || p.ASOrg != ""):
 		p.PrimaryType = TypeBusiness
 		p.SubnetFeature = "正常"
 

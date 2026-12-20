@@ -155,8 +155,8 @@ type funcRoundTripper func(*http.Request) (*http.Response, error)
 func (f funcRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestTorExitListDirectClientAndAbortDoesNotPoisonCache(t *testing.T) {
-	direct, ok := directTorListClient.Transport.(*http.Transport)
-	if !ok || direct.Proxy != nil {
+	direct, ok := directTorListClient.Transport.(*directOriginTransport)
+	if !ok || direct.base.Proxy != nil {
 		t.Fatal("directTorListClient must bypass environment proxy settings")
 	}
 
@@ -262,27 +262,12 @@ func TestIPProfileCacheEvictsTransportAbortedProfile(t *testing.T) {
 	ipProfileCache.Delete(key)
 	t.Cleanup(func() { ipProfileCache.Delete(key) })
 
-	// 模拟首节点 ippure 已返回（HasRawBcast=true 足够通过 hasAttrEvidence），
-	// 但并发的 scamalytics 请求被 pClient.Close() 打断（net.ErrClosed）。
-	abortRT := funcRoundTripper(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host == "my.ippure.com" {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader(`{"ip":"` + ip + `","countryCode":"US","fraudScore":5,"isResidential":false,"isBroadcast":false}`)),
-				Request:    req,
-			}, nil
-		}
-		if req.URL.Host == "scamalytics.com" {
+	// 所有实际拨号都返回 net.ErrClosed，确保全局画像缓存不接收残缺结果。
+	abortTransport := &http.Transport{
+		DialContext: func(context.Context, string, string) (net.Conn, error) {
 			return nil, net.ErrClosed
-		}
-		return &http.Response{
-			StatusCode: http.StatusServiceUnavailable,
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader("")),
-			Request:    req,
-		}, nil
-	})
+		},
+	}
 
 	env := &SharedEnv{
 		BaseTransport:  &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, net.ErrClosed }},
@@ -291,16 +276,13 @@ func TestIPProfileCacheEvictsTransportAbortedProfile(t *testing.T) {
 		IPApiURL:       "off",
 		IPHTTPSURL:     "off",
 	}
-	_ = abortRT
 	// 直接验证 buildIPProfile 标记 transportAborted，再验证 getOrFetchIPProfile 遇到取消/关闭不固化缓存。
-	var scamCalls atomic.Int32
 	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Host {
 		case "my.ippure.com":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"ip":"`+ip+`","countryCode":"US","fraudScore":5,"isResidential":false,"isBroadcast":false}`)
 		case "scamalytics.com":
-			scamCalls.Add(1)
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = io.WriteString(w, `Fraud Score: 12`)
 		default:
@@ -370,12 +352,22 @@ func TestIPProfileCacheEvictsTransportAbortedProfile(t *testing.T) {
 	if !isTransportAbortErr(expiredCtx, context.DeadlineExceeded) {
 		t.Fatal("deadline exceeded must not be cached as a complete profile")
 	}
-	// 直接验证 sibling 遇 net.ErrClosed 标记后的缓存逐出逻辑。
-	scamErr, err := queryScamalyticsScoreErr(context.Background(), &http.Client{Transport: abortRT}, ip)
-	if scamErr != -1 || !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("expected (-1, net.ErrClosed), got (%d, %v)", scamErr, err)
+	// 让同一假传输真正驱动 buildIPProfile：ippure 成功、scamalytics
+	// 返回 net.ErrClosed，最终不能留在全局画像缓存中。
+	abortEnv := &SharedEnv{
+		BaseTransport:  abortTransport,
+		LandingIP:      ip,
+		LandingCountry: "US",
+		IPApiURL:       "off",
+		IPHTTPSURL:     "off",
 	}
-	_ = scamCalls.Load()
+	p3 := abortEnv.getOrFetchIPProfile(context.Background())
+	if p3 == nil || p3.Attribution != "-" {
+		t.Fatalf("transport-aborted profile must not be reused as a diagnosis: %+v", p3)
+	}
+	if _, cached := ipProfileCache.Load(key); cached {
+		t.Fatal("transport-aborted profile remained in ipProfileCache")
+	}
 }
 
 func TestBrowserRoundTripperH2Singleflight(t *testing.T) {

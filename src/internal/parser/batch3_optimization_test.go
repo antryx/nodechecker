@@ -63,7 +63,7 @@ func TestBatch3NonRetryableSubErrors(t *testing.T) {
 	}
 }
 
-func TestBatch3RemoteURLSHA256DedupStopsABARepeat(t *testing.T) {
+func TestBatch3RemoteURLSHA256DedupContinuesAfterABARepeat(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := hits.Add(1)
@@ -88,10 +88,11 @@ func TestBatch3RemoteURLSHA256DedupStopsABARepeat(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected parse error for invalid subscription bodies")
 	}
-	// ua-1 (A), DefaultSubUserAgent (B), v2rayN (A -> dup stops loop!).
-	// flag=meta fallback still runs once with A -> dup skips re-parse (max 4 hits total, never Chrome ua-4).
-	if got := hits.Load(); got != 4 {
-		t.Fatalf("expected 4 HTTP hits (loop stopped on A->B->A dup before 4th UA), got %d", got)
+	// A duplicate body skips only that body's parse; it must not prevent the
+	// remaining Chrome candidate or the flag=meta fallback from being tried.
+	// ua-1 (A), DefaultSubUserAgent (B), v2rayN (A), Chrome (A), meta (A).
+	if got := hits.Load(); got != 5 {
+		t.Fatalf("expected 5 HTTP hits after continuing past duplicate bodies, got %d", got)
 	}
 }
 
