@@ -62,7 +62,7 @@ advanced:
     retry_dead: true
     retry_zero_speed: true
     max_attempts: 2
-  crash_log:
+  logs:
     enabled: false
 `)
 	res := Config(path)
@@ -115,7 +115,7 @@ advanced:
     enabled: true
     retry_dead: false
     retry_zero_speed: false
-  crash_log:
+  logs:
     enabled: true
     dir: "bad*dir"
   debug_log_max_per_node: 5000
@@ -144,7 +144,7 @@ advanced:
 		{"output.csv_file", LevelError},       // 非法字符
 		{"output.utf8_bom", LevelWarn},
 		{"advanced.retry.enabled", LevelWarn},
-		{"advanced.crash_log.dir", LevelError}, // Windows 非法字符
+		{"advanced.logs.dir", LevelError}, // Windows 非法字符
 		{"advanced.debug_log_max_per_node", LevelWarn},
 	}
 	for _, c := range checks {
@@ -274,8 +274,8 @@ func TestEmptyYAMLNotSyntaxErrorAndNoValidationDirectoryCreation(t *testing.T) {
 	}
 	dir := filepath.Join(t.TempDir(), "no-create")
 	cfg := config.DefaultConfig()
-	cfg.Advanced.CrashLog.Enabled = true
-	cfg.Advanced.CrashLog.Dir = dir
+	cfg.Advanced.Logs.Enabled = true
+	cfg.Advanced.Logs.Dir = dir
 	res := &Result{}
 	checkAdvanced(res, cfg)
 	if _, e := os.Stat(dir); !os.IsNotExist(e) {

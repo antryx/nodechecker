@@ -38,17 +38,21 @@ type Config struct {
 	Unlock    UnlockConfig    `yaml:"unlock"`
 	Output    OutputConfig    `yaml:"output"`
 	Advanced  AdvancedConfig  `yaml:"advanced"`
+
+	// LegacyLogKeyUsed 表示本次配置里出现了旧键 advanced.crash_log（已更名为 advanced.logs）。
+	// 不参与 YAML 解析，由 applyLegacyAliases 置位，供 main 打印迁移提示、-validate 报警告。
+	LegacyLogKeyUsed bool `yaml:"-"`
 }
 
 // AdvancedConfig 失败重测、诊断日志与进度条等高级选项
 type AdvancedConfig struct {
 	Retry               RetryConfig       `yaml:"retry"`                  // 失败节点自动重测
-	CrashLog            CrashLogConfig    `yaml:"crash_log"`              // 崩溃 / 异常节点日志
+	Logs                LogsConfig        `yaml:"logs"`                   // 诊断日志（崩溃堆栈 + 失败明细；旧键 crash_log 仍兼容）
 	ProgressBar         ProgressBarConfig `yaml:"progress_bar"`           // 实时进度条
 	DebugLogMaxPerNode  int               `yaml:"debug_log_max_per_node"` // 单个节点日志最多记录的内核日志行数
 	DebugKeepMihomoLogs bool              `yaml:"debug_keep_mihomo_logs"` // 是否保留（并写入日志）Mihomo 内核自身的日志
 	// Debug 是「详细诊断」总开关，等价于命令行的 -debug：开启后展开成
-	// crash_log.enabled + crash_log.capture_node_error + debug_keep_mihomo_logs，
+	// logs.enabled + logs.capture_node_error + debug_keep_mihomo_logs，
 	// 即逐节点链路、内核日志、失败明细一次性打开。想要单项控制就别开它，直接写下面的键。
 	Debug bool `yaml:"debug"`
 }
@@ -66,8 +70,11 @@ type RetryConfig struct {
 // 因此叫 logs 而不是 crash-logs：绝大多数时候这里根本没有崩溃，是排查用的运行日志。
 const DefaultLogDir = "logs"
 
-// CrashLogConfig 崩溃 / 诊断日志配置
-type CrashLogConfig struct {
+// LogsConfig 诊断日志配置（目录名与键名都叫 logs；旧键 advanced.crash_log 仍被兼容，见 applyLegacyAliases）
+//
+// 历史包袱：这个键曾叫 crash_log，但目录里绝大多数时候并没有崩溃，装的是
+// env.txt / index.md / failed-nodes.log / node-traces/ / panic.txt，因此按内容改名为 logs。
+type LogsConfig struct {
 	Enabled          bool   `yaml:"enabled"`            // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
 	Dir              string `yaml:"dir"`                // 日志目录（默认 logs，见 DefaultLogDir）
 	CapturePanic     bool   `yaml:"capture_panic"`      // 捕获未预期 panic 并写盘（便于反馈问题）
@@ -229,7 +236,7 @@ func DefaultConfig() *Config {
 				RetryZeroSpeed: true,
 				MaxAttempts:    2,
 			},
-			CrashLog: CrashLogConfig{
+			Logs: LogsConfig{
 				Enabled:          false,
 				Dir:              DefaultLogDir,
 				CapturePanic:     true,
@@ -298,8 +305,59 @@ func LoadBytes(data []byte) (*Config, error) {
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
+	applyLegacyAliases(cfg, data)
 	cfg.Normalize()
 	return cfg, nil
+}
+
+// legacyAliases 只用于识别「用户还在写旧键」，不参与主解析。
+// 之所以要对同一份字节再解一次，是因为主结构体里已经没有 crash_log 字段，
+// 宽松解析会把它静默忽略——那正是我们想避免的「设置凭空消失」。
+// 字段用指针是为了区分「没写」与「写了 false/空串」：旧键只覆盖它显式写出的项，
+// 其余保持 DefaultConfig 的默认值（否则只写一条 enabled 会把 capture_panic 等默认 true 冲成 false）。
+type logsAlias struct {
+	Enabled          *bool   `yaml:"enabled"`
+	Dir              *string `yaml:"dir"`
+	CapturePanic     *bool   `yaml:"capture_panic"`
+	CaptureNodeError *bool   `yaml:"capture_node_error"`
+}
+
+type legacyAliases struct {
+	Advanced struct {
+		Logs     *logsAlias `yaml:"logs"`
+		CrashLog *logsAlias `yaml:"crash_log"`
+	} `yaml:"advanced"`
+}
+
+// applyLegacyAliases 兼容 advanced.crash_log → advanced.logs 的更名：
+//   - 只写旧键：把旧键显式写出的字段覆盖到默认值之上，并置 LegacyLogKeyUsed 供调用方提示迁移；
+//   - 新旧都写：以新键为准（不合并，避免半新半旧更难理解），但同样提示；
+//   - 只写新键 / 都没写：什么都不做。
+func applyLegacyAliases(cfg *Config, data []byte) {
+	var alias legacyAliases
+	if err := yaml.Unmarshal(data, &alias); err != nil {
+		return // 主解析已成功，别名解析失败只可能是结构异常，忽略即可
+	}
+	legacy := alias.Advanced.CrashLog
+	if legacy == nil {
+		return
+	}
+	cfg.LegacyLogKeyUsed = true
+	if alias.Advanced.Logs != nil {
+		return
+	}
+	if legacy.Enabled != nil {
+		cfg.Advanced.Logs.Enabled = *legacy.Enabled
+	}
+	if legacy.Dir != nil {
+		cfg.Advanced.Logs.Dir = *legacy.Dir
+	}
+	if legacy.CapturePanic != nil {
+		cfg.Advanced.Logs.CapturePanic = *legacy.CapturePanic
+	}
+	if legacy.CaptureNodeError != nil {
+		cfg.Advanced.Logs.CaptureNodeError = *legacy.CaptureNodeError
+	}
 }
 
 // Normalize 修正边界值
@@ -382,8 +440,8 @@ func (c *Config) Normalize() {
 	if c.Advanced.Retry.MaxAttempts > 3 {
 		c.Advanced.Retry.MaxAttempts = 3
 	}
-	if strings.TrimSpace(c.Advanced.CrashLog.Dir) == "" {
-		c.Advanced.CrashLog.Dir = DefaultLogDir
+	if strings.TrimSpace(c.Advanced.Logs.Dir) == "" {
+		c.Advanced.Logs.Dir = DefaultLogDir
 	}
 	if c.Advanced.DebugLogMaxPerNode <= 0 {
 		c.Advanced.DebugLogMaxPerNode = 200
@@ -397,8 +455,8 @@ func (c *Config) ApplyDebugBundle() {
 	if !c.Advanced.Debug {
 		return
 	}
-	c.Advanced.CrashLog.Enabled = true
-	c.Advanced.CrashLog.CaptureNodeError = true
+	c.Advanced.Logs.Enabled = true
+	c.Advanced.Logs.CaptureNodeError = true
 	c.Advanced.DebugKeepMihomoLogs = true
 }
 

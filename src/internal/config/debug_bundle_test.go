@@ -11,10 +11,10 @@ func TestNormalizeDebugBundleExpands(t *testing.T) {
 	t.Run("关闭时不改动其它开关", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Advanced.Debug = false
-		cfg.Advanced.CrashLog.Enabled = false
+		cfg.Advanced.Logs.Enabled = false
 		cfg.Advanced.DebugKeepMihomoLogs = false
 		cfg.Normalize()
-		if cfg.Advanced.CrashLog.Enabled || cfg.Advanced.DebugKeepMihomoLogs {
+		if cfg.Advanced.Logs.Enabled || cfg.Advanced.DebugKeepMihomoLogs {
 			t.Fatalf("debug=false must not touch sub switches: %+v", cfg.Advanced)
 		}
 	})
@@ -22,12 +22,12 @@ func TestNormalizeDebugBundleExpands(t *testing.T) {
 	t.Run("开启时展开三项", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Advanced.Debug = true
-		cfg.Advanced.CrashLog.Enabled = false
-		cfg.Advanced.CrashLog.CaptureNodeError = false
+		cfg.Advanced.Logs.Enabled = false
+		cfg.Advanced.Logs.CaptureNodeError = false
 		cfg.Advanced.DebugKeepMihomoLogs = false
 		cfg.Normalize()
-		if !cfg.Advanced.CrashLog.Enabled || !cfg.Advanced.CrashLog.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
-			t.Fatalf("debug=true must expand to crash log + node error + kernel logs: %+v", cfg.Advanced.CrashLog)
+		if !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
+			t.Fatalf("debug=true must expand to crash log + node error + kernel logs: %+v", cfg.Advanced.Logs)
 		}
 	})
 

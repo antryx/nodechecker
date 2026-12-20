@@ -90,7 +90,7 @@ func main() {
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
-	flag.BoolVar(&crashLog, "crash-log", false, "启用诊断日志（崩溃堆栈 + 失败明细；不含逐节点链路，后者用 -debug；也可在 config.yaml 的 advanced.crash_log.enabled 开启）")
+	flag.BoolVar(&crashLog, "crash-log", false, "启用诊断日志（崩溃堆栈 + 失败明细；不含逐节点链路，后者用 -debug；也可在 config.yaml 的 advanced.logs.enabled 开启）")
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
@@ -192,9 +192,9 @@ func main() {
 
 	// 诊断日志：panic 先落盘再继续抛出，绝不吞异常
 	sink, sinkErr := debuglog.Init(debuglog.Options{
-		Enabled:      cfg.Advanced.CrashLog.Enabled,
-		Dir:          cfg.Advanced.CrashLog.Dir,
-		CapturePanic: cfg.Advanced.CrashLog.CapturePanic,
+		Enabled:      cfg.Advanced.Logs.Enabled,
+		Dir:          cfg.Advanced.Logs.Dir,
+		CapturePanic: cfg.Advanced.Logs.CapturePanic,
 		MaxLogLines:  cfg.Advanced.DebugLogMaxPerNode,
 		Prefix:       "运行",
 		Version:      AppVersion,
@@ -202,8 +202,12 @@ func main() {
 	if sinkErr != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 诊断日志初始化失败（不影响检测）: %v\n", sinkErr)
 	}
+	// 键名迁移提示：advanced.crash_log 已更名为 advanced.logs（本版本仍兼容旧键）
+	if cfg.LegacyLogKeyUsed {
+		fmt.Println("[提示] config.yaml 里的 advanced.crash_log 已更名为 advanced.logs，本版本仍兼容，建议改名")
+	}
 	// 旧版本把日志写在 crash-logs/：改用默认目录时给一次迁移提示，免得用户以为日志丢了
-	if sink.Enabled() && cfg.Advanced.CrashLog.Dir == config.DefaultLogDir {
+	if sink.Enabled() && cfg.Advanced.Logs.Dir == config.DefaultLogDir {
 		if info, statErr := os.Stat("crash-logs"); statErr == nil && info.IsDir() {
 			fmt.Println("[提示] 旧版日志目录 crash-logs/ 已不再写入，本次起使用 logs/；旧目录可自行删除")
 		}
@@ -302,7 +306,7 @@ func main() {
 			features = append(features, "失败重测(仅1次尝试)")
 		}
 	}
-	if cfg.Advanced.CrashLog.Enabled {
+	if cfg.Advanced.Logs.Enabled {
 		features = append(features, "诊断日志")
 	}
 	if cfg.Advanced.ProgressBar.Enabled {
@@ -407,7 +411,7 @@ func main() {
 	// 大量失败节点时集中落盘一份明细，方便反馈与自查。
 	// 每个失败行会同时写进「根目录 failed-nodes.log（全量总览）」和「所属来源目录 failed-nodes.log（分源视图）」，
 	// 内容重复是有意的：前者一次看全，后者配合该来源的 node-traces/ 定位问题 —— 这不是重复写入的 bug。
-	if sink.Enabled() && cfg.Advanced.CrashLog.CaptureNodeError {
+	if sink.Enabled() && cfg.Advanced.Logs.CaptureNodeError {
 		var failedLines []string
 		// 按来源攒批后每来源只打开一次日志文件，避免逐节点开关文件。
 		failedBySource := make(map[*debuglog.Sink][]string)
@@ -787,7 +791,7 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 		cfg.Advanced.Retry.Enabled = false
 	}
 	if opts.crashLog {
-		cfg.Advanced.CrashLog.Enabled = true
+		cfg.Advanced.Logs.Enabled = true
 	}
 	if opts.debug {
 		cfg.Advanced.Debug = true

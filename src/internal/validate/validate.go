@@ -163,7 +163,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		fmt.Sprintf("解锁检测：%s（实际生效 %d 项）", onOff(cfg.Unlock.Enabled), activePlatformCount(cfg)),
 		fmt.Sprintf("带宽测速：%s（每次尝试单地址预算 %d MB，换源与重测另计）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
 		fmt.Sprintf("失败自动重测：%s（最多 %d 次尝试）", onOff(cfg.Advanced.Retry.Enabled), max(cfg.Advanced.Retry.MaxAttempts, 1)),
-		fmt.Sprintf("诊断日志：%s（目录 %s）", onOff(cfg.Advanced.CrashLog.Enabled), cfg.Advanced.CrashLog.Dir),
+		fmt.Sprintf("诊断日志：%s（目录 %s）", onOff(cfg.Advanced.Logs.Enabled), cfg.Advanced.Logs.Dir),
 		fmt.Sprintf("详细诊断：%s（逐节点链路 / 内核日志）", onOff(cfg.Advanced.Debug)),
 		"导出模式：始终按来源拆分为独立 CSV",
 	)
@@ -586,19 +586,25 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 			"等价于命令行 -debug；仅在排查问题时开启，日常跑测会明显变慢并占用磁盘，日志含节点名与来源，分享前请脱敏")
 	}
 
-	if a.CrashLog.Enabled {
-		dir := strings.TrimSpace(a.CrashLog.Dir)
+	if cfg.LegacyLogKeyUsed {
+		res.add(LevelWarn, "advanced.crash_log",
+			"旧键 advanced.crash_log 已更名为 advanced.logs（本版本仍兼容，值已按旧键生效）",
+			"把配置里的 crash_log: 改成 logs: 即可；两个键同时存在时以 logs 为准")
+	}
+
+	if a.Logs.Enabled {
+		dir := strings.TrimSpace(a.Logs.Dir)
 		if dir == "" {
-			res.add(LevelWarn, "advanced.crash_log.dir", "日志目录为空（程序会回退到默认目录 logs）", "建议显式写 logs 或绝对路径")
+			res.add(LevelWarn, "advanced.logs.dir", "日志目录为空（程序会回退到默认目录 logs）", "建议显式写 logs 或绝对路径")
 		} else if hasInvalidWindowsPathChars(dir) {
 			level := LevelError
 			if runtime.GOOS != "windows" && !strings.ContainsRune(dir, 0) && !strings.ContainsAny(dir, `*?"<>|`) {
 				level = LevelWarn
 			}
-			res.add(level, "advanced.crash_log.dir", fmt.Sprintf("日志目录包含 Windows 非法字符: %s", dir), "Windows 路径不能包含控制字符、* ? \" < > | 或盘符之外的 :")
+			res.add(level, "advanced.logs.dir", fmt.Sprintf("日志目录包含 Windows 非法字符: %s", dir), "Windows 路径不能包含控制字符、* ? \" < > | 或盘符之外的 :")
 		} else {
 			if info, err := os.Stat(dir); err == nil && !info.IsDir() {
-				res.add(LevelError, "advanced.crash_log.dir", "日志路径已存在且不是目录", "请选择一个目录")
+				res.add(LevelError, "advanced.logs.dir", "日志路径已存在且不是目录", "请选择一个目录")
 			} // 静态校验不创建目录；写权限以实际运行结果为准。
 		}
 	}
