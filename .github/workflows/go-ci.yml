@@ -163,14 +163,21 @@ jobs:
               printf '\n```\n'
             done
           } > "$RUNNER_TEMP/ci-feedback.md"
-          # 先创建新失败 Issue，成功后仅归档机器人创建的精确匹配旧记录，避免误关人工 Issue。
-          OLD_ISSUES="$(gh issue list --state open --search "Go CI failure in:title" --json number,title,author --jq '.[] | select(.author.login == "app/github-actions" and (.title | test("^Go CI failure [0-9]+$"))) | .number' || true)"
-          if gh issue create --title "Go CI failure $GITHUB_RUN_ID" --body-file "$RUNNER_TEMP/ci-feedback.md"; then
-            for old in $OLD_ISSUES; do
-              gh issue close "$old" --comment "后续 CI 运行已重新执行（当前失败见新 Issue），此条归档。" || true
-            done
+          # 复用同一条失败 Issue：之前每次失败都新开一条，一次排查下来会堆出十几条已关闭记录，
+          # 真正有用的信息（哪次失败、错误长什么样）反而淹没在里面。现在改成「同一个开放 issue
+          # 追加评论」，最新失败在最下面，历史仍然可查。
+          # 只认机器人创建、标题精确等于 "Go CI failure" 的开放 issue，绝不碰人工 issue。
+          EXISTING="$(gh issue list --state open --search "Go CI failure in:title" --json number,title,author --jq '.[] | select(.author.login == "app/github-actions" and .title == "Go CI failure") | .number' | head -1 || true)"
+          if [ -n "$EXISTING" ]; then
+            if gh issue comment "$EXISTING" --body-file "$RUNNER_TEMP/ci-feedback.md"; then
+              echo "已在既有失败 Issue #$EXISTING 追加本次失败记录。"
+            else
+              echo "::warning::向既有 Go CI failure Issue 追加记录失败（本次错误见上方日志）。"
+            fi
+          elif gh issue create --title "Go CI failure" --body-file "$RUNNER_TEMP/ci-feedback.md"; then
+            echo "已创建 Go CI failure Issue。"
           else
-            echo "::warning::Go CI failure Issue 创建失败；未关闭旧记录。"
+            echo "::warning::Go CI failure Issue 创建失败（本次错误见上方日志）。"
           fi
 
   windows-exporter:

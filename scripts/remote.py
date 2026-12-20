@@ -279,7 +279,7 @@ def main():
     )
     ap.add_argument("--artifact", action="append", default=[])
     ap.add_argument("--timeout-min", type=_positive_int, default=20, help="等待 run 完成的超时时间（分钟，必须 > 0）")
-    ap.add_argument("--keep-issue", action="store_true", help="保留结果 issue 便于排查")
+    ap.add_argument("--keep-issue", action="store_true", help="保留结果 issue 便于排查（默认读回后删除）")
     ap.add_argument("--branch", default="", help="派发到哪个分支（默认取当前 git 分支，可用 NC_BRANCH 覆盖）")
     ap.add_argument("--dry-run", action="store_true", help="只打印将要执行的派发命令，不真的触发")
     ap.add_argument("mode", choices=["test", "fuzz", "bench", "sh", "build"])
@@ -359,7 +359,10 @@ def main():
         sys.exit(f"缺失请求的产物: {', '.join(missing)}")
 
     if not ns.keep_issue:
-        gh("issue", "close", str(number), "--comment", "remote-exec 结果已读回，自动归档。")
+        # 结果 issue 只是把 runner 输出读回来的通道，读完就删：留着会把仓库 issue 列表刷满
+        # 几十条 "REMOTE_EXEC_RESULT"。删除失败（权限不足等）时退回关闭，至少不留下开放 issue。
+        if gh("issue", "delete", str(number), "--yes").returncode != 0:
+            gh("issue", "close", str(number), "--comment", "remote-exec 结果已读回，自动归档。")
     sys.exit(0 if conclusion == "success" and command_ok else 1)
 
 
