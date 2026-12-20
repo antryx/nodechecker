@@ -116,12 +116,12 @@ var (
 	ipProfileCacheCount atomic.Int64
 )
 
-// RIPEstat fallback is explicitly direct: ignore environment proxy settings.
 // ipProfileBudget 是单次出口 IP 画像（RIR 反查 + 风险库）的总预算。
 // 外层 singleflight 与 buildIPProfile 各自设一次是有意的双重保险：
 // 任一处被绕过（例如将来新增调用方）都不会让画像阶段无上限等待。
 const ipProfileBudget = 9 * time.Second
 
+// RIPEstat fallback is explicitly direct: ignore environment proxy settings.
 var directWHOISClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
 // 公共 Tor 出口列表不含任何被测节点 IP，生产环境优先直连拉取（忽略系统代理），
