@@ -57,11 +57,13 @@ func (r Result) FormatCellWithRegion(showRegion bool) string {
 	if r.RawValue != "" || r.AllowEmpty {
 		return r.RawValue
 	}
-	if r.Status != StatusUnlocked && r.Status != StatusLocked {
-		return "-" // 请求失败不是明确锁区
-	}
-	if r.Status != StatusUnlocked {
+	switch r.Status {
+	case StatusUnlocked:
+		// 继续走下方 √ 组装
+	case StatusLocked:
 		return "×"
+	default:
+		return "-" // 请求失败 / 未测不是明确锁区
 	}
 	var sb strings.Builder
 	sb.WriteString("√")

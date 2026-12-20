@@ -117,6 +117,11 @@ var (
 )
 
 // RIPEstat fallback is explicitly direct: ignore environment proxy settings.
+// ipProfileBudget 是单次出口 IP 画像（RIR 反查 + 风险库）的总预算。
+// 外层 singleflight 与 buildIPProfile 各自设一次是有意的双重保险：
+// 任一处被绕过（例如将来新增调用方）都不会让画像阶段无上限等待。
+const ipProfileBudget = 9 * time.Second
+
 var directWHOISClient = &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{Proxy: nil}}
 
 // 公共 Tor 出口列表不含任何被测节点 IP，生产环境优先直连拉取（忽略系统代理），
@@ -503,7 +508,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 						if shared == nil {
 							shared = context.Background()
 						}
-						qctx, cancel := context.WithTimeout(shared, 9*time.Second)
+						qctx, cancel := context.WithTimeout(shared, ipProfileBudget)
 						defer cancel()
 						entry.profile = e.buildIPProfile(qctx)
 						if entry.profile == nil || errors.Is(qctx.Err(), context.Canceled) || errors.Is(qctx.Err(), context.DeadlineExceeded) || entry.profile.transportAborted {
@@ -614,7 +619,7 @@ func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
 		FraudScore:     -1,
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, 9*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, ipProfileBudget)
 	defer cancel()
 	cli := e.NewClient(3)
 
@@ -1655,12 +1660,6 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 			return false, false
 		}
 	}
-}
-
-// fetchTorExitList 仅测试使用；生产路径走 fetchTorExitListDetailed 以区分「拿到空表」与「请求失败」。
-func fetchTorExitList(parentCtx context.Context, cli *http.Client) map[netip.Addr]struct{} {
-	parsed, _ := fetchTorExitListDetailed(parentCtx, cli)
-	return parsed
 }
 
 func fetchTorExitListDetailed(parentCtx context.Context, cli *http.Client) (map[netip.Addr]struct{}, bool) {

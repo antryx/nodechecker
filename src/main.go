@@ -404,7 +404,10 @@ func main() {
 	wasCancelled := ctx.Err() != nil
 	printRunSummaryWithOptions(reports, time.Since(runStart), cfg.SpeedTest.Enabled)
 
-	// 大量失败节点时集中落盘一份明细，方便反馈与自查
+	// 大量失败节点时集中落盘一份明细，方便反馈与自查。
+	// 每个失败行会同时写进「根目录 failed-nodes.log（全量总览）」和「所属来源目录 failed-nodes.log（分源视图）」，
+	// 内容重复是有意的：前者一次看全，后者配合该来源的 node-traces/ 定位问题 —— 这不是重复写入的 bug。
+
 	if sink.Enabled() && cfg.Advanced.CrashLog.CaptureNodeError {
 		var failedLines []string
 		// 按来源攒批后每来源只打开一次日志文件，避免逐节点开关文件。

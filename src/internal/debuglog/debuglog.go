@@ -68,7 +68,7 @@ func (s *Sink) RecordTraceFailure(index int, name string, err error) {
 	if s == nil || err == nil {
 		return
 	}
-	st := s.statsOrNew()
+	st := s.statsShared()
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.errs = append(st.errs, fmt.Sprintf("#%03d %s: %s", index, clipRunes(redact.Text(name), 24), redact.Text(err.Error())))
@@ -88,11 +88,15 @@ func (s *Sink) TraceStats() (map[int]struct{}, []string) {
 	return written, append([]string(nil), s.stats.errs...)
 }
 
-func (s *Sink) statsOrNew() *traceStats {
-	if s.stats == nil {
-		s.stats = newTraceStats()
+// zeroTraceStats 是零值 Sink（未经 initAt 构造，仅测试可能触发）的兜底计数。
+// 原先的惰性写入会在 WriteNodeTrace / RecordTraceFailure 并发调用时无锁写 s.stats。
+var zeroTraceStats = newTraceStats()
+
+func (s *Sink) statsShared() *traceStats {
+	if s.stats != nil {
+		return s.stats
 	}
-	return s.stats
+	return zeroTraceStats
 }
 
 // Init 初始化全局崩溃日志写入器（Enabled 为 false 时返回惰性对象，不创建任何目录）
@@ -187,7 +191,7 @@ func (s *Sink) AddSource(prefix string, indices []int) (*Sink, error) {
 		return nil, err
 	}
 	// 子 sink 与父共享同一份写入计数：否则主流程只看得到根目录里的那几份链路。
-	child.stats = s.statsOrNew()
+	child.stats = s.statsShared()
 	if s.sources == nil {
 		s.sources = make(map[int]*Sink)
 	}
@@ -463,7 +467,7 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600); err != nil {
 		return err
 	}
-	st := s.statsOrNew()
+	st := s.statsShared()
 	st.mu.Lock()
 	st.written[tr.Index] = struct{}{}
 	st.mu.Unlock()

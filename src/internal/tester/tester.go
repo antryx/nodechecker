@@ -87,6 +87,11 @@ type NodeReport struct {
 	// 冷启动探测的分段耗时（仅 -debug 诊断链路展示，不进 CSV / 控制台）
 	ColdTiming ProbeTiming
 
+	// rawErr 是 classifyRequestError 翻译前的原始错误，仅详细诊断时采集并写进诊断链路。
+	// 中文译文面向普通用户；排查时要靠原始错误区分「译文相同但真因不同」的失败
+	// （例如 IPv6 不可用 / DNS 无记录 / TLS 握手被重置，译文可能都写成「连接失败」）。
+	rawErr string
+
 	// 失败自动重测
 	Attempts    int    // 实际尝试次数（含首次）
 	Retried     bool   // 是否发生过自动重测
@@ -1361,6 +1366,9 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 				rep.FailureReason = ReasonTimeout
 			}
 			rep.FailureKind = "network"
+			if r.debug {
+				rep.rawErr = cold.RawErr
+			}
 			rep.ColdTiming = cold.Timing
 			return nil, "", false, hasHTTPResponse(cold.StatusCode)
 		}
@@ -1382,6 +1390,9 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 				rep.ErrorMsg = firstErr
 			} else {
 				rep.FailureReason = ReasonTimeout
+			}
+			if r.debug {
+				rep.rawErr = cold.RawErr
 			}
 			rep.ColdTiming = cold.Timing
 			return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
@@ -1441,12 +1452,7 @@ func probeKeepAliveOnce(parentCtx context.Context, cli *http.Client, targetURL s
 	return out.Ms, out.OK, out.Reused
 }
 
-func probeHTTPOnce(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool) {
-	ms, ok, _ := probeHTTPOnceDetail(parentCtx, cli, targetURL, timeout, traceTTFB)
-	return ms, ok
-}
-
-// probeHTTPOnceDetail 与 probeHTTPOnce 相同，但额外返回失败原因（用于 -debug 诊断链路）
+// probeHTTPOnceDetail 发一次探测请求，返回耗时 / 成功与否 / 失败原因（用于 -debug 诊断链路）
 func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool, string) {
 	out := probeHTTPOnceTimed(parentCtx, cli, targetURL, timeout, traceTTFB)
 	return out.Ms, out.OK, out.Err
@@ -1473,6 +1479,7 @@ type probeOutcome struct {
 	StatusCode int
 	Err        string
 	Reason     FailureReason // Err 的稳定分类，与 Err 由同一次 classifyRequestError 产出
+	RawErr     string        // 翻译前的原始错误（仅详细诊断采集，进诊断链路不进 CSV）
 	Timing     ProbeTiming
 }
 
@@ -1638,7 +1645,7 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 		// 失败时也带上已捕获的分段（例如隧道建好了但 TLS 握手失败），诊断链路能看到卡在哪一段。
 		// Do 可能同时返回响应和错误；保留状态码，便于区分“已收到 HTTP 响应”和“未建立连接”。
 		reason, msg := classifyRequestError(err)
-		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, Timing: timing}
+		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, RawErr: err.Error(), Timing: timing}
 	}
 	_, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -1648,7 +1655,7 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 			readErr = reqCtx.Err()
 		}
 		reason, msg := classifyRequestError(readErr)
-		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, Timing: timing}
+		return probeOutcome{StatusCode: statusCode, Err: msg, Reason: reason, RawErr: readErr.Error(), Timing: timing}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -1669,6 +1676,12 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 // stage1Detail 阶段 1 的诊断明细：失败原因 + 冷启动分段耗时（有数据时才附上）
 func stage1Detail(rep *NodeReport) string {
 	detail := rep.ErrorMsg
+	if rep.rawErr != "" {
+		if detail != "" {
+			detail += "｜"
+		}
+		detail += "原始错误 " + rep.rawErr
+	}
 	t := rep.ColdTiming
 	if t.TunnelMs <= 0 && t.TLSMs <= 0 && t.FirstByteMs <= 0 {
 		return detail
@@ -1832,9 +1845,10 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 		if err != nil {
 			continue
 		}
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
+		// 读失败时 data 可能是半截，按「本来源无效」跳过，避免把截断内容当完整响应解析
+		if readErr != nil || resp.StatusCode != http.StatusOK {
 			continue
 		}
 		var candidateIP, candidateCountry string
@@ -1857,13 +1871,13 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 	if req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, "https://api.ip.sb/geoip", nil); err == nil {
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 		if resp, err := cli.Do(req); err == nil {
-			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()
 			var res struct {
 				IP      string `json:"ip"`
 				Country string `json:"country_code"`
 			}
-			if resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && accept(res.IP, res.Country) {
+			if readErr == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && accept(res.IP, res.Country) {
 				return ip, country
 			}
 		}
@@ -1874,14 +1888,14 @@ func (r *Runner) detectLandingGeo(ctx context.Context, pClient *proxyclient.Clie
 	// HTTPS 备用源只用于获取同一响应中的 IP 和国家；不推断托管/代理属性。
 	if req, err := http.NewRequestWithContext(geoCtx, http.MethodGet, "https://ipwho.is/", nil); err == nil {
 		if resp, err := cli.Do(req); err == nil {
-			data, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+			data, readErr := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			_ = resp.Body.Close()
 			var res struct {
 				Success bool   `json:"success"`
 				Country string `json:"country_code"`
 				IP      string `json:"ip"`
 			}
-			if resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && res.Success && accept(res.IP, res.Country) {
+			if readErr == nil && resp.StatusCode == http.StatusOK && json.Unmarshal(data, &res) == nil && res.Success && accept(res.IP, res.Country) {
 				return ip, country
 			}
 		}

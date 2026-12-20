@@ -1720,10 +1720,7 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 		})
 	}
 	if denyUnreliable || (denyForbid && (sawSupportedHint || s.web.supportedMarketHint())) {
-		cc := ""
-		for c := range validCCs {
-			cc = c
-		}
+		cc := onlyCC(validCCs)
 		if cc == "" && s.web.supportedMarketHint() {
 			cc = s.web.cc()
 		}
@@ -1733,10 +1730,7 @@ func evaluateDisney(ctx context.Context, s disneyProbeSet) Result {
 		})
 	}
 	if denyForbid {
-		cc := ""
-		for c := range validCCs {
-			cc = c
-		}
+		cc := onlyCC(validCCs)
 		ev := "Disney+ BAM 接口返回结构化 forbidden-location（未开放地区或被拒出口）"
 		if rank["cf_country"] == 1 {
 			return attach(Result{Status: StatusLocked, Region: cc, Reason: "region_blocked", Evidence: "Disney+ CloudFront 明确按访问国家封锁"})
@@ -1813,4 +1807,17 @@ func orFirstCC(cur, next string) string {
 		return cur
 	}
 	return next
+}
+
+// onlyCC 返回唯一确定的国家码；集合为空返回 ""。
+// 上游在 len(validCCs) > 1 时已按 region_conflict 提前返回，这里仍显式判唯一，
+// 是为了不依赖那个隐式不变量：将来若调整分支顺序，也不会退化成「随机取一个键」。
+func onlyCC(ccs map[string]bool) string {
+	if len(ccs) != 1 {
+		return ""
+	}
+	for c := range ccs {
+		return c
+	}
+	return ""
 }
