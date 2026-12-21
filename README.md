@@ -59,7 +59,8 @@
 | `.\node-checker-windows-amd64.exe -validate -c config.yaml` | 检查配置有没有写错（不联网） |
 | `.\node-checker-windows-amd64.exe -validate -online -c config.yaml` | 检查配置，并顺便试拉一下订阅 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -no-speed` | 只测延迟和解锁，不测下载速度（更快省流量） |
-| `.\node-checker-windows-amd64.exe -c config.yaml -no-unlock` | 只测延迟和下载速度，不查解锁和 IP |
+| `.\node-checker-windows-amd64.exe -c config.yaml -no-unlock` | 关闭媒体/AI 解锁和所有 `ip_*` 风险情报；仍探测基础落地 IP/地区 |
+| `.\node-checker-windows-amd64.exe -c config.yaml -no-geo` | 跳过基础落地 IP/地区探测；不关闭 `ip_*` 风险情报（可与 `-no-unlock` 同用） |
 | `.\node-checker-windows-amd64.exe -list-platforms` | 查看所有支持的检测项 ID |
 | `.\node-checker-windows-amd64.exe -c config.yaml -platforms chatgpt_web,netflix` | 只测指定的几个项目 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -n 20` | 把并发数改成 20 |
@@ -74,7 +75,7 @@
 
 - **别泄露订阅链接**：真实订阅链接不要提交到公开仓库，分享 `config.yaml` 或 `logs\` 日志前先检查脱敏。
 - **会消耗流量**：下载测速会实际下载文件；流量紧张可以加 `-no-speed`，或在 `config.yaml` 调小 `download_mb`。
-- **会查第三方 IP 服务**：IP 情报默认开启，会把节点出口 IP 发给 `ip-api.com`（免费版是明文 HTTP）、`ipinfo.io`、`ippure`、RIPEstat（代理失败时会尝试本机直连兜底）、Scamalytics、StopForumSpam、Tor Exit List 等服务。`unlock.ip_api_url: "off"` 仅关闭 `ip-api.com` 明文源；想完全关闭 IP 情报，可在 `platforms` 中移除所有 `ip_*` 项，或直接加 `-no-unlock`。
+- **会查第三方 IP 服务**：基础落地 IP/地区探测默认开启，使用 Cloudflare（两个端点）、`api.ip.sb`、`ipwho.is`；`-no-unlock` **不会关闭**这组探测。要跳过基础探测，可加 `-no-geo` 或设 `network.skip_geo: true`；关闭延迟采样时，若 `speedtest.skip_if_dead: true`，仍可能请求配置的主/备用探测地址，仅确认连通，不查询落地 IP/地区。独立的 `ip_*` 风险情报默认开启，会把出口 IP 发给 `ip-api.com`（免费版是明文 HTTP）、`ipinfo.io`、`ippure`、RIPEstat（代理失败时会尝试本机直连兜底）、Scamalytics、StopForumSpam、Tor Exit List 等服务；可在 `platforms` 中移除所有 `ip_*` 项，或用 `-no-unlock` 关闭媒体/AI 解锁和全部 `ip_*`。`unlock.ip_api_url: "off"` 仅关闭 `ip-api.com` 明文源。若希望同时关闭基础探测与风险情报，请用 `-no-geo -no-unlock`；已配置的延迟/连通探测与下载测速不受这两个开关影响。
 - **云端运行（Actions）**：私密订阅只放在仓库 Secrets 的 `SUBSCRIPTION_URL`，不要填进手动输入框，也不要勾选 `publish_results`（公开仓库发的 Issue 所有人都能看见）。
 
 ## 进阶：校验压缩包 / 自己编译

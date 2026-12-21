@@ -2,6 +2,9 @@ package main
 
 import (
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -94,6 +97,56 @@ func TestApplyCLIOverrides(t *testing.T) {
 	}
 	if want := []string{"netflix"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms with -no-unlock = %#v, want %#v", cfg.Unlock.Platforms, want)
+	}
+}
+
+func TestNoUnlockAndNoGeoAreIndependent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	applyCLIOverrides(cfg, cliOverrides{noUnlock: true, nodeTimeout: -1})
+	if cfg.Unlock.Enabled || cfg.Network.SkipGeo {
+		t.Fatalf("-no-unlock must disable risk/media only: unlock=%v geo=%v", cfg.Unlock.Enabled, cfg.Network.SkipGeo)
+	}
+	cfg = config.DefaultConfig()
+	applyCLIOverrides(cfg, cliOverrides{noGeo: true, nodeTimeout: -1})
+	if !cfg.Unlock.Enabled || !cfg.Network.SkipGeo {
+		t.Fatalf("-no-geo must disable only basic geo: unlock=%v geo=%v", cfg.Unlock.Enabled, cfg.Network.SkipGeo)
+	}
+	cfg = config.DefaultConfig()
+	applyCLIOverrides(cfg, cliOverrides{noGeo: true, noUnlock: true, nodeTimeout: -1})
+	if cfg.Unlock.Enabled || !cfg.Network.SkipGeo {
+		t.Fatalf("combined flags: unlock=%v geo=%v", cfg.Unlock.Enabled, cfg.Network.SkipGeo)
+	}
+}
+
+func TestOnlineValidationProviderFailureIsPartial(t *testing.T) {
+	const doc = `proxies:
+  - {name: inline, type: ss, server: 192.0.2.10, port: 8388, cipher: aes-128-gcm, password: pw}
+proxy-providers:
+  broken:
+    type: http
+    url: http://127.0.0.1:1/provider.yaml
+`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(doc)) }))
+	defer srv.Close()
+	cfg := config.DefaultConfig()
+	cfg.Inputs.SubTimeoutSec = 2
+	cfg.Inputs.Subscriptions = []string{srv.URL + "/sub"}
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	failed := probeSubscriptionsOnline(cfg)
+	_ = w.Close()
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed != 1 || !strings.Contains(string(out), "部分失败") || !strings.Contains(string(out), "provider") || !strings.Contains(string(out), "有效 1") || strings.Contains(string(out), "全部可用") {
+		t.Fatalf("failed=%d output=%s", failed, out)
 	}
 }
 

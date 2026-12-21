@@ -112,6 +112,7 @@ type NetworkConfig struct {
 	DNSServers      []string `yaml:"dns_servers"`      // 解析节点服务器域名所用的上游 DNS
 	NodeTimeoutSec  int      `yaml:"node_timeout_sec"` // 单节点整轮检测（延迟→落地→解锁→测速）总预算秒数，0 表示不限制；到期截断后续阶段、保留已得结果、不判死
 	Preflight       bool     `yaml:"preflight"`        // 测速前是否对服务器域名做可达性预检并钉住可达 IP（-no-preflight 可临时关闭）
+	SkipGeo         bool     `yaml:"skip_geo"`         // 跳过基础落地 IP/地区探测，不关闭独立的 IP 风险情报（-no-geo）
 }
 
 // LatencyConfig TTFB 与 P95 延迟检测配置

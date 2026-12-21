@@ -39,6 +39,7 @@ type cliOverrides struct {
 	nodeTimeout int // 单节点总预算秒数；-1 表示未在命令行指定
 	noSpeed     bool
 	noUnlock    bool
+	noGeo       bool
 	noRetry     bool
 	diagnostics bool
 	debug       bool
@@ -89,6 +90,7 @@ func main() {
 		cliNodeTimeout int
 		noSpeed        bool
 		noUnlock       bool
+		noGeo          bool
 		listPlatforms  bool
 		showVersion    bool
 		validateOnly   bool
@@ -109,7 +111,8 @@ func main() {
 	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
-	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁检测（仅测 TTFB、P95 与带宽）")
+	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁与 ip_* 风险情报（基础落地 IP/地区仍测）")
+	flag.BoolVar(&noGeo, "no-geo", false, "跳过基础落地 IP/地区探测（不关闭 ip_* 风险情报；可与 -no-unlock 同用）")
 	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出全部内置解锁检测平台 ID 与对应 CSV 列名")
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
@@ -142,6 +145,7 @@ func main() {
 		nodeTimeout: cliNodeTimeout,
 		noSpeed:     noSpeed,
 		noUnlock:    noUnlock,
+		noGeo:       noGeo,
 		noRetry:     noRetry,
 		diagnostics: diagnostics,
 		noPreflight: noPreflight,
@@ -798,6 +802,9 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.noSpeed {
 		cfg.SpeedTest.Enabled = false
 	}
+	if opts.noGeo {
+		cfg.Network.SkipGeo = true
+	}
 	// -platforms 显式指定检测项：覆盖 unlock.platforms；-no-unlock 仍然优先。
 	if ids := splitCLIValues(opts.platforms); len(ids) > 0 {
 		cfg.Unlock.Enabled = true
@@ -946,28 +953,32 @@ func probeSubscriptionsOnline(cfg *config.Config) int {
 		}(i, u)
 	}
 	wg.Wait()
-	failed := 0
+	failed, partial := 0, 0
 	for i, u := range subs {
 		res := results[i]
 		if res.Err != nil {
 			failed++
 			fmt.Printf("  %d) ✗ %s\n     HTTP %d | %d 字节 | %s\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, redact.Text(res.Err.Error()))
-			continue
-		}
-		if res.InvalidNodes > 0 {
+		} else if len(res.ProviderWarnings) > 0 {
+			partial++
+			fmt.Printf("  %d) ! %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点（有效 %d，无效 %d）| 部分失败：provider 警告 %d 项\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes, res.ValidNodes, res.InvalidNodes, len(res.ProviderWarnings))
+		} else if res.InvalidNodes > 0 {
 			fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点（有效 %d，无效 %d）\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes, res.ValidNodes, res.InvalidNodes)
-			continue
+		} else {
+			fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes)
 		}
-		fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes)
+		for _, warning := range res.ProviderWarnings {
+			fmt.Printf("     [警告] %s\n", redact.Text(warning))
+		}
 	}
 	fmt.Println("--------------------------------------------------")
-	if failed > 0 {
-		fmt.Printf(" 在线校验结果: %d/%d 个订阅不可用\n", failed, len(subs))
+	if failed > 0 || partial > 0 {
+		fmt.Printf(" 在线校验结果: %d/%d 个订阅不可用或部分失败（不可用 %d，部分失败 %d）\n", failed+partial, len(subs), failed, partial)
 	} else {
 		fmt.Printf(" 在线校验结果: %d 个订阅全部可用\n", len(subs))
 	}
 	fmt.Println("==================================================")
-	return failed
+	return failed + partial
 }
 
 func splitCLIValues(value string) []string {

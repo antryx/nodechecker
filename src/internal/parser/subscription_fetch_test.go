@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -35,6 +36,83 @@ func TestProbeSubscriptionReportsStatusAndNodes(t *testing.T) {
 	}
 	if res.Bytes <= 0 {
 		t.Fatalf("Bytes = %d, want > 0", res.Bytes)
+	}
+}
+
+func TestProviderFailurePreservesInlineNodesAndWarnings(t *testing.T) {
+	const doc = `proxies:
+  - {name: inline, type: ss, server: 192.0.2.10, port: 8388, cipher: aes-128-gcm, password: pw}
+proxy-providers:
+  broken:
+    type: http
+    url: http://127.0.0.1:1/provider.yaml
+`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(doc)) }))
+	defer srv.Close()
+	cfg := config.DefaultConfig().Inputs
+	cfg.SubTimeoutSec = 2
+	cfg.Subscriptions = []string{srv.URL + "/sub"}
+	groups, warnings := ParseSources(cfg)
+	if len(groups) != 1 || groups[0].Err != "" || len(groups[0].Entries) != 1 || groups[0].Entries[0].Name != "inline" {
+		t.Fatalf("normal parse lost inline node: groups=%+v warnings=%v", groups, warnings)
+	}
+	if len(groups[0].ProviderWarnings) != 1 || len(warnings) != 1 || !strings.Contains(warnings[0], "provider") || !strings.Contains(warnings[0], "拉取失败") {
+		t.Fatalf("provider warning not propagated: groups=%+v warnings=%v", groups, warnings)
+	}
+	probe := ProbeSubscription(srv.URL+"/sub", cfg)
+	if probe.Err != nil || probe.Nodes != 1 || probe.ValidNodes != 1 || len(probe.ProviderWarnings) != 1 || !strings.Contains(probe.ProviderWarnings[0], "拉取失败") {
+		t.Fatalf("online probe lost partial failure: %+v", probe)
+	}
+}
+
+func TestProviderFailurePreservesOtherProviders(t *testing.T) {
+	const doc = `proxy-providers:
+  z:
+    url: https://provider.example/z.yaml
+  bad:
+    url: https://provider.example/bad.yaml
+  a:
+    url: https://provider.example/a.yaml
+`
+	entries, warnings, err := parseContentWithWarnings([]byte(doc), "mixed", true, func(u string) ([]byte, error) {
+		if strings.Contains(u, "/bad.yaml") {
+			return nil, errors.New("provider unavailable")
+		}
+		name := "a"
+		if strings.Contains(u, "/z.yaml") {
+			name = "z"
+		}
+		return []byte("trojan://pw@198.51.100.9:443#" + name), nil
+	})
+	if err != nil || strings.Join(namesOf(entries), ",") != "z,a" || len(warnings) != 1 || !strings.Contains(warnings[0], "拉取失败") {
+		t.Fatalf("entries=%v warnings=%v err=%v", namesOf(entries), warnings, err)
+	}
+}
+
+func TestProviderWarningsFollowSuccessfulSubscriptionBody(t *testing.T) {
+	const failedProvider = `proxy-providers:
+  broken:
+    type: http
+    url: https://provider.example/broken.yaml
+`
+	var subHits, providerHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if subHits.Add(1) == 1 {
+			_, _ = w.Write([]byte(failedProvider))
+			return
+		}
+		_, _ = w.Write([]byte(fetchTestYAML))
+	}))
+	defer srv.Close()
+	cfg := config.DefaultConfig().Inputs
+	cfg.SubTimeoutSec = 2
+	var probe ProbeResult
+	entries, err := loadFromRemoteURLStatus(srv.URL+"/sub", cfg, func(string) ([]byte, error) {
+		providerHits.Add(1)
+		return nil, errors.New("provider unavailable")
+	}, &probe)
+	if err != nil || len(entries) != 2 || len(probe.ProviderWarnings) != 0 || subHits.Load() != 2 || providerHits.Load() != 1 {
+		t.Fatalf("entries=%d warnings=%v sub=%d provider=%d err=%v", len(entries), probe.ProviderWarnings, subHits.Load(), providerHits.Load(), err)
 	}
 }
 

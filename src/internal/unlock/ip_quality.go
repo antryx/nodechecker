@@ -460,7 +460,26 @@ func resetTorExitListCache() {
 	torExitCache.mu.Unlock()
 }
 
+type ipProfileRetryKey struct{}
+
+func withIPProfileRetries(ctx, from context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if from != nil {
+		if retries, ok := from.Value(ipProfileRetryKey{}).(int); ok {
+			return context.WithValue(ctx, ipProfileRetryKey{}, retries)
+		}
+	}
+	return ctx
+}
+
 func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
+	return e.getOrFetchIPProfileWithRetries(ctx, 0)
+}
+
+func (e *SharedEnv) getOrFetchIPProfileWithRetries(ctx context.Context, retries int) *IPProfile {
+	retries = normalizeUnlockRetries(retries)
 	emptyProfile := func() *IPProfile {
 		return &IPProfile{
 			IP:             strings.TrimSpace(e.LandingIP),
@@ -548,7 +567,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 						}
 						qctx, cancel := context.WithTimeout(shared, ipProfileBudget)
 						defer cancel()
-						entry.profile = e.buildIPProfile(qctx)
+						entry.profile = e.buildIPProfileWithRetries(qctx, retries)
 						if entry.profile == nil || errors.Is(qctx.Err(), context.Canceled) || errors.Is(qctx.Err(), context.DeadlineExceeded) || entry.profile.transportAborted {
 							// 发起节点的 unlockCtx 取消、传输中止或任何数据源超时时，绝不把残缺画像固化到进程缓存，
 							// 也不交给仍在等待的兄弟节点，由兄弟节点使用自身健康连接重新拉取。
@@ -581,7 +600,7 @@ func (e *SharedEnv) getOrFetchIPProfile(ctx context.Context) *IPProfile {
 		if timedOut {
 			prof = emptyProfile()
 		} else if prof == nil {
-			prof = e.buildIPProfile(fetchCtx)
+			prof = e.buildIPProfileWithRetries(fetchCtx, retries)
 		}
 
 		e.ipProfileMu.Lock()
@@ -653,6 +672,14 @@ func acceptProfileSourceIP(target, reported string) bool {
 }
 
 func (e *SharedEnv) buildIPProfile(parentCtx context.Context) *IPProfile {
+	return e.buildIPProfileWithRetries(parentCtx, 0)
+}
+
+func (e *SharedEnv) buildIPProfileWithRetries(parentCtx context.Context, retries int) *IPProfile {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	parentCtx = context.WithValue(parentCtx, ipProfileRetryKey{}, normalizeUnlockRetries(retries))
 	p := &IPProfile{
 		IP:             strings.TrimSpace(e.LandingIP),
 		LandingCountry: strings.ToUpper(strings.TrimSpace(e.LandingCountry)),
@@ -1179,7 +1206,7 @@ func isTransportAbortErr(ctx context.Context, err error) bool {
 	}
 	if errors.Is(err, net.ErrClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
 		return true
 	}
 	var netErr net.Error
@@ -1271,18 +1298,53 @@ func parseRetryAfterSec(h http.Header) int {
 	return 0
 }
 
+// IP 画像的重试只针对瞬时传输错误；HTTP 429/503 等明确状态不重试，成功来源也不因其他源失败而重拉。
+func isTransientIPError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNREFUSED) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ETIMEDOUT) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && (netErr.Timeout() || netErr.Temporary()) {
+		return true
+	}
+	return false
+}
+
+func retryIPRequest(ctx context.Context, request func() (int, http.Header, []byte, string, bool, error)) (int, http.Header, []byte, string, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	retries, _ := ctx.Value(ipProfileRetryKey{}).(int)
+	for attempt := 0; ; attempt++ {
+		code, hdr, body, finalURL, truncated, err := request()
+		if err == nil || code >= 300 || !isTransientIPError(err) || attempt >= retries || ctx.Err() != nil {
+			return code, hdr, body, finalURL, truncated, err
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 250 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return code, hdr, body, finalURL, truncated, err
+		}
+	}
+}
+
 // doIPRequestRead 是仅用于 IP 画像的完整响应读取包装。通用解锁探测仍
 // 使用 doRequestRead，避免 H-04 的缓存保护改变其他平台的响应语义。
 func doIPRequestRead(ctx context.Context, client *http.Client, method, targetURL string, headers map[string]string, reqBody io.Reader, maxBytes int64) (int, []byte, string, error) {
-	code, _, body, finalURL, truncated, err := doRequestReadHeadersTruncated(ctx, client, method, targetURL, headers, reqBody, maxBytes)
-	if err == nil && truncated {
-		err = fmt.Errorf("response body exceeds %d bytes", maxBytes)
-	}
+	code, _, body, finalURL, err := doIPRequestReadHeaders(ctx, client, method, targetURL, headers, reqBody, maxBytes)
 	return code, body, finalURL, err
 }
 
 func doIPRequestReadHeaders(ctx context.Context, client *http.Client, method, targetURL string, headers map[string]string, reqBody io.Reader, maxBytes int64) (int, http.Header, []byte, string, error) {
-	code, hdr, body, finalURL, truncated, err := doRequestReadHeadersTruncated(ctx, client, method, targetURL, headers, reqBody, maxBytes)
+	code, hdr, body, finalURL, truncated, err := retryIPRequest(ctx, func() (int, http.Header, []byte, string, bool, error) {
+		return doRequestReadHeadersTruncated(ctx, client, method, targetURL, headers, reqBody, maxBytes)
+	})
 	if err == nil && truncated {
 		err = fmt.Errorf("response body exceeds %d bytes", maxBytes)
 	}
@@ -1292,6 +1354,14 @@ func doIPRequestReadHeaders(ctx context.Context, client *http.Client, method, ta
 // fetchIPAPI 与 doIPRequestRead 类似，但额外返回响应头以读取 ip-api 官方限流配额 X-Rl / X-Ttl。
 // 不显式设置 Accept-Encoding，让 http.Transport 自动协商并解压 gzip。
 func fetchIPAPI(ctx context.Context, cli *http.Client, targetURL string) (int, http.Header, []byte, error) {
+	code, hdr, body, _, _, err := retryIPRequest(ctx, func() (int, http.Header, []byte, string, bool, error) {
+		code, hdr, body, err := fetchIPAPIOnce(ctx, cli, targetURL)
+		return code, hdr, body, "", false, err
+	})
+	return code, hdr, body, err
+}
+
+func fetchIPAPIOnce(ctx context.Context, cli *http.Client, targetURL string) (int, http.Header, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return 0, nil, nil, err
@@ -1383,6 +1453,7 @@ func cachedQueryRIPEStatWHOIS(waitCtx, sharedCtx context.Context, cli *http.Clie
 		if sharedCtx == nil {
 			sharedCtx = context.Background()
 		}
+		sharedCtx = withIPProfileRetries(sharedCtx, waitCtx)
 		goSafe(func() {
 			defer func() {
 				if !entry.ok && ripeWHOISCache.CompareAndDelete(key, entry) {
@@ -1540,6 +1611,7 @@ func cachedQueryRIPEStatPrefixOverview(waitCtx, sharedCtx context.Context, cli *
 		if sharedCtx == nil {
 			sharedCtx = context.Background()
 		}
+		sharedCtx = withIPProfileRetries(sharedCtx, waitCtx)
 		goSafe(func() {
 			defer func() {
 				if !entry.ok && ripePrefixCache.CompareAndDelete(key, entry) {
@@ -1730,6 +1802,8 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 		if sharedCtx == nil {
 			sharedCtx = context.Background()
 		}
+		retries, _ := waitCtx.Value(ipProfileRetryKey{}).(int)
+		sharedCtx = withIPProfileRetries(sharedCtx, waitCtx)
 		goSafe(func() {
 			var (
 				parsed     map[netip.Addr]struct{}
@@ -1761,7 +1835,7 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 			if isProdProxyClient(cli) {
 				// 公共列表不含任何被测节点 IP：优先直连拉取，避免被首节点生命周期拖累；
 				// 若直连受限再回退到当前节点代理，且不让单节点取消污染全局失败冷却。
-				parsed, _ = fetchTorExitListDetailed(context.Background(), directTorListClient)
+				parsed, _ = fetchTorExitListDetailed(context.WithValue(context.Background(), ipProfileRetryKey{}, retries), directTorListClient)
 				if parsed == nil {
 					usedShared = true
 					parsed, aborted = fetchTorExitListDetailed(sharedCtx, cli)
@@ -1790,7 +1864,9 @@ func queryTorExitListCached(waitCtx, sharedCtx context.Context, cli *http.Client
 func fetchTorExitListDetailed(parentCtx context.Context, cli *http.Client) (map[netip.Addr]struct{}, bool) {
 	qctx, cancel := context.WithTimeout(parentCtx, 4*time.Second)
 	defer cancel()
-	code, _, body, _, truncated, err := doRequestReadHeadersTruncated(qctx, cli, http.MethodGet, "https://check.torproject.org/torbulkexitlist", nil, nil, torExitListMaxBytes)
+	code, _, body, _, truncated, err := retryIPRequest(qctx, func() (int, http.Header, []byte, string, bool, error) {
+		return doRequestReadHeadersTruncated(qctx, cli, http.MethodGet, "https://check.torproject.org/torbulkexitlist", nil, nil, torExitListMaxBytes)
+	})
 	if err != nil {
 		// Any request/body-read error leaves the observation incomplete,
 		// including errors returned by a custom transport without a context

@@ -706,25 +706,31 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
 		}
 
-		// 阶段 2：识别落地 IP 与国家/地区码
+		// 阶段 2：识别落地 IP 与国家/地区码；关闭时仍可用独立的延迟/连通探测判断存活。
 		geoStart := time.Now()
-		geoCtx, cancelGeo := budget.context(ctx)
-		ip, country := r.detectLandingGeo(geoCtx, pClient)
-		cancelGeo()
-		rep.LandingIP = ip
-		if country != "" {
-			rep.Region = country
+		var country string
+		if r.cfg.Network.SkipGeo {
+			addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, false, "已跳过（network.skip_geo / -no-geo）")
+		} else {
+			geoCtx, cancelGeo := budget.context(ctx)
+			ip, cc := r.detectLandingGeo(geoCtx, pClient)
+			cancelGeo()
+			country = cc
+			rep.LandingIP = ip
+			if country != "" {
+				rep.Region = country
+			}
+			if tr != nil {
+				attemptCountry = country
+			}
+			if country != "" || (!r.cfg.Latency.Enabled && ip != "") {
+				rep.Alive = true
+				rep.ErrorMsg = ""
+				rep.FailureKind = ""
+			}
+			budget.settle(time.Since(geoStart))
+			addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
 		}
-		if tr != nil {
-			attemptCountry = country
-		}
-		if country != "" || (!r.cfg.Latency.Enabled && ip != "") {
-			rep.Alive = true
-			rep.ErrorMsg = ""
-			rep.FailureKind = ""
-		}
-		budget.settle(time.Since(geoStart))
-		addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
 		if budget.exhausted() {
 			if !rep.Alive {
 				rep.FailureKind = "budget"

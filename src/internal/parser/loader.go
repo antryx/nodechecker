@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/redact"
 	"github.com/goccy/go-json"
+	"github.com/goccy/go-yaml"
 	"github.com/metacubex/mihomo/common/convert"
 )
 
@@ -44,11 +46,12 @@ type NodeEntry struct {
 // SourceGroup 单个输入来源（一个订阅链接 / 一个本地文件 / 手动粘贴）解析出的节点集合。
 // 组与组之间的顺序、组内节点的顺序都严格保持与配置中书写顺序一致。
 type SourceGroup struct {
-	Kind    string      // subscription / file / manual
-	Source  string      // 订阅 URL、本地文件路径，或 "manual_nodes"
-	Alias   string      // 输出文件名中使用的别名（为空则由 Source 推导）
-	Entries []NodeEntry // 该来源解析出的节点（顺序原样保留，绝不去重/过滤）
-	Err     string      // 该来源整体解析失败时的原因（此时 Entries 为空）
+	Kind             string      // subscription / file / manual
+	Source           string      // 订阅 URL、本地文件路径，或 "manual_nodes"
+	Alias            string      // 输出文件名中使用的别名（为空则由 Source 推导）
+	Entries          []NodeEntry // 该来源解析出的节点（顺序原样保留，绝不去重/过滤）
+	Err              string      // 该来源整体解析失败时的原因（此时 Entries 为空）
+	ProviderWarnings []string    // provider 部分失败，不影响已解析节点
 }
 
 // Label 返回该来源的展示名
@@ -132,7 +135,7 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 	}
 	if len(subTasks) > 0 {
 		subGroups := make([]SourceGroup, len(subTasks))
-		subWarns := make([]string, len(subTasks))
+		subWarns := make([][]string, len(subTasks))
 		subSem := make(chan struct{}, min(4, len(subTasks)))
 		var subWG sync.WaitGroup
 		for _, task := range subTasks {
@@ -147,12 +150,17 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 				}
 				budget, cancel := newProviderBudget(cfg)
 				defer cancel()
-				entries, err := loadFromRemoteURL(t.url, cfg, budget.fetcher(cfg))
+				var probe ProbeResult
+				entries, err := loadFromRemoteURLStatus(t.url, cfg, budget.fetcher(cfg), &probe)
+				g.ProviderWarnings = probe.ProviderWarnings
+				for _, warning := range probe.ProviderWarnings {
+					subWarns[t.idx] = append(subWarns[t.idx], fmt.Sprintf("订阅 %s: %s", redact.URL(t.url), warning))
+				}
 				if err != nil {
 					g.Err = redact.Text(err.Error())
 					// 不要给 URL 外包方括号/引号：main.go 打印前还会再跑一次 redact.Text，
 					// 紧贴 URL 的标点会被 URL 正则一并匹配、再被 URL() 吃掉，导致后半句丢失。
-					subWarns[t.idx] = fmt.Sprintf("订阅 %s 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error()))
+					subWarns[t.idx] = append(subWarns[t.idx], fmt.Sprintf("订阅 %s 拉取/解析异常: %s", redact.URL(t.url), redact.Text(err.Error())))
 					subGroups[t.idx] = g
 					return
 				}
@@ -162,10 +170,8 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 		}
 		subWG.Wait()
 		groups = append(groups, subGroups...)
-		for _, w := range subWarns {
-			if w != "" {
-				warnings = append(warnings, w)
-			}
+		for _, ws := range subWarns {
+			warnings = append(warnings, ws...)
 		}
 	}
 
@@ -187,8 +193,12 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 			continue
 		}
 		budget, cancel := newProviderBudget(cfg)
-		entries, err := ParseContentOrderPreserving(data, path, cfg.ExpandProviders, budget.fetcher(cfg))
+		entries, providerWarnings, err := parseContentWithWarnings(data, path, cfg.ExpandProviders, budget.fetcher(cfg))
 		cancel()
+		g.ProviderWarnings = providerWarnings
+		for _, warning := range providerWarnings {
+			warnings = append(warnings, fmt.Sprintf("本地文件 %s: %s", path, warning))
+		}
 		if err != nil {
 			g.Err = err.Error()
 			warnings = append(warnings, fmt.Sprintf("解析本地文件 [%s] 异常: %v", path, err))
@@ -203,8 +213,12 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 	if joined := strings.Join(cfg.ManualNodes, "\n"); strings.TrimSpace(joined) != "" {
 		g := SourceGroup{Kind: "manual", Source: "manual_nodes", Alias: cfg.SourceNames["manual_nodes"]}
 		budget, cancel := newProviderBudget(cfg)
-		entries, err := ParseContentOrderPreserving([]byte(joined), "manual_nodes", cfg.ExpandProviders, budget.fetcher(cfg))
+		entries, providerWarnings, err := parseContentWithWarnings([]byte(joined), "manual_nodes", cfg.ExpandProviders, budget.fetcher(cfg))
 		cancel()
+		g.ProviderWarnings = providerWarnings
+		for _, warning := range providerWarnings {
+			warnings = append(warnings, fmt.Sprintf("manual_nodes: %s", warning))
+		}
 		if err != nil {
 			g.Err = err.Error()
 			warnings = append(warnings, fmt.Sprintf("解析 manual_nodes 异常: %v", err))
@@ -254,6 +268,22 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 	// 既避免大订阅（上限 64 MiB）双倍占内存，也能拦截 A→B→A 的重复内容与重复展开 proxy-providers。
 	seenHashes := make(map[[32]byte]struct{}, len(uaCandidates)+1)
 	var prevUA string
+	var providerWarnings, lastProviderWarnings []string
+	parse := func(data []byte) ([]NodeEntry, error) {
+		entries, diagnostics, err := parseContentWithWarnings(data, subURL, cfg.ExpandProviders, fetcher)
+		lastProviderWarnings = diagnostics
+		for _, warning := range diagnostics {
+			if !slices.Contains(providerWarnings, warning) {
+				providerWarnings = append(providerWarnings, warning)
+			}
+		}
+		return entries, err
+	}
+	defer func() {
+		if status != nil {
+			status.ProviderWarnings = providerWarnings
+		}
+	}()
 	var invalidEntries []NodeEntry
 	var invalidStatus, invalidBytes int
 	tried := 0
@@ -297,9 +327,10 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		}
 		seenHashes[sum] = struct{}{}
 		prevUA = ua
-		entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
+		entries, parseErr := parse(data)
 		if parseErr == nil && len(entries) > 0 {
 			if valid, invalid := countValidEntries(entries); valid > 0 {
+				providerWarnings = lastProviderWarnings
 				return entries, nil
 			} else {
 				if invalidEntries == nil {
@@ -338,11 +369,12 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 			lastStatus, lastBytes = code, len(data)
 			sum := sha256.Sum256(data)
 			if _, dup := seenHashes[sum]; !dup {
-				entries, parseErr := ParseContentOrderPreserving(data, subURL, cfg.ExpandProviders, fetcher)
+				entries, parseErr := parse(data)
 				if parseErr != nil {
 					lastErr = parseErr
 				} else if len(entries) > 0 {
 					if valid, invalid := countValidEntries(entries); valid > 0 {
+						providerWarnings = lastProviderWarnings
 						return entries, nil
 					} else {
 						if invalidEntries == nil {
@@ -571,13 +603,14 @@ func fetchProviderWithBudget(parentCtx context.Context, subURL string, cfg confi
 
 // ProbeResult 在线校验单个订阅（-validate -online）的结果
 type ProbeResult struct {
-	URL          string
-	StatusCode   int
-	Bytes        int
-	Nodes        int
-	ValidNodes   int
-	InvalidNodes int
-	Err          error
+	URL              string
+	StatusCode       int
+	Bytes            int
+	Nodes            int
+	ValidNodes       int
+	InvalidNodes     int
+	Err              error
+	ProviderWarnings []string
 }
 
 // ProbeSubscription 按运行时策略拉取并解析订阅，返回最后一次尝试的 HTTP 状态码 / 字节数 / 节点数。
@@ -835,6 +868,24 @@ func dialSubscriptionTarget(allowPrivate bool) func(ctx context.Context, network
 
 // ParseContentOrderPreserving 解析任意格式的订阅或本地文件内容，严格保持节点顺序与原始数量（绝不静默去重）
 func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
+	entries, warnings, err := parseContentWithWarnings(raw, source, expandProviders, fetcher)
+	for _, warning := range warnings {
+		fmt.Fprintf(os.Stderr, "[警告] %s\n", warning)
+	}
+	return entries, err
+}
+
+// parseContentWithWarnings 保留有效节点，同时把 provider 警告交给调用方统一展示。
+func parseContentWithWarnings(raw []byte, source string, expandProviders bool, fetcher func(string) ([]byte, error)) ([]NodeEntry, []string, error) {
+	var warnings []string
+	entries, err := parseContentOrderPreserving(raw, source, expandProviders, fetcher, &warnings)
+	return entries, warnings, err
+}
+
+func parseContentOrderPreserving(raw []byte, source string, expandProviders bool, fetcher func(string) ([]byte, error), warnings *[]string) ([]NodeEntry, error) {
+	if warnings == nil {
+		warnings = &[]string{}
+	}
 	// 编码自适应：剥离 BOM，并把 UTF-16 / GB18030（含 GBK）内容转为 UTF-8；不自动识别 Big5。
 	data := decodeText(raw)
 	data = normalizeLineEndings(data)
@@ -871,59 +922,29 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 
 	// 3. 尝试结构化 YAML / JSON（Clash YAML、Sing-Box JSON、Xray JSON、SIP008 JSON 等）
 	var generic any
+	providersExpanded := false
 	if looksStructured(data) && safeYAMLUnmarshal(data, &generic) == nil {
 		switch val := generic.(type) {
 		case map[string]any:
 			var entries []NodeEntry
+			var providerURLs []string
+			var providersFirst bool
+			if _, ok := val["proxy-providers"]; ok && expandProviders && fetcher != nil {
+				providersExpanded = true
+				providerURLs, providersFirst = orderedClashProviderURLs(data, val)
+			}
+			if providersFirst {
+				entries = append(entries, expandClashProviders(providerURLs, fetcher, warnings)...)
+			}
 
 			// 3a. Clash / Mihomo / Stash 格式: proxies: [...]
 			if proxies, ok := val["proxies"].([]any); ok {
 				entries = append(entries, parseClashProxySliceOrderPreserving(proxies, source)...)
 			}
 
-			// 3b. Clash proxy-providers 自动展开（有界并发拉取，按 provider 名称排序后拼接）
-			if expandProviders && fetcher != nil {
-				provURLs := ExtractClashProviderURLs(val)
-				if len(provURLs) > maxProviderRequests {
-					fmt.Fprintf(os.Stderr, "[警告] 订阅包含 %d 个 provider，超出单来源上限 %d，按名称排序后仅展开前 %d 个\n", len(provURLs), maxProviderRequests, maxProviderRequests)
-					provURLs = provURLs[:maxProviderRequests]
-				}
-				if len(provURLs) > 0 {
-					type provResult struct {
-						entries []NodeEntry
-						warn    string
-					}
-					results := make([]provResult, len(provURLs))
-					sem := make(chan struct{}, min(4, len(provURLs)))
-					var wg sync.WaitGroup
-					for i, provURL := range provURLs {
-						wg.Add(1)
-						go func(idx int, u string) {
-							defer wg.Done()
-							sem <- struct{}{}
-							defer func() { <-sem }()
-							provData, err := fetcher(u)
-							if err != nil {
-								results[idx].warn = fmt.Sprintf("[警告] provider %s 拉取失败: %s\n", redact.URL(u), redact.Text(err.Error()))
-								return
-							}
-							subEntries, err := ParseContentOrderPreserving(provData, u, false, nil)
-							if err != nil {
-								results[idx].warn = fmt.Sprintf("[警告] provider %s 解析失败: %s\n", redact.URL(u), redact.Text(err.Error()))
-								return
-							}
-							results[idx].entries = subEntries
-						}(i, provURL)
-					}
-					wg.Wait()
-					for _, res := range results {
-						if res.warn != "" {
-							fmt.Fprint(os.Stderr, res.warn)
-							continue
-						}
-						entries = append(entries, res.entries...)
-					}
-				}
+			// 3b. Clash proxy-providers 自动展开（有界并发拉取，按文档顺序拼接）
+			if providersExpanded && !providersFirst {
+				entries = append(entries, expandClashProviders(providerURLs, fetcher, warnings)...)
 			}
 			if len(entries) > 0 {
 				return entries, nil
@@ -1021,8 +1042,8 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 	// 4. 混合内容：顶级 proxies: 块与块外分享链接交错（例如订阅里同时贴了 Clash 片段和 v2ray 链接，
 	//    或文件尾部混进一批 ss:// 链接导致整份内容不再是合法 YAML）。
 	//    严格按文档顺序分段解析，块内节点与块外链接都不丢。
-	if hasTopLevelProxies(data) {
-		if mixed := parseMixedProxiesAndLinks(data, source); len(mixed) > 0 {
+	if hasTopLevelProxies(data) || (expandProviders && fetcher != nil && hasTopLevelProviders(data)) {
+		if mixed := parseMixedProxiesAndLinks(data, source, expandProviders && !providersExpanded, fetcher, warnings); len(mixed) > 0 {
 			return mixed, nil
 		}
 	}
@@ -1043,9 +1064,17 @@ func ParseContentOrderPreserving(raw []byte, source string, expandProviders bool
 
 // A comment or scalar mentioning proxies: is not a top-level proxies block.
 func hasTopLevelProxies(data []byte) bool {
+	return hasTopLevelClashBlock(data, "proxies")
+}
+
+func hasTopLevelProviders(data []byte) bool {
+	return hasTopLevelClashBlock(data, "proxy-providers")
+}
+
+func hasTopLevelClashBlock(data []byte, key string) bool {
 	found := false
 	forEachLine(data, func(line []byte) bool {
-		if bytes.HasPrefix(line, []byte("proxies:")) {
+		if got, _ := clashMixedBlockKey(line); got == key {
 			found = true
 			return false
 		}
@@ -1054,34 +1083,112 @@ func hasTopLevelProxies(data []byte) bool {
 	return found
 }
 
-// parseMixedProxiesAndLinks 按文档顺序解析「Clash proxies: 块 + 块外分享链接」交错混排的内容。
+func clashMixedBlockKey(line []byte) (key string, rest []byte) {
+	for _, candidate := range []string{"proxies", "proxy-providers"} {
+		for _, prefix := range []string{candidate + ":", `"` + candidate + `":`, `'` + candidate + `':`} {
+			if bytes.HasPrefix(line, []byte(prefix)) {
+				return candidate, bytes.TrimSpace(line[len(prefix):])
+			}
+		}
+	}
+	return "", nil
+}
+
+func expandClashProviders(urls []string, fetcher func(string) ([]byte, error), warnings *[]string) []NodeEntry {
+	if len(urls) > maxProviderRequests {
+		*warnings = append(*warnings, fmt.Sprintf("订阅包含 %d 个 provider，超出单来源上限 %d，按文档顺序仅展开前 %d 个", len(urls), maxProviderRequests, maxProviderRequests))
+		urls = urls[:maxProviderRequests]
+	}
+	if len(urls) == 0 {
+		return nil
+	}
+	type provResult struct {
+		entries []NodeEntry
+		warn    string
+	}
+	results := make([]provResult, len(urls))
+	sem := make(chan struct{}, min(4, len(urls)))
+	var wg sync.WaitGroup
+	for i, provURL := range urls {
+		wg.Add(1)
+		go func(idx int, u string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			data, err := fetcher(u)
+			if err != nil {
+				results[idx].warn = fmt.Sprintf("provider %s 拉取失败: %s", redact.URL(u), redact.Text(err.Error()))
+				return
+			}
+			entries, err := parseContentOrderPreserving(data, u, false, nil, nil)
+			if err != nil {
+				results[idx].warn = fmt.Sprintf("provider %s 解析失败: %s", redact.URL(u), redact.Text(err.Error()))
+				return
+			}
+			if len(entries) == 0 {
+				results[idx].warn = fmt.Sprintf("provider %s 解析失败: 未解析到任何节点", redact.URL(u))
+			} else if valid, invalid := countValidEntries(entries); valid == 0 {
+				results[idx].warn = fmt.Sprintf("provider %s 解析失败: %d 条节点均无效", redact.URL(u), invalid)
+			}
+			results[idx].entries = entries
+		}(i, provURL)
+	}
+	wg.Wait()
+	var entries []NodeEntry
+	for _, res := range results {
+		if res.warn != "" {
+			*warnings = append(*warnings, res.warn)
+		}
+		entries = append(entries, res.entries...)
+	}
+	return entries
+}
+
+// parseMixedProxiesAndLinks 按文档顺序解析「Clash proxies: / proxy-providers: 块 + 块外分享链接」交错混排的内容。
 // 典型场景：订阅尾部混入若干 ss:// / vless:// 链接导致整份 YAML 不再合法，
 // 旧逻辑只抽取 proxies: 块并直接 return，块外链接被静默丢弃。这里逐段解析，任一方向都不丢行。
-func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
+func parseMixedProxiesAndLinks(data []byte, source string, expandProviders bool, fetcher func(string) ([]byte, error), diagnostics ...*[]string) []NodeEntry {
 	var out []NodeEntry
 	var block, plain bytes.Buffer
-	inBlock := false
+	var warnings []string
+	if len(diagnostics) > 0 && diagnostics[0] != nil {
+		warnings = *diagnostics[0]
+		defer func() { *diagnostics[0] = warnings }()
+	}
+	blockKind := ""
 	blockItemIndent := -1
 	blockHasStructuredItem := false
 
 	flushBlock := func() {
 		if block.Len() > 0 {
 			raw := block.Bytes()
-			var parsed struct {
-				Proxies []any `yaml:"proxies"`
-			}
-			if err := safeYAMLUnmarshal(raw, &parsed); err == nil && parsed.Proxies != nil {
-				// 与结构化 YAML 走同一条路径，保留损坏节点及其原始位置。
-				out = append(out, parseClashProxySliceOrderPreserving(parsed.Proxies, source)...)
-			} else if entries := parseBrokenClashProxyBlock(raw, source); len(entries) > 0 {
-				// Whole-block YAML failed. Recover each top-level list item
-				// independently instead of treating YAML fields such as
-				// "port: 8388" as bare host:port subscription lines.
-				out = append(out, entries...)
+			if blockKind == "proxy-providers" {
+				if expandProviders && fetcher != nil {
+					var root map[string]any
+					if err := safeYAMLUnmarshal(raw, &root); err != nil {
+						warnings = append(warnings, fmt.Sprintf("proxy-providers 块解析失败: %s", redact.Text(err.Error())))
+					} else {
+						urls, _ := orderedClashProviderURLs(raw, root)
+						out = append(out, expandClashProviders(urls, fetcher, &warnings)...)
+					}
+				}
+			} else {
+				var parsed struct {
+					Proxies []any `yaml:"proxies"`
+				}
+				if err := safeYAMLUnmarshal(raw, &parsed); err == nil && parsed.Proxies != nil {
+					// 与结构化 YAML 走同一条路径，保留损坏节点及其原始位置。
+					out = append(out, parseClashProxySliceOrderPreserving(parsed.Proxies, source)...)
+				} else if entries := parseBrokenClashProxyBlock(raw, source); len(entries) > 0 {
+					// Whole-block YAML failed. Recover each top-level list item
+					// independently instead of treating YAML fields such as
+					// "port: 8388" as bare host:port subscription lines.
+					out = append(out, entries...)
+				}
 			}
 			block.Reset()
 		}
-		inBlock = false
+		blockKind = ""
 		blockItemIndent = -1
 		blockHasStructuredItem = false
 	}
@@ -1112,21 +1219,21 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 
 	forEachLine(data, func(line []byte) bool {
 		trim := bytes.TrimSpace(line)
-		if bytes.HasPrefix(line, []byte("proxies:")) {
+		if key, rest := clashMixedBlockKey(line); key != "" {
 			flushPlain()
 			flushBlock()
-			inBlock = true
+			blockKind = key
 			blockItemIndent = -1
 			blockHasStructuredItem = false
 			block.Write(line)
 			block.WriteByte('\n')
-			// 流式写法 proxies: [{...}] 单行即完整块
-			if rest := bytes.TrimSpace(line[len("proxies:"):]); len(rest) > 0 && rest[0] == '[' {
+			// 流式写法 proxies: [...] / proxy-providers: {...} 单行即完整块。
+			if len(rest) > 0 && ((key == "proxies" && rest[0] == '[') || (key == "proxy-providers" && rest[0] == '{')) {
 				flushBlock()
 			}
 			return true
 		}
-		if inBlock {
+		if blockKind != "" {
 			indent := 0
 			for indent < len(line) && (line[indent] == ' ' || line[indent] == '\t') {
 				indent++
@@ -1141,6 +1248,28 @@ func parseMixedProxiesAndLinks(data []byte, source string) []NodeEntry {
 			}
 
 			shouldFlush := false
+			if blockKind == "proxy-providers" {
+				if len(trim) > 0 && trim[0] != '#' {
+					if indent == 0 {
+						shouldFlush = true
+					} else if blockItemIndent < 0 {
+						blockItemIndent = indent
+					} else if indent <= blockItemIndent {
+						if idx := bytes.Index(trim, []byte("://")); idx > 0 && isValidSchemePrefix(string(trim[:idx])) {
+							shouldFlush = true
+						}
+					}
+				}
+				if !shouldFlush {
+					block.Write(line)
+					block.WriteByte('\n')
+					return true
+				}
+				flushBlock()
+				plain.Write(line)
+				plain.WriteByte('\n')
+				return true
+			}
 			switch {
 			case len(trim) == 0 || trim[0] == '#':
 				// Blank and comment lines do not change the indentation of the
@@ -2108,6 +2237,76 @@ func formatHostPort(host, port string) string {
 	return fmt.Sprintf("%s:%s", host, port)
 }
 
+// orderedClashProviderURLs 使用 YAML 的键序保留 provider 及其相对 proxies 的文档顺序。
+// 仅当输入不是有效 YAML 或缺少键序时，回退到 map 的确定性名称排序。
+func orderedClashProviderURLs(data []byte, root map[string]any) ([]string, bool) {
+	fallback := ExtractClashProviderURLs(root)
+	var doc yaml.MapSlice
+	if err := safeYAMLUnmarshal(data, &doc, yaml.UseOrderedMap()); err != nil {
+		return fallback, false
+	}
+	providersPos, proxiesPos := -1, -1
+	var names []string
+	for i, item := range doc {
+		switch item.Key {
+		case "proxy-providers":
+			providersPos = i
+			if providers, ok := item.Value.(yaml.MapSlice); ok {
+				for _, provider := range providers {
+					if key, ok := provider.Key.(string); ok {
+						names = append(names, key)
+					}
+				}
+			}
+		case "proxies":
+			proxiesPos = i
+		}
+	}
+	providersFirst := providersPos >= 0 && (proxiesPos < 0 || providersPos < proxiesPos)
+	if len(names) == 0 {
+		return fallback, providersFirst
+	}
+	provMap, _ := root["proxy-providers"].(map[string]any)
+	var urls []string
+	seen := make(map[string]bool, len(names))
+	for _, key := range names {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if u := clashProviderURL(provMap[key]); u != "" {
+			urls = append(urls, u)
+		}
+	}
+	var remaining []string
+	for key := range provMap {
+		if !seen[key] {
+			remaining = append(remaining, key)
+		}
+	}
+	sort.Strings(remaining)
+	for _, key := range remaining {
+		if u := clashProviderURL(provMap[key]); u != "" {
+			urls = append(urls, u)
+		}
+	}
+	return urls, providersFirst
+}
+
+func clashProviderURL(raw any) string {
+	pm, ok := raw.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if u := strings.TrimSpace(toString(pm["url"])); u != "" {
+		full := EnsureScheme(u)
+		if !IsIgnoredURL(full) {
+			return full
+		}
+	}
+	return ""
+}
+
 // ExtractClashProviderURLs 从 Clash 配置的 proxy-providers 字段按 provider 名称字典序提取远程订阅地址
 // （Go map 不保留 YAML 声明顺序，按键名排序保证输出与截断结果确定性）。
 func ExtractClashProviderURLs(root map[string]any) []string {
@@ -2122,16 +2321,8 @@ func ExtractClashProviderURLs(root map[string]any) []string {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		rawProv := provMap[key]
-		pm, ok := rawProv.(map[string]any)
-		if !ok {
-			continue
-		}
-		if u := strings.TrimSpace(toString(pm["url"])); u != "" {
-			full := EnsureScheme(u)
-			if !IsIgnoredURL(full) {
-				urls = append(urls, full)
-			}
+		if u := clashProviderURL(provMap[key]); u != "" {
+			urls = append(urls, u)
 		}
 	}
 	return urls

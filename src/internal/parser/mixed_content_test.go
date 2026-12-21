@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -184,6 +185,97 @@ func TestRealClashSubscriptionAllProxiesKept(t *testing.T) {
 	for _, e := range entries {
 		if fp, ok := e.RawConfig["client-fingerprint"]; ok && fp == "unsafe" {
 			t.Errorf("proxy %q kept invalid client-fingerprint %q", e.Name, fp)
+		}
+	}
+}
+
+func TestMixedProxiesProvidersAndLinksAllKept(t *testing.T) {
+	doc := `trojan://pw@198.51.100.9:443#before
+proxy-providers:
+  z:
+    type: http
+    url: https://provider.example/b.yaml
+  a:
+    type: http
+    url: https://provider.example/a.yaml
+proxies:
+  - {name: inline, type: ss, server: 192.0.2.10, port: 8388, cipher: aes-128-gcm, password: pw}
+ss://YWVzLTEyOC1nY206cHc@198.51.100.8:8389#after
+`
+	var mu sync.Mutex
+	calls := make(map[string]int)
+	entries, err := ParseContentOrderPreserving([]byte(doc), "mixed", true, func(u string) ([]byte, error) {
+		mu.Lock()
+		calls[u]++
+		mu.Unlock()
+		if u == "https://provider.example/a.yaml" {
+			return []byte("proxies:\n  - {name: provider-a, type: trojan, server: 192.0.2.11, port: 443, password: pw}\n"), nil
+		}
+		return []byte("trojan://pw@198.51.100.10:443#provider-b\n"), nil
+	})
+	if err != nil || strings.Join(namesOf(entries), ",") != "before,provider-b,provider-a,inline,after" {
+		t.Fatalf("mixed order = %v, err=%v", namesOf(entries), err)
+	}
+	if calls["https://provider.example/a.yaml"] != 1 || calls["https://provider.example/b.yaml"] != 1 {
+		t.Fatalf("provider requests = %v", calls)
+	}
+	for _, e := range entries {
+		if e.ParseError != "" || e.RawConfig == nil {
+			t.Errorf("invalid node %q: %+v", e.Name, e)
+		}
+	}
+}
+
+func TestStructuredClashProviderDocumentOrder(t *testing.T) {
+	const providers = `proxy-providers:
+  z:
+    type: http
+    url: https://provider.example/z.yaml
+  a:
+    type: http
+    url: https://provider.example/a.yaml
+`
+	const inline = `proxies:
+  - {name: inline, type: ss, server: 192.0.2.10, port: 8388, cipher: aes-128-gcm, password: pw}
+`
+	for _, tc := range []struct{ doc, want string }{
+		{providers + inline, "provider-z,provider-a,inline"},
+		{inline + providers, "inline,provider-z,provider-a"},
+		{`{"proxy-providers":{"z":{"url":"https://provider.example/z.yaml"},"a":{"url":"https://provider.example/a.yaml"}},"proxies":[{"name":"inline","type":"ss","server":"192.0.2.10","port":8388,"cipher":"aes-128-gcm","password":"pw"}]}`, "provider-z,provider-a,inline"},
+	} {
+		entries, err := ParseContentOrderPreserving([]byte(tc.doc), "mixed", true, func(u string) ([]byte, error) {
+			name := "provider-a"
+			if strings.Contains(u, "/z.yaml") {
+				name = "provider-z"
+			}
+			return []byte("trojan://pw@198.51.100.9:443#" + name), nil
+		})
+		if err != nil || strings.Join(namesOf(entries), ",") != tc.want {
+			t.Fatalf("want %s; got %v, err=%v", tc.want, namesOf(entries), err)
+		}
+	}
+}
+
+func TestMixedProviderExpansionCanBeDisabled(t *testing.T) {
+	const doc = `trojan://pw@198.51.100.9:443#before
+proxy-providers:
+  a:
+    type: http
+    url: https://provider.example/a.yaml
+proxies:
+  - {name: inline, type: ss, server: 192.0.2.10, port: 8388, cipher: aes-128-gcm, password: pw}
+ss://YWVzLTEyOC1nY206cHc@198.51.100.8:8389#after
+`
+	for _, tc := range []struct {
+		enabled bool
+		fetch   func(string) ([]byte, error)
+	}{
+		{false, func(string) ([]byte, error) { t.Fatal("disabled provider fetched"); return nil, nil }},
+		{true, nil},
+	} {
+		entries, err := ParseContentOrderPreserving([]byte(doc), "mixed", tc.enabled, tc.fetch)
+		if err != nil || strings.Join(namesOf(entries), ",") != "before,inline,after" {
+			t.Fatalf("enabled=%v: %v %v", tc.enabled, namesOf(entries), err)
 		}
 	}
 }
