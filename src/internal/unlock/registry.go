@@ -714,7 +714,7 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 						p = nil
 					}
 				}()
-				return env.getOrFetchIPProfile(attemptCtx)
+				return env.getOrFetchIPProfileWithRetries(attemptCtx, retries)
 			}()
 			attemptExpired := attemptCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
 			fetchElapsed := time.Since(started)

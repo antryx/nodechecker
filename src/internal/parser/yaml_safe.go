@@ -16,14 +16,14 @@ import (
 // 连 panic.txt / failed-nodes.log 都写不下来。
 //
 // 语义保持与 yaml.Unmarshal 一致：成功返回 nil，失败返回可判断的 error。
-func safeYAMLUnmarshal(data []byte, out any) (err error) {
+func safeYAMLUnmarshal(data []byte, out any, opts ...yaml.DecodeOption) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Debug("YAML 解析库内部 panic，已降级为解析失败", "panic", recovered)
 			err = &yamlPanicError{}
 		}
 	}()
-	return yaml.Unmarshal(data, out)
+	return yaml.UnmarshalWithOptions(data, out, opts...)
 }
 
 // yamlPanicError 表示「解析库自身崩了」而不是「内容不是合法 YAML」。

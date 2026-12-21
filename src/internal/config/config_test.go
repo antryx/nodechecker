@@ -67,6 +67,21 @@ func TestMihomoVersionMatchesGoMod(t *testing.T) {
 	}
 }
 
+func TestNetworkSkipGeoConfig(t *testing.T) {
+	if DefaultConfig().Network.SkipGeo {
+		t.Fatal("basic geo must be enabled by default")
+	}
+	for _, tc := range []struct {
+		content string
+		want    bool
+	}{{"network:\n  skip_geo: true\n", true}, {"network:\n  skip_geo: false\n", false}, {"network: {}\n", false}} {
+		cfg, err := LoadBytes([]byte(tc.content))
+		if err != nil || cfg.Network.SkipGeo != tc.want {
+			t.Fatalf("%q: skip_geo=%v err=%v", tc.content, cfg.Network.SkipGeo, err)
+		}
+	}
+}
+
 func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
 	cfg := DefaultConfig()
 	if got, want := len(cfg.Unlock.Platforms), 11; got != want {

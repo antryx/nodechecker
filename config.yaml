@@ -82,6 +82,9 @@ network:
   # UDP 协议不参与 TCP 预检，与 UDP 节点共用的域名也不钉住。
   # 不改变节点数量与顺序；命令行 -no-preflight 可临时关闭。
   preflight: true
+  # 跳过基础落地 IP/地区探测（-no-geo）；不关闭 ip_* 风险情报。要同时关闭两者，可用 -no-geo -no-unlock。
+  # 关闭延迟且 speedtest.skip_if_dead=true 时，仍可能用配置的探测地址确认连通，不查询 IP/地区。
+  skip_geo: false
 
 # ------------------------------------------------------------------------------
 # 3. TTFB / P95 延迟配置（采样与统计口径见 docs/config.md「延迟」）
@@ -154,7 +157,8 @@ unlock:
   concurrent: 8
   # 单平台请求超时时间（秒）
   timeout_sec: 10
-  # 遇到瞬时网络超时/连接重置时的自动重试次数（明确锁区 HTTP 响应不会重复浪费请求）
+  # 遇到瞬时网络超时/连接重置时的自动重试次数；IP 情报按失败数据源重试，九列共享画像，不按列重复请求。
+  # 明确 HTTP 状态（如锁区、429/503）不盲目重试。
   retries: 2
   # IP 情报端点（ip-api.com 协议兼容，用于 PTR/isp/org/mobile/proxy/hosting 判定）
   # 免费版 ip-api.com 仅支持明文 HTTP（HTTPS 需付费 Pro 版），中间人可见/篡改其内容；
