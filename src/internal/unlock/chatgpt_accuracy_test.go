@@ -117,22 +117,22 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 		{
 			name:       "session cloudflare challenge is risk control not unlocked",
 			session:    chatGPTRoute{code: 403, body: `<html><title>Just a moment...</title>cf_chl</html>`},
-			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "challenge",
 		},
 		{
 			name:       "session waf 1020 is risk control",
 			session:    chatGPTRoute{code: 403, body: `Access denied Error code: 1020`},
-			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "challenge",
 		},
 		{
 			name:       "session 200 turnstile html is risk control",
 			session:    chatGPTRoute{code: 200, body: `<html>Verify you are human cf-turnstile</html>`},
-			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "challenge",
 		},
 		{
 			name:       "session 429 is rate limited not unlocked",
 			session:    chatGPTRoute{code: 429, body: `Too Many Requests`},
-			wantStatus: StatusError, wantReason: "rate_limited", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "rate_limited", wantCategory: "challenge",
 		},
 		{
 			name:       "session explicit country block is locked",
@@ -147,19 +147,19 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 		{
 			name:       "session plain 403 is risk control not region lock",
 			session:    chatGPTRoute{code: 403, body: `Forbidden`},
-			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "challenge",
 		},
 		{
 			name:       "foreign redirect with json body returns request error",
 			session:    chatGPTRoute{code: 302, body: `{}`, headers: map[string]string{"Location": "https://example.invalid/session"}},
 			home:       &chatGPTRoute{code: 200, body: chatGPTDocFallback},
-			wantStatus: StatusError, wantReason: "session_foreign_redirect", wantCategory: "请求失败",
+			wantStatus: StatusError, wantReason: "session_foreign_redirect", wantCategory: "request_error",
 		},
 		{
 			name:       "home foreign redirect returns request error",
 			session:    chatGPTRoute{code: 404, body: `Not Found`},
 			home:       &chatGPTRoute{code: 302, body: ``, headers: map[string]string{"Location": "https://example.invalid/"}},
-			wantStatus: StatusError, wantReason: "session_foreign_redirect", wantCategory: "请求失败",
+			wantStatus: StatusError, wantReason: "session_foreign_redirect", wantCategory: "request_error",
 		},
 		{
 			name:       "session relative redirect falls back to home document",
@@ -169,7 +169,7 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 		{
 			name:       "session cf-mitigated header with empty title 403 is risk control",
 			session:    chatGPTRoute{code: 403, body: `<html></html>`, headers: map[string]string{"cf-mitigated": "challenge"}},
-			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "challenge",
 		},
 		{
 			name:       "home data-build shell passes as document_only",
@@ -181,7 +181,7 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			name:       "home cf-mitigated header overrides data-build html",
 			session:    chatGPTRoute{code: 404, body: `Not Found`},
 			home:       &chatGPTRoute{code: 200, body: `<html data-build="prod-123"><head><title>ChatGPT</title></head></html>`, headers: map[string]string{"cf-mitigated": "challenge"}},
-			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "challenge",
 		},
 		{
 			name:       "endpoint drift with chatgpt home document is risk unverified",
@@ -192,19 +192,19 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			name:       "endpoint drift with challenged home is risk control",
 			session:    chatGPTRoute{code: 404, body: `Not Found`},
 			home:       &chatGPTRoute{code: 503, body: `<title>Just a moment...</title> cf_chl`},
-			wantStatus: StatusError, wantReason: "challenge", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "challenge", wantCategory: "challenge",
 		},
 		{
 			name:       "home rate limit overrides restriction marker",
 			session:    chatGPTRoute{code: 404, body: `Not Found`},
 			home:       &chatGPTRoute{code: 429, body: `unsupported_country`},
-			wantStatus: StatusError, wantReason: "rate_limited", wantCategory: "风控",
+			wantStatus: StatusError, wantReason: "rate_limited", wantCategory: "challenge",
 		},
 		{
 			name:       "transient upstream failure without home shell returns error",
 			session:    chatGPTRoute{code: 502, body: `Bad Gateway`},
 			home:       &chatGPTRoute{code: 200, body: chatGPTDocFallback},
-			wantStatus: StatusError, wantReason: "session_unverified", wantCategory: "证据不足",
+			wantStatus: StatusError, wantReason: "session_unverified", wantCategory: "insufficient_evidence",
 		},
 		{
 			name:       "transient upstream failure with valid home shell still unlocks",
@@ -232,8 +232,10 @@ func TestChatGPTWebEvidenceTiers(t *testing.T) {
 			if got.Region != "US" || got.RegionSource != "openai_compliance" {
 				t.Fatalf("region provenance lost: %+v", got)
 			}
-			if cat := got.UncertainCategory(); cat != tc.wantCategory {
-				t.Fatalf("UncertainCategory=%q, want %q (%+v)", cat, tc.wantCategory, got)
+			if tc.wantCategory != "" {
+				if cat := normalizeUncertainReason(got); cat != tc.wantCategory {
+					t.Fatalf("normalizeUncertainReason=%q, want %q (%+v)", cat, tc.wantCategory, got)
+				}
 			}
 			cell := got.FormatCellWithRegion(false)
 			switch {
@@ -380,7 +382,7 @@ func TestChatGPTWebChallengeNotRetriedByDetectWithRetry(t *testing.T) {
 		return originalDetect(ctx, detectEnv)
 	}
 	got := detectWithRetry(context.Background(), def, env, 2*time.Second, 2)
-	if got.Status != StatusError || got.Reason != "challenge" || got.UncertainCategory() != "风控" {
+	if got.Status != StatusError || got.Reason != "challenge" || normalizeUncertainReason(got) != "challenge" {
 		t.Fatalf("unexpected challenge result: %+v", got)
 	}
 	if n := detectCalls.Load(); n != 1 {
@@ -427,8 +429,8 @@ func TestChatGPTTraceFailureKeepsTransientCause(t *testing.T) {
 	if first.Status != StatusError || first.Reason != "request_error" {
 		t.Fatalf("truncated trace response must surface request_error: %+v", first)
 	}
-	if cat := first.UncertainCategory(); cat == "证据不足" || cat == "" {
-		t.Fatalf("trace transport failure must not be 证据不足: cat=%q (%+v)", cat, first)
+	if cat := normalizeUncertainReason(first); cat != "request_error" {
+		t.Fatalf("trace transport failure must stay request_error: cat=%q (%+v)", cat, first)
 	}
 	if !isTransientNetError(first.Err) {
 		t.Fatalf("truncated trace body should be retryable: %v", first.Err)
@@ -499,7 +501,7 @@ func TestChatGPTSessionTimeoutReturnsError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
 	defer cancel()
 	got := detectChatGPTWeb(ctx, env)
-	if got.Status != StatusError || got.Reason != "session_timeout" || got.UncertainCategory() != "超时" || got.FormatCellWithRegion(true) != "-" {
-		t.Fatalf("session timeout must return StatusError '-': %+v cat=%q cell=%q", got, got.UncertainCategory(), got.FormatCellWithRegion(true))
+	if got.Status != StatusError || got.Reason != "session_timeout" || normalizeUncertainReason(got) != "timeout" || got.FormatCellWithRegion(true) != "-" {
+		t.Fatalf("session timeout must return StatusError '-': %+v cat=%q cell=%q", got, normalizeUncertainReason(got), got.FormatCellWithRegion(true))
 	}
 }

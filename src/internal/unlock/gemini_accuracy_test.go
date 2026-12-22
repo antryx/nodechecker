@@ -653,8 +653,8 @@ func TestGoogleCountryEvidenceSingleflightRetryAndAmbiguity(t *testing.T) {
 				t.Fatalf("unexpected cached evidence: %+v", ev)
 			}
 		}
-		if got := env.GetGoogleCountry(context.Background()); got != "DE" || calls.Load() != 2 {
-			t.Fatalf("cached read should not refetch: %q calls=%d", got, calls.Load())
+		if ev, err := env.getGoogleCountryEvidence(context.Background()); err != nil || ev.alpha2 != "DE" || calls.Load() != 2 {
+			t.Fatalf("cached read should not refetch: %+v err=%v calls=%d", ev, err, calls.Load())
 		}
 	})
 

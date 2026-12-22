@@ -992,17 +992,14 @@ func stripInlineTrailingMeta(link string) (cleaned, meta string) {
 }
 
 // ParseProxyLinksAndConvert 统一处理链接列表
-// 能够同时处理 WireGuard, SSR (手动解析) 和 V2Ray/Clash 支持的标准协议 (调用 Mihomo)
-// subURL 用于在猜测协议时提供上下文 (例如文件名包含 socks5)
+// 能够同时处理 WireGuard, SSR (手动解析) 和 V2Ray/Clash 支持的标准协议 (调用 Mihomo)。
+// subURL 仅记录来源，不参与协议判断。
 //
 // 逐条按输入顺序处理并输出：含合法协议头的链接走 parseSingleURIOrderPreserving
-// （失败时产出解析错误占位节点，保证 1:1 行位）；纯 host:port 在文件名暗示协议时
-// 按该协议生成单节点，无协议时按 http(s)/socks5 三种常见协议展开（有意例外：
-// 裸 IP 列表本身不带协议信息，交给后续连通性测试筛选；总数 >=10 万时只保留
-// HTTPS 以防节点数膨胀）。不再做整批转换后拼接，避免混合输入时输出重排。
+// （失败时产出解析错误占位节点，保证 1:1 行位）；此兼容入口收到纯 host:port 时
+// 仍按 http(s)/socks5 三种常见协议展开（总数 >=10 万时只保留 HTTPS 以防节点数膨胀）。
+// 普通订阅行由 parseLinesOrderPreserving 处理，缺少协议时保留错误槽位，不猜测。
 func ParseProxyLinksAndConvert(links []string, subURL string) []map[string]any {
-	fileGuessedScheme := guessSchemeByURL(subURL)
-
 	var nodes []map[string]any
 	appendEntries := func(entries []NodeEntry) {
 		for _, entry := range entries {
@@ -1045,32 +1042,19 @@ func ParseProxyLinksAndConvert(links []string, subURL string) []map[string]any {
 		if err != nil {
 			continue
 		}
-		prefix, isKnown := protocolSchemes[fileGuessedScheme]
-		switch {
-		case isKnown:
-			// 文件名暗示了明确的、非通用的代理协议 (如 vmess, ss, hysteria) 时，
-			// 用该协议生成单节点；socks4 没有可用的链接形态支持，跳过。
-			if fileGuessedScheme != "socks4" {
-				appendEntries(parseSingleURIOrderPreserving(prefix+formatHostPort(host, port), fileGuessedScheme, subURL))
-			}
-		case fileGuessedScheme == "all":
-			// 文件名未给出任何协议偏好，保持原有跳过行为。
-			continue
-		default:
-			baseName := fmt.Sprintf("Auto-%s:%s", host, port)
-			direct := []map[string]any{
-				{"type": "http", "server": host, "port": pNum, "tls": true, "name": baseName + "-HTTPS"},
-			}
-			if len(links) < 100000 {
-				direct = append(direct,
-					map[string]any{"type": "http", "server": host, "port": pNum, "tls": false, "name": baseName + "-HTTP"},
-					map[string]any{"type": "socks5", "server": host, "port": pNum, "name": baseName + "-SOCKS5"},
-				)
-			}
-			for _, node := range direct {
-				if NormalizeNode(node) {
-					nodes = append(nodes, node)
-				}
+		baseName := fmt.Sprintf("Auto-%s:%s", host, port)
+		direct := []map[string]any{
+			{"type": "http", "server": host, "port": pNum, "tls": true, "name": baseName + "-HTTPS"},
+		}
+		if len(links) < 100000 {
+			direct = append(direct,
+				map[string]any{"type": "http", "server": host, "port": pNum, "tls": false, "name": baseName + "-HTTP"},
+				map[string]any{"type": "socks5", "server": host, "port": pNum, "name": baseName + "-SOCKS5"},
+			)
+		}
+		for _, node := range direct {
+			if NormalizeNode(node) {
+				nodes = append(nodes, node)
 			}
 		}
 	}

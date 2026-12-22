@@ -137,30 +137,6 @@ func (r Result) Outcome() string {
 	}
 }
 
-// UncertainCategory 把「未确认」（既非明确解锁也非明确锁区）的结果归为稳定的短标签：
-// 超时 / 风控 / 请求失败 / 证据不足。已确认（√ / × / 有效值）或已取消返回空串。
-func (r Result) UncertainCategory() string {
-	if r.Status == StatusUnlocked || r.Status == StatusLocked || r.Status == StatusSkipped {
-		return ""
-	}
-	if r.RawValue != "" && r.RawValue != "-" && r.RawValue != "未知" && r.RawValue != "未核全" {
-		return ""
-	}
-	if errors.Is(r.Err, context.Canceled) {
-		return ""
-	}
-	switch normalizeUncertainReason(r) {
-	case "timeout":
-		return "超时"
-	case "challenge":
-		return "风控"
-	case "request_error":
-		return "请求失败"
-	default:
-		return "证据不足"
-	}
-}
-
 // normalizeUncertainReason 把各检测器的 snake_case Reason 与底层错误统一归并为
 // timeout / challenge / request_error / insufficient_evidence 四类。
 func normalizeUncertainReason(r Result) string {
@@ -398,7 +374,7 @@ func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
 		// 配置静默失效。改为只依赖 ctx 超时后：
 		//   · 默认情况行为不变（attemptCtx 仍是 timeout_sec，默认 10s）
 		//   · 用户调大 timeout_sec 时能真正生效
-		//   · 未包 ctx 超时的调用点（如 GetGoogleCountry）仍受外层 ctx 保护
+		//   · 未包 ctx 超时的调用点仍受外层 ctx 保护
 		Timeout: 0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// via includes the initial request. Allow exactly maxRedirects
@@ -418,12 +394,6 @@ type googleGeoEvidence struct {
 	alpha3   string
 	matches  int
 	distinct int
-}
-
-// GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 Gemini 使用）。
-func (e *SharedEnv) GetGoogleCountry(ctx context.Context) string {
-	ev, _ := e.getGoogleCountryEvidence(ctx)
-	return ev.alpha2
 }
 
 // getGoogleCountryEvidence 单飞读取 policies.google.com 的 OneGoogle 国家字段。
@@ -516,13 +486,8 @@ func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvid
 	}
 }
 
-// GetChatGPTTraceLoc 获取访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码
-func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
-	loc, _ := e.getChatGPTTrace(ctx)
-	return loc
-}
-
-// getChatGPTTrace 额外返回失败原因：合规接口只给 Cookie 配置、必须依赖 trace 取国家时，
+// getChatGPTTrace 返回访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码与失败原因：
+// 合规接口只给 Cookie 配置、必须依赖 trace 取国家时，
 // 拨号重置/超时应按网络错误重试与归类，不能被吞成「证据不足」。
 // 仅缓存成功且有效的国家码；失败或占位码（如 XX）留给后续调用重试。
 func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {

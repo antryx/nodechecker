@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"unicode/utf8"
 )
@@ -207,36 +206,6 @@ func TryDecodeBase64(data []byte) []byte {
 		return data
 	}
 	return decoded
-}
-
-// guessSchemeByURL 根据 URL 文件名猜测协议
-func guessSchemeByURL(raw string) string {
-	pathStr := raw
-	if idx := strings.Index(pathStr, "://"); idx >= 0 {
-		pathStr = pathStr[idx+3:]
-	}
-	if idx := strings.IndexAny(pathStr, "?#"); idx >= 0 {
-		pathStr = pathStr[:idx]
-	}
-	filename := strings.ToLower(filepath.Base(pathStr))
-	if idx := strings.LastIndexByte(filename, '.'); idx > 0 {
-		filename = filename[:idx]
-	}
-
-	for _, key := range sortedProtocolKeys {
-		if strings.Contains(filename, key) {
-			if _, ok := protocolSchemes[key]; ok {
-				return key
-			}
-			if key == "http2" {
-				return "https"
-			}
-		}
-	}
-	if strings.Contains(filename, "all") {
-		return "all"
-	}
-	return ""
 }
 
 // SplitHostPortLoose 宽容的 host:port 分割，兼容 IPv6

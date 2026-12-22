@@ -1502,8 +1502,7 @@ func splitBareHostPort(line string) (host, port, endpoint string, ok bool) {
 }
 
 var reProxySchemeStart = func() *regexp.Regexp {
-	// 只使用真正可解析的 scheme；sortedProtocolKeys 还含文件名启发式的 http2，
-	// 不能把它当作分享链接 scheme 拆分输入。
+	// 只使用真正可解析的 scheme；http2 是 Clash 类型别名，不是分享链接 scheme。
 	keys := make([]string, 0, len(protocolSchemes))
 	for key := range protocolSchemes {
 		keys = append(keys, key)

@@ -69,6 +69,19 @@ func TestParseProxyLinksMixedOrderPreserving(t *testing.T) {
 	}
 }
 
+func TestParseProxyLinksDoesNotInferProtocolFromSourceName(t *testing.T) {
+	for _, source := range []string{"socks.txt", "all.txt", "http2.txt", "https://example.test/vless.txt"} {
+		nodes := ParseProxyLinksAndConvert([]string{"127.0.0.1:1080"}, source)
+		if len(nodes) != 3 || nodes[0]["name"] != "Auto-127.0.0.1:1080-HTTPS" || nodes[1]["name"] != "Auto-127.0.0.1:1080-HTTP" || nodes[2]["name"] != "Auto-127.0.0.1:1080-SOCKS5" {
+			t.Fatalf("source %q changed the legacy bare-host fallback: %+v", source, nodes)
+		}
+	}
+	nodes := ParseProxyLinksAndConvert([]string{"http://127.0.0.1:8080#explicit"}, "socks.txt")
+	if len(nodes) != 1 || nodes[0]["type"] != "http" || nodes[0]["name"] != "explicit" {
+		t.Fatalf("source name overrode an explicit scheme: %+v", nodes)
+	}
+}
+
 // TestConvertProtocolMapDeterministicOrder 回归：非标准协议字典的输出顺序
 // 不得随 Go map 随机迭代序变化；按键名排序后 trojan 固定在 vless 之前。
 func TestConvertProtocolMapDeterministicOrder(t *testing.T) {

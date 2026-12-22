@@ -107,16 +107,16 @@ func TestFirstStageChatGPTSharedTraceRetriesAfterFailure(t *testing.T) {
 	tr.DialContext = redirectToLocalServer(srv)
 	defer tr.CloseIdleConnections()
 	env := &SharedEnv{BaseTransport: tr}
-	if got := env.GetChatGPTTraceLoc(context.Background()); got != "" {
-		t.Fatalf("failed first request returned %q", got)
+	if got, err := env.getChatGPTTrace(context.Background()); got != "" || err == nil {
+		t.Fatalf("failed first request returned %q, err=%v", got, err)
 	}
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if got := env.GetChatGPTTraceLoc(context.Background()); got != "JP" {
-				t.Errorf("got %q", got)
+			if got, err := env.getChatGPTTrace(context.Background()); got != "JP" || err != nil {
+				t.Errorf("got %q, err=%v", got, err)
 			}
 		}()
 	}
