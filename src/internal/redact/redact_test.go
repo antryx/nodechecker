@@ -122,6 +122,45 @@ func TestTextPreservesSurroundingBracketsAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestCredentialVariantsAndBareUUIDs(t *testing.T) {
+	for _, input := range []string{
+		`api-key=API_FAKE_VALUE`, `client_secret=CLIENT_FAKE_VALUE`, `private_key=PRIVATE_FAKE_VALUE`,
+		`{"refresh_token":"REFRESH_FAKE_VALUE"}`, `session-id=SESSION_FAKE_VALUE`,
+		`Bearer BEARER_FAKE_VALUE`, `user:BARE_FAKE_VALUE@example.com`,
+		`node 123e4567-e89b-12d3-a456-426614174000`,
+	} {
+		got := Text(input)
+		if strings.Contains(got, "FAKE") || strings.Contains(got, "123e4567") {
+			t.Fatalf("credential leaked from %q: %q", input, got)
+		}
+	}
+	for _, input := range []string{"1.2.3.4:443", "[2001:db8::1]:443", "vless", "香港节点 01"} {
+		if got := Text(input); got != input {
+			t.Fatalf("ordinary node data changed: %q -> %q", input, got)
+		}
+	}
+}
+
+func TestPrivateKeysFlagsAndBareUserHost(t *testing.T) {
+	for _, input := range []string{
+		"-----BEGIN PRIVATE KEY-----\nFAKE_PRIVATE_BLOCK_1234567890\n-----END PRIVATE KEY-----",
+		"-----BEGIN OPENSSH PRIVATE KEY-----\nFAKE_PRIVATE_BLOCK_1234567890\n-----END OPENSSH PRIVATE KEY-----",
+		"-----BEGIN RSA PRIVATE KEY-----\nFAKE_PRIVATE_BLOCK_1234567890",
+		"--api-key FAKE_FLAG_VALUE", "private key: FAKE_SPACED_VALUE", "FAKE_USER@node.example:443",
+	} {
+		got := Text(input)
+		if strings.Contains(got, "FAKE") {
+			t.Fatalf("credential leaked from %q: %q", input, got)
+		}
+		if strings.Contains(input, "node.example") && !strings.Contains(got, "node.example:443") {
+			t.Fatalf("ordinary endpoint lost: %q", got)
+		}
+	}
+	if got := Text("普通节点名@example.com"); got != "普通节点名@example.com" {
+		t.Fatalf("ordinary node name changed: %q", got)
+	}
+}
+
 func TestSetSubscriptionSecretsTrimsAndHandlesEmbeddedScheme(t *testing.T) {
 	secret1 := "FAKEtrimSecret12345"
 	secret2 := "FAKEembedSecret6789"

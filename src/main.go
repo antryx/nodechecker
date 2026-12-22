@@ -29,7 +29,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.23.0 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.23.1 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files       []string
@@ -61,9 +61,9 @@ func nodeBudgetText(sec int) string {
 // 同一处常量上。直接运行也不能静默夹紧后继续，否则展示值与实际预算会不一致。
 func speedTestRuntimeBoundsError(cfg *config.Config) error {
 	s := cfg.SpeedTest
-	if math.IsNaN(s.TotalSpeedLimitMBps) || math.IsInf(s.TotalSpeedLimitMBps, 0) ||
-		s.TotalSpeedLimitMBps < 0 || s.TotalSpeedLimitMBps > config.MaxTotalSpeedLimitMBps {
-		return fmt.Errorf("speedtest.total_speed_limit_mbps 必须是有限的非负数值，且不得超出安全上限")
+	if math.IsNaN(s.TotalSpeedLimitMiBS) || math.IsInf(s.TotalSpeedLimitMiBS, 0) ||
+		s.TotalSpeedLimitMiBS < 0 || s.TotalSpeedLimitMiBS > config.MaxTotalSpeedLimitMiBS {
+		return fmt.Errorf("speedtest.total_speed_limit_mib_s 必须是有限的非负数值，且不得超出安全上限")
 	}
 	if !s.Enabled {
 		return nil
@@ -107,13 +107,13 @@ func main() {
 	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
 	flag.Func("f", "附加本地节点文件路径（可重复使用，或以英文逗号分隔）", func(v string) error { cliFiles = append(cliFiles, v); return nil })
 	flag.Func("u", "附加远程订阅链接 URL（可重复使用，或多个用英文逗号分隔）", func(v string) error { cliSubs = append(cliSubs, v); return nil })
-	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {source} 与 {time} 占位符）")
+	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（可含子目录及 {source}、{time} 占位符）")
 	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
 	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁与 ip_* 风险情报（基础落地 IP/地区仍测）")
 	flag.BoolVar(&noGeo, "no-geo", false, "跳过基础落地 IP/地区探测（不关闭 ip_* 风险情报；可与 -no-unlock 同用）")
-	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出全部内置解锁检测平台 ID 与对应 CSV 列名")
+	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出公开内置解锁检测平台 ID 与对应 CSV 列名")
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
@@ -122,7 +122,7 @@ func main() {
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
 	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认最多探测每个域名的 16 个采样 IP，符合条件时固定可达 IP；也可在 config 的 network.preflight 关闭）")
-	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的解锁检测平台，多个 ID 用英文逗号分隔（覆盖 unlock.platforms；可用 -list-platforms 查看 ID）")
+	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的解锁检测平台，多个 ID 用英文逗号分隔（覆盖 unlock.platforms；可用 -list-platforms 查看公开 ID）")
 	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
 	flag.Parse()
 
@@ -253,7 +253,7 @@ func main() {
 	if cfg.Unlock.Enabled {
 		for _, pid := range cfg.Unlock.Platforms {
 			if _, ok := unlock.GetPlatform(pid); !ok {
-				fmt.Fprintf(os.Stderr, "[警告] 未知解锁平台 ID %q（可通过 -list-platforms 查看全部内置 ID，或先运行 -validate）\n", pid)
+				fmt.Fprintf(os.Stderr, "[警告] 未知解锁平台 ID %q（可通过 -list-platforms 查看公开内置 ID，或先运行 -validate）\n", pid)
 			}
 		}
 	}
@@ -1028,7 +1028,7 @@ func exeName() string {
 func printPlatformCatalog() {
 	defs := unlock.AllPlatformDefs()
 	media := len(unlock.MediaPlatformIDs())
-	fmt.Printf("内置解锁检测器共 %d 项：媒体/AI %d 项，IP 归属/情报类 %d 项。\n全部 ID 可在 config.yaml 的 unlock.platforms 中自由增删排序：\n\n",
+	fmt.Printf("公开内置解锁检测器共 %d 项：媒体/AI %d 项，IP 归属/情报类 %d 项。\n全部公开 ID 可在 config.yaml 的 unlock.platforms 中自由增删排序：\n\n",
 		len(defs), media, len(defs)-media)
 	fmt.Printf("%-18s %-14s %-12s\n", "配置 ID", "CSV 表头列名", "所属分类")
 	fmt.Println(strings.Repeat("-", 48))

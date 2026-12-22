@@ -45,7 +45,7 @@ type Result struct {
 	RegionSource string // 地区证据来源
 	PageRegion   string // 诊断用：页面自报地区码（仅写入 trace，不参与 CSV 输出）
 	RawValue     string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
-	AllowEmpty   bool   // 为 true 时允许 RawValue=="" 原样导出为空单元格（供纯数字审计列给 Excel 排序/筛选），不转成 "-"
+	AllowEmpty   bool   // 为 true 时允许 RawValue=="" 原样导出为空单元格（如可选元数据），不转成 "-"
 	Err          error
 }
 
@@ -137,30 +137,6 @@ func (r Result) Outcome() string {
 	}
 }
 
-// UncertainCategory 把「未确认」（既非明确解锁也非明确锁区）的结果归为稳定的短标签：
-// 超时 / 风控 / 请求失败 / 证据不足。已确认（√ / × / 有效值）或已取消返回空串。
-func (r Result) UncertainCategory() string {
-	if r.Status == StatusUnlocked || r.Status == StatusLocked || r.Status == StatusSkipped {
-		return ""
-	}
-	if r.RawValue != "" && r.RawValue != "-" && r.RawValue != "未知" && r.RawValue != "未核全" {
-		return ""
-	}
-	if errors.Is(r.Err, context.Canceled) {
-		return ""
-	}
-	switch normalizeUncertainReason(r) {
-	case "timeout":
-		return "超时"
-	case "challenge":
-		return "风控"
-	case "request_error":
-		return "请求失败"
-	default:
-		return "证据不足"
-	}
-}
-
 // normalizeUncertainReason 把各检测器的 snake_case Reason 与底层错误统一归并为
 // timeout / challenge / request_error / insufficient_evidence 四类。
 func normalizeUncertainReason(r Result) string {
@@ -247,9 +223,11 @@ type PlatformDef struct {
 	// Category 为 -list-platforms 的「所属分类」：行为分类用常量 CategoryAI / CategoryRisk
 	//（Risk 决定是否计入「全部媒体/AI 检测项」及默认列），其余为纯展示用的地区分组标签。
 	Category string
-	// OptionalBlank 表示节点不可达或缺失结果时 CSV 导出留空而非填 "-"（如可选纯数字/元数据审计列）。
+	// OptionalBlank 表示节点不可达或缺失结果时 CSV 导出留空而非填 "-"（如可选元数据列）。
 	OptionalBlank bool
-	Detect        func(ctx context.Context, env *SharedEnv) Result
+	// Hidden 仅从公开平台清单中隐藏；仍可用正式 ID 显式启用。
+	Hidden bool
+	Detect func(ctx context.Context, env *SharedEnv) Result
 }
 
 const (
@@ -277,31 +255,36 @@ func Register(def PlatformDef) {
 	registryMap[id] = def
 }
 
-// GetPlatform 根据 ID 查询检测器（忽略大小写及常见别名）
+// GetPlatform 根据正式 ID 查询检测器（忽略大小写和首尾空白；不接受别名）。
 func GetPlatform(id string) (PlatformDef, bool) {
-	key := normalizePlatformAlias(id)
+	key := strings.ToLower(strings.TrimSpace(id))
 	registryMu.RLock()
 	defer registryMu.RUnlock()
 	def, ok := registryMap[key]
 	return def, ok
 }
 
-// AllPlatformIDs 按注册顺序返回全部内置平台 ID
+// AllPlatformIDs 按注册顺序返回全部公开平台 ID；隐藏项只可通过正式 ID 显式查找。
 func AllPlatformIDs() []string {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
-	out := make([]string, len(registryOrder))
-	copy(out, registryOrder)
+	out := make([]string, 0, len(registryOrder))
+	for _, id := range registryOrder {
+		if !registryMap[id].Hidden {
+			out = append(out, id)
+		}
+	}
 	return out
 }
 
-// MediaPlatformIDs 返回所有「媒体解锁」类平台 ID（排除 Risk 风险/归属类），保持注册顺序
+// MediaPlatformIDs 返回所有公开「媒体解锁」类平台 ID（排除 Risk 风险/归属类），保持注册顺序。
 func MediaPlatformIDs() []string {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
 	out := make([]string, 0, len(registryOrder))
 	for _, id := range registryOrder {
-		if registryMap[id].Category == CategoryRisk {
+		def := registryMap[id]
+		if def.Hidden || def.Category == CategoryRisk {
 			continue
 		}
 		out = append(out, id)
@@ -319,47 +302,18 @@ func ActivePlatformIDs(enabled bool, platforms []string) []string {
 	return platforms
 }
 
-// AllPlatformDefs 返回所有内置平台详情（用于 -list-platforms 展示）
+// AllPlatformDefs 返回所有公开内置平台详情（用于 -list-platforms 展示）。
 func AllPlatformDefs() []PlatformDef {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
 	out := make([]PlatformDef, 0, len(registryOrder))
 	for _, id := range registryOrder {
-		out = append(out, registryMap[id])
+		def := registryMap[id]
+		if !def.Hidden {
+			out = append(out, def)
+		}
 	}
 	return out
-}
-
-func normalizePlatformAlias(id string) string {
-	s := strings.ToLower(strings.TrimSpace(id))
-	switch s {
-	case "openai", "chatgpt":
-		return "chatgpt_web"
-	case "disney+", "disneyplus":
-		return "disney"
-	case "ip_type", "iptype", "ip_class":
-		return "ip_usage"
-	case "native", "broadcast", "attribution", "isp":
-		return "ip_native"
-	case "usage":
-		return "ip_usage"
-	case "subnet", "ip_subnet_feature":
-		return "ip_subnet"
-	case "anon", "anonymity":
-		return "ip_anon"
-	case "abuse", "risk_abuse":
-		return "ip_abuse"
-	case "coverage", "ip_cov":
-		return "ip_coverage"
-	case "ippure_score", "pure_score":
-		return "ip_pure_score"
-	case "scam_score", "scamalytics_score":
-		return "ip_scam_score"
-	case "asn", "ip_org":
-		return "ip_asn"
-	default:
-		return s
-	}
 }
 
 // SharedEnv 单节点内多平台共享的检测上下文（避免重复请求 Google/OpenAI 公共探测页）
@@ -420,7 +374,7 @@ func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
 		// 配置静默失效。改为只依赖 ctx 超时后：
 		//   · 默认情况行为不变（attemptCtx 仍是 timeout_sec，默认 10s）
 		//   · 用户调大 timeout_sec 时能真正生效
-		//   · 未包 ctx 超时的调用点（如 GetGoogleCountry）仍受外层 ctx 保护
+		//   · 未包 ctx 超时的调用点仍受外层 ctx 保护
 		Timeout: 0,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// via includes the initial request. Allow exactly maxRedirects
@@ -440,12 +394,6 @@ type googleGeoEvidence struct {
 	alpha3   string
 	matches  int
 	distinct int
-}
-
-// GetGoogleCountry 免风控获取 Google 识别的两位国家码（供 Gemini 使用）。
-func (e *SharedEnv) GetGoogleCountry(ctx context.Context) string {
-	ev, _ := e.getGoogleCountryEvidence(ctx)
-	return ev.alpha2
 }
 
 // getGoogleCountryEvidence 单飞读取 policies.google.com 的 OneGoogle 国家字段。
@@ -538,13 +486,8 @@ func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvid
 	}
 }
 
-// GetChatGPTTraceLoc 获取访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码
-func (e *SharedEnv) GetChatGPTTraceLoc(ctx context.Context) string {
-	loc, _ := e.getChatGPTTrace(ctx)
-	return loc
-}
-
-// getChatGPTTrace 额外返回失败原因：合规接口只给 Cookie 配置、必须依赖 trace 取国家时，
+// getChatGPTTrace 返回访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码与失败原因：
+// 合规接口只给 Cookie 配置、必须依赖 trace 取国家时，
 // 拨号重置/超时应按网络错误重试与归类，不能被吞成「证据不足」。
 // 仅缓存成功且有效的国家码；失败或占位码（如 XX）留给后续调用重试。
 func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
@@ -607,12 +550,11 @@ func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
 // TraceFunc 解锁检测逐项结果回调（用于崩溃日志 / 深度诊断记录每个平台的耗时与错误）
 type TraceFunc func(result Result, elapsed time.Duration)
 
-// builtinIPProfilePlatformIDs 返回共用单次 getOrFetchIPProfile 的内置 IP 情报列。
-// RunAllTraced 将它们合并到同一个信号量槽位中，避免 6~9 个列同时占用 unlock.concurrent 阻塞媒体/AI 探测。
+// isBuiltinIPProfilePlatform 标记共用单次 getOrFetchIPProfile 的内置 IP 情报列。
+// RunAllTraced 将它们合并到同一个信号量槽位中，避免多个 IP 列同时占用 unlock.concurrent 阻塞媒体/AI 探测。
 func isBuiltinIPProfilePlatform(id string) bool {
 	switch id {
-	case "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
-		"ip_pure_score", "ip_scam_score", "ip_asn":
+	case "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn":
 		return true
 	default:
 		return false
@@ -721,8 +663,9 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			cancel()
 
 			snapEnv := &SharedEnv{ipProfileData: prof}
-			for _, def := range riskDefs {
-				res := func() (out Result) {
+			riskResults := make([]Result, len(riskDefs))
+			for i, def := range riskDefs {
+				riskResults[i] = func() (out Result) {
 					defer func() {
 						if recovered := recover(); recovered != nil {
 							out = fmtErr(fmt.Errorf("解锁检测内部异常: %v", recovered))
@@ -736,6 +679,26 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 					}
 					return def.Detect(ctx, snapEnv)
 				}()
+			}
+			// 默认风险项已在匿名/滥用证据中记录覆盖；若用户只选其他 IP 项或画像不可用，
+			// 把同一画像的覆盖补到首个已执行项，不调用独立检测器或重复请求。
+			hasCoverage := false
+			for _, res := range riskResults {
+				if strings.Contains(res.Evidence, "coverage=") {
+					hasCoverage = true
+					break
+				}
+			}
+			if !hasCoverage && prof != nil {
+				for i := range riskResults {
+					if riskResults[i].Status != StatusSkipped {
+						riskResults[i].Evidence = appendRiskCoverageEvidence(riskResults[i].Evidence, prof)
+						break
+					}
+				}
+			}
+			for i, def := range riskDefs {
+				res := riskResults[i]
 				settleUncertainReason(&res, attemptExpired)
 				record(def, res, fetchElapsed)
 			}

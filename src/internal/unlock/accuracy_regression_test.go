@@ -578,33 +578,43 @@ func TestChatGPTWebComplianceBlockedCountryLocked(t *testing.T) {
 	}
 }
 
-func TestUncertainCategoryNormalization(t *testing.T) {
+func TestNormalizeUncertainReason(t *testing.T) {
 	for _, tc := range []struct {
 		res  Result
 		want string
 	}{
-		{Result{Status: StatusUnlocked, Region: "US"}, ""},
-		{Result{Status: StatusLocked}, ""},
-		{Result{Status: StatusSkipped, Err: context.Canceled}, ""},
-		{Result{Status: StatusError, RawValue: "未知"}, "证据不足"},
-		{Result{Status: StatusError, RawValue: "未核全", Reason: "risk_partial"}, "证据不足"},
-		{Result{Status: StatusError, RawValue: "无"}, ""},
-		{Result{Status: StatusError, RawValue: "-", Err: errIPIntelUnavailable}, "请求失败"},
-		{Result{Status: StatusError, Err: context.DeadlineExceeded}, "超时"},
-		{Result{Status: StatusError, Reason: "forbidden_ambiguous"}, "风控"},
-		{Result{Status: StatusError, Reason: "bot_detected"}, "风控"},
-		{Result{Status: StatusError, Reason: "rate_limited"}, "风控"},
-		{Result{Status: StatusError, Reason: "http_error"}, "请求失败"},
-		{Result{Status: StatusError, Err: errors.New("TLS handshake timeout")}, "超时"},
-		{Result{Status: StatusError, Err: errors.New("read: connection reset by peer")}, "请求失败"},
-		{Result{Status: StatusError, Reason: "soft_block_shell", Err: errors.New("TikTok 仅下发 app-context 空壳")}, "风控"},
-		{Result{Status: StatusError, Reason: "login_wall", Err: errors.New("TikTok 匿名访问进入 /login，缺少可验证内容")}, "证据不足"},
-		{Result{Status: StatusError, Reason: "suspect_region", Err: errors.New("TikTok 自识别地区 HK 在停用名单，缺少独立印证")}, "证据不足"},
-		{Result{Status: StatusError, Reason: "insufficient_evidence", Err: errors.New("页面缺少可验证的水合状态")}, "证据不足"},
+		{Result{Status: StatusError, RawValue: "未知"}, "insufficient_evidence"},
+		{Result{Status: StatusError, RawValue: "未核全", Reason: "risk_partial"}, "insufficient_evidence"},
+		{Result{Status: StatusError, RawValue: "-", Err: errIPIntelUnavailable}, "request_error"},
+		{Result{Status: StatusError, Err: context.DeadlineExceeded}, "timeout"},
+		{Result{Status: StatusError, Reason: "forbidden_ambiguous"}, "challenge"},
+		{Result{Status: StatusError, Reason: "bot_detected"}, "challenge"},
+		{Result{Status: StatusError, Reason: "rate_limited"}, "challenge"},
+		{Result{Status: StatusError, Reason: "http_error"}, "request_error"},
+		{Result{Status: StatusError, Err: errors.New("TLS handshake timeout")}, "timeout"},
+		{Result{Status: StatusError, Err: errors.New("read: connection reset by peer")}, "request_error"},
+		{Result{Status: StatusError, Reason: "soft_block_shell", Err: errors.New("TikTok 仅下发 app-context 空壳")}, "challenge"},
+		{Result{Status: StatusError, Reason: "login_wall", Err: errors.New("TikTok 匿名访问进入 /login，缺少可验证内容")}, "insufficient_evidence"},
+		{Result{Status: StatusError, Reason: "suspect_region", Err: errors.New("TikTok 自识别地区 HK 在停用名单，缺少独立印证")}, "insufficient_evidence"},
+		{Result{Status: StatusError, Reason: "insufficient_evidence", Err: errors.New("页面缺少可验证的水合状态")}, "insufficient_evidence"},
 	} {
-		if got := tc.res.UncertainCategory(); got != tc.want {
-			t.Errorf("UncertainCategory(%+v) = %q, want %q", tc.res, got, tc.want)
+		if got := normalizeUncertainReason(tc.res); got != tc.want {
+			t.Errorf("normalizeUncertainReason(%+v) = %q, want %q", tc.res, got, tc.want)
 		}
+	}
+	for _, res := range []Result{
+		{Status: StatusUnlocked, Region: "US"},
+		{Status: StatusLocked},
+		{Status: StatusSkipped, Err: context.Canceled},
+		{Status: StatusError, RawValue: "无"},
+	} {
+		settleUncertainReason(&res, false)
+		if res.Reason != "" {
+			t.Errorf("definite or skipped result acquired an uncertain reason: %+v", res)
+		}
+	}
+	if got := (Result{Status: StatusError, Err: context.Canceled}).Outcome(); got != "skipped" {
+		t.Errorf("canceled result outcome = %q, want skipped", got)
 	}
 }
 

@@ -1479,15 +1479,30 @@ func looksLikeNodeLine(raw []byte) bool {
 	if line[0] == '{' && line[len(line)-1] == '}' {
 		return true
 	}
-	if host, port, err := net.SplitHostPort(string(line)); err == nil && host != "" && ToIntPort(port) > 0 {
+	if _, _, _, ok := splitBareHostPort(string(line)); ok {
 		return true
 	}
 	return false
 }
 
+func splitBareHostPort(line string) (host, port, endpoint string, ok bool) {
+	endpoint = line
+	if at := strings.LastIndexByte(line, '@'); at >= 0 {
+		prefix := line[:at]
+		eq, colon := strings.IndexByte(prefix, '='), strings.IndexByte(prefix, ':')
+		if eq < 0 || (colon >= 0 && colon < eq) {
+			endpoint = line[at+1:]
+		}
+	}
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil || host == "" || strings.Contains(host, "=") || ToIntPort(port) <= 0 {
+		return "", "", "", false
+	}
+	return host, port, endpoint, true
+}
+
 var reProxySchemeStart = func() *regexp.Regexp {
-	// 只使用真正可解析的 scheme；sortedProtocolKeys 还含文件名启发式的 http2，
-	// 不能把它当作分享链接 scheme 拆分输入。
+	// 只使用真正可解析的 scheme；http2 是 Clash 类型别名，不是分享链接 scheme。
 	keys := make([]string, 0, len(protocolSchemes))
 	for key := range protocolSchemes {
 		keys = append(keys, key)
@@ -1618,8 +1633,9 @@ func parseLinesOrderPreserving(data []byte, source string) ([]NodeEntry, error) 
 		}
 
 		// 无协议的 host:port 无法确定代理类型，保留为错误行而非猜测（排除含 '=' 的键值代理行）。
-		if host, port, err := net.SplitHostPort(lineStr); err == nil && host != "" && !strings.Contains(host, "=") && ToIntPort(port) > 0 {
-			entries = append(entries, NodeEntry{Source: source, Name: lineStr, Type: "unknown", Server: lineStr, ParseError: "缺少代理协议"})
+		// 若行含 user@host 或 user:pass@host，入口只保留 @ 后的 host:port；前缀可能是代理凭据。
+		if _, _, hostPort, ok := splitBareHostPort(lineStr); ok {
+			entries = append(entries, NodeEntry{Source: source, Name: hostPort, Type: "unknown", Server: hostPort, ParseError: "缺少代理协议"})
 			return
 		}
 
@@ -2210,7 +2226,7 @@ func mapToEntry(n map[string]any, explicitName, source string) NodeEntry {
 }
 
 func brokenURIEntry(explicitName, scheme, source, reason string) NodeEntry {
-	name := explicitName
+	name := redact.Text(explicitName)
 	if name == "" {
 		name = fmt.Sprintf("无名称的%s节点（解析失败）", scheme)
 	}

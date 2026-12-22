@@ -11,16 +11,23 @@ import (
 
 var urls = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*://[^\s"'<>]+`)
 var headerSecrets = regexp.MustCompile(`(?im)\b(authorization|proxy-authorization|x-api-key|x-auth-token|cookie|set-cookie)\s*:\s*[^\r\n]+`)
-var structuredSecrets = regexp.MustCompile(`(?i)(["']?(?:token|access_token|auth_token|api_key|apikey|secret|password|passwd|authorization|cookie|uuid|private[_-]?key)["']?\s*:\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,}]+)`)
-var secrets = regexp.MustCompile(`(?i)\b(token|access_token|auth_token|api_key|apikey|key|secret|password|passwd|auth|authorization|uuid|sign)=([^\s&"']+)`)
+var structuredSecrets = regexp.MustCompile(`(?i)(["']?(?:token|access[ _-]?token|auth[ _-]?token|refresh[ _-]?token|api[ _-]?key|api|key|secret|client[ _-]?secret|password|passwd|pass|pwd|passphrase|auth|authorization|cookie|session[ _-]?(?:id|token)|uuid|private[ _-]?key|signature|sign)["']?\s*:\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,}]+)`)
+var secrets = regexp.MustCompile(`(?i)\b(token|access[ _-]?token|auth[ _-]?token|refresh[ _-]?token|api[ _-]?key|api|key|secret|client[ _-]?secret|password|passwd|pass|pwd|passphrase|auth|authorization|cookie|session[ _-]?(?:id|token)|uuid|private[ _-]?key|signature|sign)=([^\s&"']+)`)
+var bearerSecrets = regexp.MustCompile(`(?i)\b(bearer)\s+[a-z0-9._~+/-]+=*`)
+var flagSecrets = regexp.MustCompile(`(?i)(--?(?:token|access[_-]?token|auth[_-]?token|refresh[_-]?token|api[_-]?key|api|key|secret|client[_-]?secret|password|passwd|pass|pwd|passphrase|auth|authorization|cookie|session[_-]?(?:id|token)|uuid|private[_-]?key|signature|sign))\s+([^\s,;]+)`)
+var privateKeyBlocks = regexp.MustCompile(`(?is)-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----.*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----`)
+var privateKeyTails = regexp.MustCompile(`(?im)-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[^\n]*(?:\n[A-Za-z0-9+/=_-]{16,})*`)
+var bareUUIDs = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+var bareUserInfo = regexp.MustCompile(`(?i)([a-z0-9._%+-]+):([^@\s/:]+)@([a-z0-9.-]+|\[[0-9a-f:]+\])`)
+var bareUserHost = regexp.MustCompile(`(?i)([a-z0-9._%+-]+)@([a-z0-9.-]+|\[[0-9a-f:]+\]):([0-9]+)\b`)
 
 // subscriptionMasker is replaced atomically before requests start; it is used
-// only for diagnostics, never to mutate source data or exported node names.
+// for diagnostics and public output, never to mutate source data.
 var subscriptionMasker atomic.Pointer[strings.Replacer]
 
 // SetSubscriptionSecrets adds known query values and long path segments to
-// diagnostic redaction. Short/common fragments are deliberately excluded to
-// limit accidental masking; this is best effort, not a security boundary.
+// diagnostic and public-output redaction. Short/common fragments are deliberately
+// excluded to limit accidental masking; this is best effort, not a security boundary.
 func SetSubscriptionSecrets(rawURLs []string) {
 	unique := make(map[string]bool)
 	add := func(s string, minLen int) {
@@ -132,10 +139,17 @@ func replaceURLMatch(match string) string {
 }
 
 func Text(s string) string {
+	s = privateKeyBlocks.ReplaceAllString(s, "[私钥已隐藏]")
+	s = privateKeyTails.ReplaceAllString(s, "[私钥已隐藏]")
 	s = urls.ReplaceAllStringFunc(s, replaceURLMatch)
 	s = headerSecrets.ReplaceAllString(s, "$1: [已隐藏]")
+	s = bearerSecrets.ReplaceAllString(s, "$1 [已隐藏]")
 	s = secrets.ReplaceAllString(s, "$1=[已隐藏]")
 	s = structuredSecrets.ReplaceAllString(s, "${1}[已隐藏]")
+	s = flagSecrets.ReplaceAllString(s, "$1 [已隐藏]")
+	s = bareUserInfo.ReplaceAllString(s, "[已隐藏]@$3")
+	s = bareUserHost.ReplaceAllString(s, "[已隐藏]@$2:$3")
+	s = bareUUIDs.ReplaceAllString(s, "[已隐藏]")
 	if masker := subscriptionMasker.Load(); masker != nil {
 		s = masker.Replace(s)
 	}

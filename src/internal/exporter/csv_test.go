@@ -19,6 +19,7 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 	outPath := filepath.Join(t.TempDir(), "test.csv")
 	cfg.Output.CSVFile = outPath
 	cfg.Unlock.Enabled = true
+	cfg.Unlock.Platforms = slices.Insert(cfg.Unlock.Platforms, slices.Index(cfg.Unlock.Platforms, "ip_abuse")+1, "ip_coverage")
 
 	reports := []tester.NodeReport{
 		{
@@ -115,6 +116,55 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 	}
 	if rows[1][12] != "√" {
 		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][12])
+	}
+}
+
+func TestCSVIPCoverageConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		want       bool
+	}{
+		{"default", "unlock: {}\n", false},
+		{"unknown switch alone", "unlock:\n  show_ip_coverage: true\n", false},
+		{"unknown switch does not suppress explicit list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, ip_coverage]\n", true},
+		{"explicit ID remains opt-in", "unlock:\n  platforms: [ip_native, ip_coverage]\n", true},
+		{"old alias is ignored", "unlock:\n  platforms: [ip_native, ip_cov]\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.LoadBytes([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Output.CSVFile = filepath.Join(t.TempDir(), "coverage.csv")
+			reports := []tester.NodeReport{{Index: 1, Name: "n", Type: "ss", Alive: true, Unlocks: map[string]unlock.Result{
+				"ip_native": {RawValue: "原生"}, "ip_coverage": {RawValue: "5/5源"},
+			}}}
+			path, err := WriteCSVToPath(cfg, reports, cfg.Output.CSVFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
+			if err != nil || len(rows) != 2 {
+				t.Fatalf("rows=%v err=%v", rows, err)
+			}
+			col := slices.Index(rows[0], "核验覆盖")
+			if (col >= 0) != tc.want {
+				t.Fatalf("coverage column=%d, want %v: %v", col, tc.want, rows[0])
+			}
+			if tc.name == "default" && (len(rows[0]) != 16 || slices.Contains(rows[0], "IPPure分") || slices.Contains(rows[0], "Scam分")) {
+				t.Fatalf("default CSV should have 16 columns without raw score columns: %v", rows[0])
+			}
+			if tc.want && rows[1][col] != "5/5源" {
+				t.Fatalf("coverage cell=%q", rows[1][col])
+			}
+			if !slices.Contains(rows[0], "核心归属") || !slices.Contains(rows[1], "原生") {
+				t.Fatalf("other IP columns must remain: %v", rows)
+			}
+		})
 	}
 }
 
@@ -242,8 +292,7 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 		"节点": true, "协议": true, "入口地址": true, "带宽(MB/s)": true,
 		"TTFB(ms)": true, "P95(ms)": true, "地区": true, "落地IP": true,
 		"核心归属": true, "接入用途": true, "网段特征": true, "匿名属性": true,
-		"滥用信号": true, "核验覆盖": true,
-		"IPPure分": true, "Scam分": true, "ASN/机构": true,
+		"滥用信号": true, "核验覆盖": true, "ASN/机构": true,
 	}
 	checked := 0
 	for i, h := range headers {
@@ -260,10 +309,10 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	}
 }
 
-func TestCSVAuditScoreColumnsAllowEmpty(t *testing.T) {
+func TestCSVRemovedScoreColumnsCannotBeExported(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"ip_native", "ip_pure_score", "ip_scam_score", "ip_asn"}
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_pure_score", "ip_scam_score", "pure_score", "scamalytics_score", "ip_asn"}
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "audit.csv")
 
 	reports := []tester.NodeReport{
@@ -290,17 +339,12 @@ func TestCSVAuditScoreColumnsAllowEmpty(t *testing.T) {
 		t.Fatalf("csv parse failed: %v", err)
 	}
 	h := rows[0]
-	pureCol := slices.Index(h, "IPPure分")
-	scamCol := slices.Index(h, "Scam分")
 	asnCol := slices.Index(h, "ASN/机构")
-	if pureCol < 0 || scamCol < 0 || asnCol < 0 {
-		t.Fatalf("missing audit columns in %v", h)
+	if slices.Contains(h, "IPPure分") || slices.Contains(h, "Scam分") || asnCol < 0 {
+		t.Fatalf("removed score columns should not export; ASN should remain: %v", h)
 	}
-	if rows[1][pureCol] != "" || rows[1][scamCol] != "12" || rows[1][asnCol] != "AS20473 Vultr" {
-		t.Errorf("alive audit cells got [%q %q %q]", rows[1][pureCol], rows[1][scamCol], rows[1][asnCol])
-	}
-	if rows[2][pureCol] != "" || rows[2][scamCol] != "" || rows[2][asnCol] != "" {
-		t.Errorf("dead audit cells should be empty strings, got [%q %q %q]", rows[2][pureCol], rows[2][scamCol], rows[2][asnCol])
+	if rows[1][asnCol] != "AS20473 Vultr" || rows[2][asnCol] != "" {
+		t.Errorf("ASN optional values changed: %v", rows)
 	}
 }
 
@@ -311,6 +355,19 @@ func TestCSVFormulaProtection(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVRedactsCredentialsButKeepsNodeData(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"node password=FAKE_VALUE", "node password=[已隐藏]"},
+		{"node api_key=FAKE_VALUE", "node api_key=[已隐藏]"},
+		{"vless", "vless"}, {"1.2.3.4:443", "1.2.3.4:443"}, {"[2001:db8::1]:443", "[2001:db8::1]:443"},
+	} {
+		if got := safeCSVText(tc.in); got != tc.want {
+			t.Errorf("%q got %q want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "out.csv")
@@ -396,25 +453,28 @@ func TestOptionalBlankColumnsStayBlankWhenUnavailable(t *testing.T) {
 	for i, h := range rows[0] {
 		idx[h] = i
 	}
-	for _, h := range []string{"IPPure分", "Scam分", "ASN/机构"} {
-		col, ok := idx[h]
-		if !ok {
-			t.Fatalf("missing %q in %v", h, rows[0])
-		}
-		if got := rows[1][col]; got != "" {
-			t.Errorf("unavailable %s = %q, want empty", h, got)
+	for _, h := range []string{"IPPure分", "Scam分"} {
+		if _, ok := idx[h]; ok {
+			t.Fatalf("removed score column %q in %v", h, rows[0])
 		}
 	}
-	if rows[2][idx["IPPure分"]] != "0" || rows[2][idx["Scam分"]] != "12" || rows[2][idx["ASN/机构"]] != "AS15169" {
-		t.Errorf("valid optional values altered: %v", rows[2])
+	col, ok := idx["ASN/机构"]
+	if !ok {
+		t.Fatalf("missing ASN in %v", rows[0])
+	}
+	if got := rows[1][col]; got != "" {
+		t.Errorf("unavailable ASN = %q, want empty", got)
+	}
+	if rows[2][col] != "AS15169" {
+		t.Errorf("valid optional ASN altered: %v", rows[2])
 	}
 }
 
-func TestWriteCSVDeduplicatesPlatformAliases(t *testing.T) {
+func TestWriteCSVDeduplicatesCanonicalPlatformIDs(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "alias.csv")
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"chatgpt", "chatgpt_web", "Netflix", "netflix"}
+	cfg.Unlock.Platforms = []string{"chatgpt", "chatgpt_web", "ChatGPT_WEB", "Netflix", "netflix"}
 
 	p, err := WriteCSVToPath(cfg, []tester.NodeReport{{Name: "n", Type: "ss", Alive: true, Region: "US"}}, cfg.Output.CSVFile)
 	if err != nil {

@@ -11,7 +11,7 @@ func TestIsKnownLinkScheme(t *testing.T) {
 			t.Errorf("IsKnownLinkScheme(%q) = false, 应为 true", s)
 		}
 	}
-	for _, s := range []string{"", "ftp", "notaproto", "vles"} {
+	for _, s := range []string{"", "ftp", "notaproto", "vles", "http2"} {
 		if IsKnownLinkScheme(s) {
 			t.Errorf("IsKnownLinkScheme(%q) = true, 应为 false", s)
 		}

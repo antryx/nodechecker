@@ -835,8 +835,8 @@ func TestDisneyCompressionCancelAndTimeout(t *testing.T) {
 		if !errors.Is(got.Err, context.DeadlineExceeded) {
 			t.Fatalf("cause must unwrap DeadlineExceeded: %v", got.Err)
 		}
-		if got.Outcome() != "network_error" || got.UncertainCategory() != "超时" {
-			t.Fatalf("outcome=%q category=%q", got.Outcome(), got.UncertainCategory())
+		if got.Outcome() != "network_error" || normalizeUncertainReason(got) != "timeout" {
+			t.Fatalf("outcome=%q category=%q", got.Outcome(), normalizeUncertainReason(got))
 		}
 		if h.count("disney.api.edge.bamgrid.com /devices") != 0 {
 			t.Fatalf("timeout must not trigger legacy fallback: %v", h.calls)

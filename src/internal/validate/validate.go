@@ -431,10 +431,10 @@ func checkLatency(res *Result, cfg *config.Config) {
 
 func checkSpeed(res *Result, cfg *config.Config) {
 	s := cfg.SpeedTest
-	if math.IsNaN(s.TotalSpeedLimitMBps) || math.IsInf(s.TotalSpeedLimitMBps, 0) ||
-		s.TotalSpeedLimitMBps < 0 || s.TotalSpeedLimitMBps > config.MaxTotalSpeedLimitMBps {
-		res.add(LevelError, "speedtest.total_speed_limit_mbps", "全局限速必须是有限的非负数值，且不得超出安全上限",
-			fmt.Sprintf("请设为 0（不限速）或不超过 %.0f MB/s", config.MaxTotalSpeedLimitMBps))
+	if math.IsNaN(s.TotalSpeedLimitMiBS) || math.IsInf(s.TotalSpeedLimitMiBS, 0) ||
+		s.TotalSpeedLimitMiBS < 0 || s.TotalSpeedLimitMiBS > config.MaxTotalSpeedLimitMiBS {
+		res.add(LevelError, "speedtest.total_speed_limit_mib_s", "全局限速必须是有限的非负数值，且不得超出安全上限",
+			fmt.Sprintf("请设为 0（不限速）或不超过 %.0f MiB/s", config.MaxTotalSpeedLimitMiBS))
 	}
 	if !s.Enabled {
 		res.add(LevelInfo, "speedtest.enabled", "已关闭带宽测速，CSV 中「带宽」列将全部为 0.00", "试试 -no-speed 更快，但报表会失去带宽信息")
@@ -481,8 +481,8 @@ func checkSpeed(res *Result, cfg *config.Config) {
 	if nonEmptyURLs == 0 {
 		res.add(LevelError, "speedtest.download_url", "主测速地址与备用测速地址均为空", "填写至少一个可下载的 HTTP(S) 测速地址，或直接使用默认的 speed.cloudflare.com")
 	}
-	if s.TotalSpeedLimitMBps > 0 {
-		res.add(LevelInfo, "speedtest.total_speed_limit_mbps", fmt.Sprintf("已开启全局限速（%.1f MB/s）", s.TotalSpeedLimitMBps),
+	if s.TotalSpeedLimitMiBS > 0 {
+		res.add(LevelInfo, "speedtest.total_speed_limit_mib_s", fmt.Sprintf("已开启全局限速（%.1f MiB/s）", s.TotalSpeedLimitMiBS),
 			"限速会让所有节点的带宽读数偏低，只有在防止占满家宽时才需要开启")
 	}
 }
@@ -493,11 +493,13 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		res.add(LevelInfo, "unlock.enabled", "已关闭解锁检测，CSV 中不会有任何流媒体/AI 列", "除非只关心带宽，否则建议开启")
 		return
 	}
-	if len(u.Platforms) == 0 {
-		res.add(LevelError, "unlock.platforms", "未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看全部可用 ID）")
+	platforms := u.Platforms
+	if len(platforms) == 0 {
+		res.add(LevelError, "unlock.platforms", "未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看公开可用 ID）")
 	}
 	seen := map[string]int{}
-	for i, pid := range u.Platforms {
+	coverageWarned := false
+	for i, pid := range platforms {
 		field := quotedIndexField("unlock.platforms", i)
 		trimmed := strings.TrimSpace(pid)
 		if trimmed == "" {
@@ -515,7 +517,11 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		} else {
 			seen[def.ID] = i
 		}
-		if def.Category == unlock.CategoryRisk {
+		if def.ID == "ip_coverage" && !coverageWarned {
+			res.add(LevelWarn, field, "核验覆盖未列入公开平台清单，当前已显式启用", "如只需诊断，可删除该项并用 -debug 查看 IP 情报源覆盖，不会增加额外请求")
+			coverageWarned = true
+		}
+		if def.Category == unlock.CategoryRisk && !def.Hidden {
 			res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
 		}
 	}
@@ -582,11 +588,6 @@ func checkOutput(res *Result, cfg *config.Config) {
 		}
 		if !strings.HasSuffix(strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(of, "{time}", "x"), "{source}", "x")), ".csv") {
 			res.add(LevelInfo, field, "输出文件后缀不是 .csv", "Excel / WPS 主要通过后缀识别文件类型，建议保持 .csv")
-		}
-	}
-	if d := strings.TrimSpace(o.SplitSubdir); d != "" {
-		if _, err := config.CleanSplitSubdir(d); err != nil {
-			res.add(LevelError, "output.split_subdir", fmt.Sprintf("拆分导出子目录无效: %s（%v）", d, err), "仅支持 csv_file 所在目录下的相对子目录名，不能包含 ..、绝对路径、Windows 保留名或非法字符")
 		}
 	}
 	for key, alias := range cfg.Inputs.SourceNames {
@@ -658,17 +659,20 @@ func checkProxyEnv(res *Result) {
 // suggestPlatform 为拼错的平台 ID 给出最接近的正确 ID
 func suggestPlatform(input string) string {
 	lower := strings.ToLower(strings.TrimSpace(input))
-	// 常见简称纠正（其余别名已由 unlock.GetPlatform 规范化识别）
-	aliases := map[string]string{
+	// 常见拼写纠正仅给建议；不会把它们当作有效 ID。
+	shortForms := map[string]string{
 		"gpt": "chatgpt_web",
 		"ip":  "ip_usage", "ipcategory": "ip_usage",
 	}
-	if v, ok := aliases[lower]; ok {
-		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看全部 ID 与列名）", v)
+	if v, ok := shortForms[lower]; ok {
+		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看公开 ID 与列名）", v)
 	}
 	best := ""
 	bestDistance := 1 << 30
 	for _, id := range unlock.AllPlatformIDs() {
+		if len(lower) >= 3 && strings.Contains(id, lower) {
+			return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看公开 ID 与列名）", id)
+		}
 		d := levenshtein(lower, id)
 		if d < bestDistance {
 			bestDistance = d
@@ -676,10 +680,10 @@ func suggestPlatform(input string) string {
 		}
 	}
 	if best != "" && bestDistance <= 3 {
-		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看全部 ID 与列名）", best)
+		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看公开 ID 与列名）", best)
 	}
 
-	return "可用 -list-platforms 查看全部内置平台 ID 与对应 CSV 列名"
+	return "可用 -list-platforms 查看公开内置平台 ID 与对应 CSV 列名"
 }
 
 // quotedIndexField 生成形如 unlock.platforms["3"] 的字段名：

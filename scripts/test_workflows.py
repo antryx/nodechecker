@@ -58,7 +58,7 @@ class WorkflowSafetyTest(unittest.TestCase):
     def test_issue_create_failure_runs_warning_under_pipefail(self):
         text = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
         block = textwrap.dedent(
-            text.split("          OLD_ISSUES=", 1)[1].split("\n\n      - name: Upload result artifact", 1)[0]
+            text.split("          OLD_ISSUES=", 1)[1].split("\n\n      - name:", 1)[0]
         )
         script = "OLD_ISSUES=" + block
         with tempfile.TemporaryDirectory() as directory:

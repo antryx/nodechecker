@@ -31,7 +31,8 @@ import (
 //
 // 注：CleanIP 的「纯净度 0-100」（A+~F）与「风险分 0-100」两套打分体系未实现，
 // 故意不输出 —— 两者都是黑盒加权，无法用探测数据复现，给不出可自证的数值。
-// 只输出有观测证据支撑的正交单值列：核心归属、接入用途、网段特征、匿名属性、滥用信号、核验覆盖。
+// 公开输出有观测证据支撑的正交单值列：核心归属、接入用途、网段特征、匿名属性、滥用信号。
+// 核验覆盖与底层原始评分在诊断中可见；底层评分仍参与风险判定。
 // ============================================================================
 
 // CoreAttribution 核心归属（五态互斥；CDN/公共DNS 统一记「不适用」，避免与接入用途双写）
@@ -237,21 +238,8 @@ func init() {
 		ID:         "ip_coverage",
 		ColumnName: "核验覆盖",
 		Category:   "Risk",
+		Hidden:     true, // 默认只在诊断中显示；如需 CSV 列可用正式 ID 显式启用。
 		Detect:     detectIPCoverage,
-	})
-	Register(PlatformDef{
-		ID:            "ip_pure_score",
-		ColumnName:    "IPPure分",
-		Category:      "Risk",
-		OptionalBlank: true,
-		Detect:        detectIPPureScore,
-	})
-	Register(PlatformDef{
-		ID:            "ip_scam_score",
-		ColumnName:    "Scam分",
-		Category:      "Risk",
-		OptionalBlank: true,
-		Detect:        detectIPScamScore,
 	})
 	Register(PlatformDef{
 		ID:            "ip_asn",
@@ -2455,6 +2443,8 @@ func detectIPAnon(ctx context.Context, env *SharedEnv) Result {
 	case "Tor", "隐私中继", "住宅代理", "疑似代理":
 		if ev == "" {
 			ev = "heuristic"
+		} else if strings.HasPrefix(ev, "coverage=") {
+			ev = "heuristic | " + ev
 		}
 		return Result{RawValue: val, Reason: "anon_signal", Evidence: ev}
 	case "无":
@@ -2537,23 +2527,6 @@ func detectIPCoverage(ctx context.Context, env *SharedEnv) Result {
 	return Result{RawValue: fmt.Sprintf("%d/%d源", valid, total), Evidence: ev}
 }
 
-func detectIPPureScore(ctx context.Context, env *SharedEnv) Result {
-	prof := env.getOrFetchIPProfile(ctx)
-	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" || !validIPPureFraudScore(prof.FraudScore) {
-		return Result{RawValue: "", AllowEmpty: true}
-	}
-	return Result{RawValue: strconv.Itoa(prof.FraudScore), AllowEmpty: true, Evidence: fmt.Sprintf("ippure(fraud=%d)", prof.FraudScore)}
-}
-
-func detectIPScamScore(ctx context.Context, env *SharedEnv) Result {
-	prof := env.getOrFetchIPProfile(ctx)
-	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" ||
-		!prof.HasScamalytics || prof.ScamalyticsScore < 0 || prof.ScamalyticsScore > 100 {
-		return Result{RawValue: "", AllowEmpty: true}
-	}
-	return Result{RawValue: strconv.Itoa(prof.ScamalyticsScore), AllowEmpty: true, Evidence: fmt.Sprintf("scamalytics(fraud=%d)", prof.ScamalyticsScore)}
-}
-
 func detectIPASN(ctx context.Context, env *SharedEnv) Result {
 	prof := env.getOrFetchIPProfile(ctx)
 	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" {
@@ -2589,6 +2562,21 @@ func detectIPASN(ctx context.Context, env *SharedEnv) Result {
 func riskEvidence(p *IPProfile) string {
 	evidence, _ := riskEvidenceWithFlagCount(p)
 	return evidence
+}
+
+// appendRiskCoverageEvidence 只为可归属的出口补充诊断覆盖；不请求数据，也不写入 CSV。
+func appendRiskCoverageEvidence(evidence string, p *IPProfile) string {
+	if p == nil || p.SourceConflict || strings.Contains(evidence, "coverage=") {
+		return evidence
+	}
+	if _, err := netip.ParseAddr(strings.TrimSpace(p.IP)); err != nil {
+		return evidence
+	}
+	valid, total, _ := riskCoverageCounts(p)
+	if evidence == "" {
+		return fmt.Sprintf("coverage=%d/%d", valid, total)
+	}
+	return fmt.Sprintf("%s | coverage=%d/%d", evidence, valid, total)
 }
 
 func riskEvidenceWithFlagCount(p *IPProfile) (string, int) {
@@ -2648,5 +2636,5 @@ func riskEvidenceWithFlagCount(p *IPProfile) (string, int) {
 	if totalSources > 0 {
 		summary += fmt.Sprintf(" | sources=%d, flagged=%d", totalSources, flagged)
 	}
-	return summary, flagged
+	return appendRiskCoverageEvidence(summary, p), flagged
 }

@@ -94,7 +94,7 @@ func TestScamalyticsSeparatedFromIPPure(t *testing.T) {
 		}
 	})
 
-	t.Run("ippure_out_of_range_ignored_at_collection_and_export", func(t *testing.T) {
+	t.Run("ippure_out_of_range_ignored_at_collection_and_in_diagnostics", func(t *testing.T) {
 		const ip = "198.51.100.104"
 		ipProfileCache.Delete(ip + "|US")
 		resetTorExitListCache()
@@ -117,15 +117,15 @@ func TestScamalyticsSeparatedFromIPPure(t *testing.T) {
 		if p.FraudScore != -1 {
 			t.Fatalf("out-of-range IPPure score was retained: %+v", p)
 		}
-		res := detectIPPureScore(context.Background(), &SharedEnv{ipProfileData: p})
-		if !res.AllowEmpty || res.RawValue != "" || strings.Contains(res.Evidence, "ippure(") {
-			t.Fatalf("out-of-range IPPure score reached export: %+v", res)
+		res := detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: p})
+		if strings.Contains(res.Evidence, "ippure(") {
+			t.Fatalf("out-of-range IPPure score reached diagnostics: %+v", res)
 		}
 
 		manual := &IPProfile{IP: ip, Attribution: AttrNative, FraudScore: 101}
-		res = detectIPPureScore(context.Background(), &SharedEnv{ipProfileData: manual})
-		if !res.AllowEmpty || res.RawValue != "" {
-			t.Fatalf("export accepted an invalid manually constructed score: %+v", res)
+		res = detectIPAbuse(context.Background(), &SharedEnv{ipProfileData: manual})
+		if strings.Contains(res.Evidence, "ippure(") {
+			t.Fatalf("diagnostics accepted an invalid manually constructed score: %+v", res)
 		}
 	})
 }
@@ -433,7 +433,7 @@ func TestStopForumSpamAndTorExitListFetching(t *testing.T) {
 	})
 }
 
-func TestOrthogonalIPColumnsAndAuditOutputs(t *testing.T) {
+func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 	cases := []struct {
 		name     string
 		prof     IPProfile
@@ -579,8 +579,18 @@ func TestOrthogonalIPColumnsAndAuditOutputs(t *testing.T) {
 			check("匿名属性", detectIPAnon, tc.wantAnon)
 			check("滥用信号", detectIPAbuse, tc.wantAbu)
 			check("核验覆盖", detectIPCoverage, tc.wantCov)
-			check("IPPure分", detectIPPureScore, tc.wantPure)
-			check("Scam分", detectIPScamScore, tc.wantScam)
+			for _, score := range []struct{ source, want string }{{"ippure", tc.wantPure}, {"scamalytics", tc.wantScam}} {
+				for _, result := range []Result{detectIPAnon(ctx, env), detectIPAbuse(ctx, env)} {
+					marker := score.source + "(fraud="
+					if score.want == "" {
+						if strings.Contains(result.Evidence, marker) {
+							t.Errorf("unexpected %s score in evidence: %q", score.source, result.Evidence)
+						}
+					} else if !strings.Contains(result.Evidence, marker+score.want+")") {
+						t.Errorf("missing %s score %s in evidence: %q", score.source, score.want, result.Evidence)
+					}
+				}
+			}
 			check("ASN/机构", detectIPASN, tc.wantASN)
 		})
 	}

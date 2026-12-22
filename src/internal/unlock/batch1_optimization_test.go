@@ -75,14 +75,13 @@ func TestRunAllTracedRiskColumnsUseSingleSlot(t *testing.T) {
 		IPHTTPSURL:     "off",
 	}
 	platforms := []string{
-		"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
-		"ip_pure_score", "ip_scam_score", "ip_asn",
+		"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn",
 		testMediaID,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	// concurrent=2：若 9 个 IP 列各自占位，媒体项将被堵死导致超时；合并为单槽位后可立即并发完成。
+	// concurrent=2：若各 IP 列各自占位，媒体项将被堵死导致超时；合并为单槽位后可立即并发完成。
 	results := RunAllTraced(ctx, env, platforms, 2, 3, 0, nil)
 	if len(results) != len(platforms) {
 		t.Fatalf("got %d results, want %d", len(results), len(platforms))
@@ -124,6 +123,9 @@ func TestRunAllTracedRiskFailureDoesNotRefetchPerColumn(t *testing.T) {
 		if results[id].RawValue != "-" {
 			t.Errorf("%s = %+v, want '-'", id, results[id])
 		}
+	}
+	if got := results["ip_native"].Evidence; !strings.Contains(got, "coverage=0/5") {
+		t.Fatalf("failed risk profile should still expose known-IP coverage in diagnostics: %q", got)
 	}
 	if got := ipPureHits.Load(); got != 1 {
 		t.Fatalf("failed IP profile must only be fetched once across all risk columns, got %d hits", got)
@@ -168,12 +170,15 @@ func TestRunAllTracedRiskRetriesTransientSourceOnceAcrossColumns(t *testing.T) {
 		_, _ = io.WriteString(w, body)
 	}))
 	env := &SharedEnv{BaseTransport: tr, LandingIP: ip, LandingCountry: "US", IPApiURL: "off", IPHTTPSURL: "off"}
-	platforms := []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_pure_score", "ip_scam_score", "ip_asn"}
+	platforms := []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn"}
 	results := RunAllTraced(context.Background(), env, platforms, 4, 5, 1, nil)
-	for id, want := range map[string]string{"ip_native": AttrNative, "ip_usage": TypeResidential, "ip_pure_score": "10", "ip_asn": "AS64500 Example ISP"} {
+	for id, want := range map[string]string{"ip_native": AttrNative, "ip_usage": TypeResidential, "ip_asn": "AS64500 Example ISP"} {
 		if got := results[id].RawValue; got != want {
 			t.Errorf("%s = %q, want %q", id, got, want)
 		}
+	}
+	if !strings.Contains(results["ip_abuse"].Evidence, "ippure(fraud=10)") {
+		t.Fatalf("raw score should still appear in risk diagnostics: %+v", results["ip_abuse"])
 	}
 	if pure.Load() != 2 || whois.Load() != 1 || scam.Load() != 1 || spam.Load() != 1 || tor.Load() != 1 {
 		t.Fatalf("requests: pure=%d whois=%d scam=%d spam=%d tor=%d", pure.Load(), whois.Load(), scam.Load(), spam.Load(), tor.Load())

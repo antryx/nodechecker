@@ -54,8 +54,8 @@ func TestB5ChatGPTSessionBusinessErrorIsNotSuccess(t *testing.T) {
 			if got.Status != tc.wantStatus || got.Reason != tc.wantReason {
 				t.Fatalf("got status=%v reason=%q err=%v; want %v/%q", got.Status, got.Reason, got.Err, tc.wantStatus, tc.wantReason)
 			}
-			if tc.wantReason == "business_error" && got.UncertainCategory() != "证据不足" {
-				t.Fatalf("business error must remain uncertain, got category %q", got.UncertainCategory())
+			if tc.wantReason == "business_error" && normalizeUncertainReason(got) != "insufficient_evidence" {
+				t.Fatalf("business error must remain uncertain, got category %q", normalizeUncertainReason(got))
 			}
 		})
 	}

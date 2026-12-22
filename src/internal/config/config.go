@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -63,14 +62,10 @@ type RetryConfig struct {
 
 // DefaultLogDir 是诊断日志的默认根目录名。
 // 目录里是「一条来源一个子目录、每次运行一个时间戳子目录」的运行日志
-// （README.md / env.txt / failed-nodes.log / node-traces/ / panic.txt），
-// 因此叫 logs 而不是 crash-logs：绝大多数时候这里根本没有崩溃。
+// （README.md / env.txt / failed-nodes.log / node-traces/ / panic.txt）。
 const DefaultLogDir = "logs"
 
 // LogsConfig 诊断日志配置（目录名与键名都叫 logs）
-//
-// 历史包袱：这个键曾叫 crash_log，但目录里绝大多数时候并没有崩溃，装的是运行日志
-// （README.md / env.txt / failed-nodes.log / node-traces/），因此按内容改名为 logs。
 type LogsConfig struct {
 	Enabled          bool   `yaml:"enabled"`            // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
 	Dir              string `yaml:"dir"`                // 日志目录（默认 logs，见 DefaultLogDir）
@@ -126,15 +121,15 @@ type LatencyConfig struct {
 
 // SpeedTestConfig 下载带宽测速配置
 type SpeedTestConfig struct {
-	Enabled             bool     `yaml:"enabled"`                // 是否启用下载带宽测速
-	DownloadURL         string   `yaml:"download_url"`           // 主测速文件地址
-	FallbackURLs        []string `yaml:"fallback_urls"`          // 主测速地址不可达时的备用测速 CDN
-	DownloadMB          int      `yaml:"download_mb"`            // 每次尝试单个测速地址的响应体预算（MB，换源和重测另计）
-	TimeoutSec          int      `yaml:"timeout_sec"`            // 单节点测速超时时间（秒）
-	Streams             int      `yaml:"streams"`                // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
-	TotalSpeedLimitMBps float64  `yaml:"total_speed_limit_mbps"` // 全局总带宽限速（MB/s，0 表示不限速）
-	SkipIfDead          bool     `yaml:"skip_if_dead"`           // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
-	RandomSpeedURL      bool     `yaml:"random_speed_url"`       // 为每个节点从 download_url + fallback_urls 池中随机选一个测速源，避免整批节点压同一 CDN（失败后仍按原回退链）
+	Enabled             bool     `yaml:"enabled"`                 // 是否启用下载带宽测速
+	DownloadURL         string   `yaml:"download_url"`            // 主测速文件地址
+	FallbackURLs        []string `yaml:"fallback_urls"`           // 主测速地址不可达时的备用测速 CDN
+	DownloadMB          int      `yaml:"download_mb"`             // 每次尝试单个测速地址的响应体预算（MB，换源和重测另计）
+	TimeoutSec          int      `yaml:"timeout_sec"`             // 单节点测速超时时间（秒）
+	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
+	TotalSpeedLimitMiBS float64  `yaml:"total_speed_limit_mib_s"` // 全局总带宽限速（MiB/s，0 表示不限速）
+	SkipIfDead          bool     `yaml:"skip_if_dead"`            // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
+	RandomSpeedURL      bool     `yaml:"random_speed_url"`        // 为每个节点从 download_url + fallback_urls 池中随机选一个测速源，避免整批节点压同一 CDN（失败后仍按原回退链）
 }
 
 // UnlockConfig 媒体与 AI 解锁检测配置
@@ -162,9 +157,6 @@ type OutputConfig struct {
 	IncludeServerColumn bool   `yaml:"include_server_column"` // 是否输出“入口地址”列（server:port）
 	IncludeIPColumn     bool   `yaml:"include_ip_column"`     // 是否输出“落地IP”列
 	ShowUnlockRegion    bool   `yaml:"show_unlock_region"`    // 解锁成功时附平台访问者证据支持的 ISO-2 地区（如 "√ US"；无独立来源时不附）
-
-	// SplitSubdir 拆分导出时的子目录名（为空表示与报表同目录）
-	SplitSubdir string `yaml:"split_subdir"`
 }
 
 // DefaultConfig 返回默认配置
@@ -206,7 +198,7 @@ func DefaultConfig() *Config {
 			DownloadMB:          20,
 			TimeoutSec:          10,
 			Streams:             1,
-			TotalSpeedLimitMBps: 0,
+			TotalSpeedLimitMiBS: 0,
 			RandomSpeedURL:      false,
 			SkipIfDead:          true,
 		},
@@ -216,7 +208,7 @@ func DefaultConfig() *Config {
 			TimeoutSec: 10,
 			Retries:    2,
 			Platforms: []string{
-				"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
+				"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse",
 				"chatgpt_web",
 				"gemini", "claude",
 				"netflix",
@@ -254,7 +246,6 @@ func DefaultConfig() *Config {
 			IncludeServerColumn: false,
 			IncludeIPColumn:     false,
 			ShowUnlockRegion:    true,
-			SplitSubdir:         "",
 		},
 	}
 }
@@ -283,9 +274,9 @@ const MaxLatencyTimeoutMS = int(math.MaxInt64 / int64(time.Millisecond))
 // 100 次以上，但异常值不能触发巨大 slice 分配或无限采样。
 const MaxLatencyPingCount = 1000
 
-// MaxTotalSpeedLimitMBps 保证 MB/s → 字节/秒以及容量换算都不溢出 int64，
+// MaxTotalSpeedLimitMiBS 保证 MiB/s → 字节/秒以及容量换算都不溢出 int64，
 // 同时留在 juju/ratelimit 可构造的有限速率范围内。
-const MaxTotalSpeedLimitMBps = float64(math.MaxInt64/5) / (1024 * 1024)
+const MaxTotalSpeedLimitMiBS = float64(math.MaxInt64/5) / (1024 * 1024)
 
 // LatencyTimeoutDuration 安全地把毫秒配置换算为 Duration。无效的超大值先
 // 夹紧到可表示的最大Duration；配置校验会同时报错，运行时不允许回绕。
@@ -430,46 +421,6 @@ func (c *Config) ApplyDebugBundle() {
 	c.Advanced.Logs.CapturePanic = true
 	c.Advanced.Logs.CaptureNodeError = true
 	c.Advanced.DebugKeepMihomoLogs = true
-}
-
-// CleanSplitSubdir 校验并归一化 output.split_subdir，只允许相对于 csv_file 所在目录的安全子目录。
-// 空字符串表示与报表同目录；任何路径穿越、绝对路径、控制字符、非法字符或 Windows 保留设备名均返回错误。
-func CleanSplitSubdir(raw string) (string, error) {
-	d := strings.TrimSpace(raw)
-	if d == "" {
-		return "", nil
-	}
-	for _, r := range d {
-		if r < 0x20 || r == 0x7f {
-			return "", fmt.Errorf("包含控制字符")
-		}
-	}
-	if strings.ContainsAny(d, `*?"<>|:`) {
-		return "", fmt.Errorf("包含非法字符")
-	}
-	if filepath.IsAbs(d) || strings.HasPrefix(d, "/") || strings.HasPrefix(d, `\`) {
-		return "", fmt.Errorf("不能使用绝对路径")
-	}
-	trimmed := strings.TrimRight(d, `/\`)
-	norm := strings.ReplaceAll(trimmed, `\`, "/")
-	parts := strings.Split(norm, "/")
-	cleaned := make([]string, 0, len(parts))
-	for _, seg := range parts {
-		if seg == "" {
-			return "", fmt.Errorf("包含空路径段")
-		}
-		if seg == "." || seg == ".." {
-			return "", fmt.Errorf("不能包含 %q 路径段", seg)
-		}
-		if strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
-			return "", fmt.Errorf("路径段 %q 不能以点号或空格结尾", seg)
-		}
-		if IsWindowsReservedName(seg) {
-			return "", fmt.Errorf("路径段 %q 为 Windows 保留设备名", seg)
-		}
-		cleaned = append(cleaned, seg)
-	}
-	return filepath.FromSlash(strings.Join(cleaned, "/")), nil
 }
 
 // IsWindowsReservedName 判断路径段或文件名主干是否为 Windows 保留设备名

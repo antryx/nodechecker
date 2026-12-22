@@ -6,6 +6,41 @@ import (
 	"testing"
 )
 
+func TestRiskCoverageDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		prof IPProfile
+		want string
+	}{
+		{"ipv4_empty", IPProfile{IP: "203.0.113.50", FraudScore: -1}, "coverage=0/5"},
+		{"ipv4_partial", IPProfile{IP: "203.0.113.50", FraudScore: 12, HasScamalytics: true, ScamalyticsScore: 20}, "coverage=2/5"},
+		{"ipv6_empty", IPProfile{IP: "2001:db8::1", FraudScore: -1}, "coverage=0/3"},
+		{"ipv6_partial", IPProfile{IP: "2001:db8::1", FraudScore: -1, HasScamalytics: true, ScamalyticsScore: 20, HasIPAPIRisk: true}, "coverage=2/3"},
+		{"ipv6_ippure", IPProfile{IP: "2001:db8::1", FraudScore: 12, HasScamalytics: true, ScamalyticsScore: 20}, "coverage=2/4"},
+		{"unknown_ip", IPProfile{FraudScore: -1}, ""},
+		{"conflict", IPProfile{IP: "203.0.113.50", SourceConflict: true, FraudScore: -1}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := riskEvidence(&tc.prof)
+			if tc.want == "" {
+				if strings.Contains(got, "coverage=") {
+					t.Fatalf("unexpected coverage: %q", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.want) || strings.Count(got, "coverage=") != 1 {
+				t.Fatalf("evidence=%q, want one %q", got, tc.want)
+			}
+			if again := appendRiskCoverageEvidence(got, &tc.prof); again != got {
+				t.Fatalf("coverage duplicated: %q", again)
+			}
+		})
+	}
+	if got := appendRiskCoverageEvidence("source conflict", nil); got != "source conflict" {
+		t.Fatalf("nil profile changed evidence: %q", got)
+	}
+}
+
 func TestRiskClearEvidenceDoesNotClaimNoHitsWhenThresholdFlagExists(t *testing.T) {
 	newProfile := func(score int) *IPProfile {
 		p := &IPProfile{

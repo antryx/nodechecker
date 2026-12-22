@@ -419,8 +419,11 @@ func TestBatch2ParsingNormalizationAndPerf(t *testing.T) {
 	if es, _ := ParseContentOrderPreserving([]byte(`{"mierus":["mierus://u:p@a.example:443#M"]}`), "s", false, nil); len(es) != 1 || es[0].ParseError != "" {
 		t.Fatalf("B2-CON-22 mierus dict failed: %+v", es)
 	}
-	if got := guessSchemeByURL("socks.txt"); got != "socks" {
-		t.Fatalf("B2-CON-22 guessSchemeByURL(socks.txt) = %q, want socks", got)
+	for _, source := range []string{"socks.txt", "all.txt", "http2.txt"} {
+		entries, err := ParseContentOrderPreserving([]byte("127.0.0.1:1080"), source, false, nil)
+		if err != nil || len(entries) != 1 || entries[0].Source != source || entries[0].Type != "unknown" || entries[0].ParseError != "缺少代理协议" {
+			t.Fatalf("B2-CON-22 filename %q must not infer a protocol: %+v, %v", source, entries, err)
+		}
 	}
 
 	// B2-PERF-01: linear splitHeaderParts

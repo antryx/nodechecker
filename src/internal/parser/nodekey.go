@@ -37,16 +37,6 @@ var protocolSchemes = map[string]string{
 	"trusttunnel": "trusttunnel://",
 }
 
-// sortedProtocolKeys 按长度降序供 guessSchemeByURL 文件名启发式匹配；
-// "http2" 仅用于文件名识别（映射为 "https"），不是分享链接 scheme。
-var sortedProtocolKeys = []string{
-	"shadowsocks", "trusttunnel", "hysteria2", "wireguard", "juicity",
-	"hysteria", "socks5h", "socks4", "socks5", "openvpn", "sudoku",
-	"masque", "mierus", "vless", "vmess", "trojan", "https", "http2", "tuic5",
-	"mieru", "anytls", "snell", "socks", "ssd",
-	"http", "tuic", "ssr", "ssh", "hy2", "ss", "wg", "hy",
-}
-
 // IsKnownLinkScheme 判断分享链接的 scheme（不含 "://"，大小写不敏感）是否为解析器内置协议表中的一员。
 // -validate 校验 inputs.manual_nodes 时用它，保证与解析器共用同一份协议清单，而不是各自维护一个缩写列表。
 func IsKnownLinkScheme(scheme string) bool {

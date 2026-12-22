@@ -37,24 +37,21 @@ func TestBatch3CopyExclusivePreservesExistingFile(t *testing.T) {
 
 func TestBatch3PlatformOptionalBlankMetadata(t *testing.T) {
 	want := map[string]bool{
-		"ip_pure_score": true,
-		"ip_scam_score": true,
-		"ip_asn":        true,
-		"ip_native":     false,
-		"netflix":       false,
+		"ip_asn":    true,
+		"ip_native": false,
+		"netflix":   false,
 	}
-	found := make(map[string]bool)
-	for _, p := range unlock.AllPlatformDefs() {
-		if expected, ok := want[p.ID]; ok {
-			found[p.ID] = true
-			if p.OptionalBlank != expected {
-				t.Errorf("platform %q OptionalBlank = %v, want %v", p.ID, p.OptionalBlank, expected)
-			}
+	for id, expected := range want {
+		p, ok := unlock.GetPlatform(id)
+		if !ok {
+			t.Errorf("platform %q not found by explicit ID", id)
+			continue
 		}
-	}
-	for id := range want {
-		if !found[id] {
-			t.Errorf("platform %q not found in unlock.AllPlatformDefs()", id)
+		if p.OptionalBlank != expected {
+			t.Errorf("platform %q OptionalBlank = %v, want %v", id, p.OptionalBlank, expected)
+		}
+		if p.Hidden {
+			t.Errorf("public platform %q must not be hidden", id)
 		}
 	}
 }

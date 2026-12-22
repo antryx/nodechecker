@@ -48,11 +48,6 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 		return &SplitResult{}, nil
 	}
 
-	cleanSubdir, err := config.CleanSplitSubdir(cfg.Output.SplitSubdir)
-	if err != nil {
-		return nil, fmt.Errorf("output.split_subdir 无效: %w", err)
-	}
-
 	// 建立 全局序号 -> 报告 的索引，保证拆分时与总报表内容完全一致
 	byIndex := make(map[int]tester.NodeReport, len(reports))
 	for _, r := range reports {
@@ -90,14 +85,6 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 	if !hasTemplateExt {
 		ext = ".csv"
 	}
-	if cleanSubdir != "" && !sourceInDir {
-		var rerr error
-		outDir, rerr = resolveSplitSubdir(outDir, cleanSubdir)
-		if rerr != nil {
-			return nil, fmt.Errorf("output.split_subdir 越界: %w", rerr)
-		}
-	}
-
 	res := &SplitResult{OutputDir: outDir}
 	inputIds := collectInputIdentities(groups)
 	// CSV 文件名与诊断日志目录共用同一套桶名，便于「按来源」在两个位置对账。
@@ -135,15 +122,6 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 		if sourceInDir {
 			resolved := strings.ReplaceAll(templateWithTime, "{source}", name)
 			dir := filepath.Dir(resolved)
-			if cleanSubdir != "" {
-				var rerr error
-				dir, rerr = resolveSplitSubdir(dir, cleanSubdir)
-				if rerr != nil {
-					f.Err = fmt.Errorf("output.split_subdir 越界: %w", rerr)
-					res.Files = append(res.Files, f)
-					continue
-				}
-			}
 			f.Path = filepath.Join(dir, finalizeName(filepath.Base(resolved)))
 		} else {
 			if hasSourcePlaceholder {
@@ -221,28 +199,6 @@ func writeSplitBySourceAt(cfg *config.Config, groups []parser.SourceGroup, repor
 		return res, fmt.Errorf("%d 个来源均未解析到节点，没有可导出的 CSV", res.EmptySources)
 	}
 	return res, nil
-}
-
-func resolveSplitSubdir(baseDir, cleanSubdir string) (string, error) {
-	if cleanSubdir == "" {
-		return baseDir, nil
-	}
-	baseAbs, err := filepath.Abs(baseDir)
-	if err != nil {
-		return "", err
-	}
-	targetAbs, err := filepath.Abs(filepath.Join(baseAbs, cleanSubdir))
-	if err != nil {
-		return "", err
-	}
-	rel, err := filepath.Rel(baseAbs, targetAbs)
-	if err != nil {
-		return "", err
-	}
-	if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("目标路径 %q 超出输出目录", cleanSubdir)
-	}
-	return filepath.Join(baseDir, cleanSubdir), nil
 }
 
 type inputIdentity struct {
