@@ -247,13 +247,15 @@ class LoopGateTest(unittest.TestCase):
 class TaskBridgeTest(unittest.TestCase):
     def test_safe_commands_and_problem_text(self):
         for command in ("go test ./internal/parser -run 'TestA|TestB' -count=1", "go vet ./...", "go mod verify",
-                        "python3 -m unittest discover -s scripts -p 'test_*.py'", "git diff --check", "gofmt -l ."):
+                        "python3 -m unittest discover -s scripts -p 'test_*.py'", "git diff --check", "gofmt -l .",
+                        "python3 scripts/analyze_artifact.py --run-id 51002794661"):
             with self.subTest(command=command):
                 self.assertEqual(loop.validate_task_command(command), command)
         for command in ("env", "cat .env", "go test ./... && echo done", "go test ./... | cat", "go test ./... > out",
                         "go test ./...; echo done", "go test ./... $(cat .env)", "go test ./... -token=FAKE",
                         "go test -exec 'sh -c id' ./...", "go test -args --password FAKE", "go vet -vettool=custom ./...",
-                        "gofmt -l -w .", "git diff --check --ext-diff"):
+                        "gofmt -l -w .", "git diff --check --ext-diff", "python3 scripts/analyze_artifact.py --run-id 0",
+                        "python3 scripts/analyze_artifact.py --run-id 42 --output /tmp/out", "python3 scripts/other.py"):
             with self.subTest(command=command), self.assertRaises(loop.LoopError):
                 loop.validate_task_command(command)
         for value in ("复现 password=FAKE", "复现 vless://FAKE@node.example:443", "复现 --token FAKE", "复现 private key: FAKE"):

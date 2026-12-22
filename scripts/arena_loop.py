@@ -223,10 +223,13 @@ def validate_task_command(command):
     executable = tokens[0]
     allowed = (executable == "go" and len(tokens) > 1 and (tokens[1] in {"test", "vet", "build"} or tokens[1:3] == ["mod", "verify"]))
     allowed = allowed or (executable in {"python3", "python"} and len(tokens) > 2 and tokens[1] == "-m" and tokens[2] == "unittest")
+    allowed = allowed or (executable in {"python3", "python"} and len(tokens) == 4
+                         and tokens[1:3] == ["scripts/analyze_artifact.py", "--run-id"]
+                         and re.fullmatch(r"[1-9][0-9]{0,19}", tokens[3]))
     allowed = allowed or (executable == "git" and tokens[1:3] == ["diff", "--check"])
     allowed = allowed or (executable == "gofmt" and len(tokens) > 1 and tokens[1] == "-l")
     if not allowed:
-        raise LoopError("仅允许 go test/vet/build/mod verify、python -m unittest、git diff --check 或 gofmt -l")
+        raise LoopError("仅允许 go test/vet/build/mod verify、python -m unittest、产物分析、git diff --check 或 gofmt -l")
     if any(token.startswith(("-exec", "-toolexec", "-vettool", "-overlay", "--ext-diff", "--textconv", "--output")) for token in tokens):
         raise LoopError("验证命令不能使用 exec、toolexec、vettool、overlay 或外部 diff 注入命令")
     if executable == "gofmt" and "-w" in tokens:
