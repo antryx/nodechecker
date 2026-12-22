@@ -51,6 +51,7 @@ class ArtifactAnalysisTest(unittest.TestCase):
         self.assertEqual(source["protocols"], {"trojan": 1, "vless": 1})
         self.assertEqual(source["regions"], {"US": 1})
         self.assertEqual((source["ttfb_positive"], source["bandwidth_positive"], source["bandwidth_zero"]), (1, 1, 1))
+        self.assertEqual((source["bandwidth_zero_alive"], source["bandwidth_invalid"]), (0, 0))
         self.assertEqual(source["platforms"]["ChatGPT网页"], {"yes": 1, "no": 0, "unknown": 1})
         self.assertEqual(source["platforms"]["Netflix"], {"yes": 0, "no": 1, "unknown": 1})
         self.assertEqual(source["risk"]["核心归属"], {"observed": 1, "unknown": 1})
@@ -60,6 +61,15 @@ class ArtifactAnalysisTest(unittest.TestCase):
         rendered = json.dumps(result, ensure_ascii=False)
         for secret in ("node-secret", "fakepass", "example.com", "private", "checker.log"):
             self.assertNotIn(secret, rendered)
+
+    def test_alive_zero_bandwidth_is_distinct_from_dead_zero(self):
+        rows = [["node1", "vless", "0.00", "120", "-", "-", "-", "-", "-"],
+                ["node2", "vless", "0.00", "0", "-", "-", "-", "-", "-"]]
+        data = archive_bytes({"output/raw.githubusercontent.com_free-nodes_123.csv": csv_bytes(rows)})
+        result = artifact.analyze_archive(data, "42", 9)
+        source = result["sources"][0]
+        self.assertEqual(source["source"], "v2free")
+        self.assertEqual((source["bandwidth_zero"], source["bandwidth_zero_alive"]), (2, 1))
 
     def test_unknown_headers_and_protocols_are_not_echoed(self):
         headers = HEADERS + ["private-header"]

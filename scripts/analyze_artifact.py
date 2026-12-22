@@ -37,7 +37,7 @@ PROTOCOLS = {
     "ssh", "masque", "shadowsocks", "unknown",
 }
 SOURCE_MARKERS = {
-    "v2free": ("v2rayfree", "v2free"), "shaoyouvip": ("shaoyouvip",), "cfmem": ("cfmem",),
+    "v2free": ("v2rayfree", "v2free", "free-nodes"), "shaoyouvip": ("shaoyouvip",), "cfmem": ("cfmem",),
     "clashstair": ("clashstair",), "jichangx": ("jichangx",),
 }
 FAILURE_REASONS = {
@@ -209,10 +209,12 @@ def merge_counts(target, source):
 
 
 def aggregate(summaries):
-    totals = {"ttfb_positive": 0, "bandwidth_positive": 0, "bandwidth_zero": 0, "p95_positive": 0,
+    totals = {"ttfb_positive": 0, "bandwidth_positive": 0, "bandwidth_zero": 0,
+              "bandwidth_zero_alive": 0, "bandwidth_invalid": 0, "p95_positive": 0,
               "protocols": {}, "regions": {}, "platforms": {}, "risk": {}}
     for item in summaries:
-        for key in ("ttfb_positive", "bandwidth_positive", "bandwidth_zero", "p95_positive"):
+        for key in ("ttfb_positive", "bandwidth_positive", "bandwidth_zero", "bandwidth_zero_alive",
+                    "bandwidth_invalid", "p95_positive"):
             totals[key] += item[key]
         merge_counts(totals["protocols"], item["protocols"])
         merge_counts(totals["regions"], item["regions"])
@@ -243,7 +245,7 @@ def csv_summary(raw, label):
     platforms = {name: {"yes": 0, "no": 0, "unknown": 0} for name in PLATFORMS if name in positions}
     risk = {name: {"observed": 0, "unknown": 0} for name in RISK_COLUMNS if name in positions}
     bandwidth, ttfb, p95 = [], [], []
-    bad_width = 0
+    bandwidth_zero = bandwidth_zero_alive = bandwidth_invalid = bad_width = 0
     for row in rows:
         if len(row) != len(headers):
             bad_width += 1
@@ -256,8 +258,17 @@ def csv_summary(raw, label):
         if match:
             code = match.group(1)
             regions[code] = regions.get(code, 0) + 1
-        for field, target in (("带宽(MB/s)", bandwidth), ("TTFB(ms)", ttfb), ("P95(ms)", p95)):
-            value = number(row[positions[field]])
+        bw = number(row[positions["带宽(MB/s)"]])
+        latency = number(row[positions["TTFB(ms)"]])
+        if bw is None:
+            bandwidth_invalid += 1
+        elif bw == 0:
+            bandwidth_zero += 1
+            if latency is not None and latency > 0:
+                bandwidth_zero_alive += 1
+        else:
+            bandwidth.append(bw)
+        for value, target in ((latency, ttfb), (number(row[positions["P95(ms)"]]), p95)):
             if value is not None and value > 0:
                 target.append(value)
         for name, counts in platforms.items():
@@ -280,7 +291,8 @@ def csv_summary(raw, label):
         "protocols": dict(sorted(protocols.items())), "regions": dict(sorted(regions.items())),
         "ttfb_positive": len(ttfb), "ttfb_min": min(ttfb) if ttfb else None,
         "ttfb_median": round(statistics.median(ttfb), 2) if ttfb else None,
-        "bandwidth_positive": len(bandwidth), "bandwidth_zero": len(rows) - bad_width - len(bandwidth),
+        "bandwidth_positive": len(bandwidth), "bandwidth_zero": bandwidth_zero,
+        "bandwidth_zero_alive": bandwidth_zero_alive, "bandwidth_invalid": bandwidth_invalid,
         "bandwidth_max": max(bandwidth) if bandwidth else None,
         "bandwidth_median_positive": round(statistics.median(bandwidth), 2) if bandwidth else None,
         "p95_positive": len(p95), "platforms": platforms, "risk": risk,
@@ -321,6 +333,10 @@ def analyze_archive(data, run_id, artifact_id):
     summaries.sort(key=lambda item: item["source"])
     headers = summaries[0]["headers"]
     total_rows = sum(item["rows"] for item in summaries)
+    totals = aggregate(summaries)
+    speed_matches = bool(evidence and evidence.get("speed") and
+                         evidence["speed"].get("bandwidth_positive") == totals["bandwidth_positive"] and
+                         evidence["speed"].get("zero_bandwidth") == totals["bandwidth_zero_alive"])
     return {
         "run_id": positive_run_id(run_id), "artifact_id": artifact_id, "csv_files": len(summaries),
         "rows": total_rows, "headers": headers,
@@ -331,7 +347,7 @@ def analyze_archive(data, run_id, artifact_id):
         "evidence_matches": bool(evidence and evidence.get("run_id") == positive_run_id(run_id)
                                 and evidence.get("rows") == total_rows
                                 and evidence.get("csv_files") == len(summaries)),
-        "totals": aggregate(summaries), "sources": summaries,
+        "speed_matches": speed_matches, "totals": totals, "sources": summaries,
     }
 
 
