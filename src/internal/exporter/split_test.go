@@ -37,7 +37,6 @@ func TestWriteSplitBySource(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(dir, "result.csv")
-	cfg.Output.SplitSubdir = ""
 
 	reports := []tester.NodeReport{
 		{Index: 1, Name: "A-1", Type: "vless", Alive: true, Region: "HK"},
@@ -320,77 +319,58 @@ func TestSplitTimeOnlyTemplateKeepsTimestamp(t *testing.T) {
 	}
 }
 
-func TestSplitSubdirBlocksTraversalAndAllowsSafeNested(t *testing.T) {
-	baseParent := t.TempDir()
-	outDir := filepath.Join(baseParent, "out")
+func TestSplitCSVFileNestedDirectories(t *testing.T) {
+	fixed := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	groups := []parser.SourceGroup{
 		{Kind: "subscription", Source: "https://example.test/sub", Alias: "节点源", Entries: []parser.NodeEntry{{Index: 1, Name: "n1"}}},
 	}
 	reports := []tester.NodeReport{{Index: 1, Name: "n1", Alive: true, Region: "US"}}
-
-	bad := []string{
-		"..",
-		"../escaped",
-		"../../escaped",
-		`..\..\escaped`,
-		"a/../../escaped",
-		`a\..\b`,
-		".",
-		"./sub",
-		"a/./b",
-		"/tmp/abs",
-		`\abs`,
-		`\\server\share`,
-		`C:\Windows`,
-		"C:rel",
-		"a//b",
-		"sub.",
-		"sub /nested",
-		"CON",
-		"a/nul.txt",
-		"bad\x00dir",
-		"bad*dir",
-	}
-	for i, subdir := range bad {
-		t.Run(fmt.Sprintf("reject_%d", i), func(t *testing.T) {
-			for _, tmpl := range []string{
-				filepath.Join(outDir, "result.csv"),
-				filepath.Join(outDir, "{source}", "result.csv"),
-			} {
-				cfg := config.DefaultConfig()
-				cfg.Output.CSVFile = tmpl
-				cfg.Output.SplitSubdir = subdir
-				if res, err := WriteSplitBySource(cfg, groups, reports); err == nil {
-					t.Fatalf("SplitSubdir=%q tmpl=%q 应被拒绝，实际返回 res=%+v", subdir, tmpl, res)
-				}
+	for _, tc := range []struct {
+		name, template, dir, file string
+	}{
+		{"plain", "batch1/result.csv", "batch1", "result_20261217_120000.csv"},
+		{"nested", "2026/daily/report_{time}.csv", "2026/daily", "report_20261217_120000.csv"},
+		{"source directory", "reports/{source}/batch/result.csv", "reports/节点源/batch", "result_20261217_120000.csv"},
+		{"time directory", "reports/{time}/{source}.csv", "reports/20261217_120000", "节点源_20261217_120000.csv"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			cfg := config.DefaultConfig()
+			cfg.Output.CSVFile = filepath.Join(base, filepath.FromSlash(tc.template))
+			res, err := writeSplitBySourceAt(cfg, groups, reports, fixed)
+			if err != nil || len(res.Files) != 1 || res.Files[0].Err != nil {
+				t.Fatalf("template=%q: res=%+v err=%v", tc.template, res, err)
 			}
-			if _, err := os.Stat(filepath.Join(baseParent, "escaped")); !os.IsNotExist(err) {
-				t.Fatalf("SplitSubdir=%q 在输出目录外创建了目录: %v", subdir, err)
+			want := filepath.Join(base, filepath.FromSlash(tc.dir), tc.file)
+			if got := res.Files[0].Path; got != want {
+				t.Fatalf("path=%q, want %q", got, want)
+			}
+			if rows := readCSV(t, want); len(rows) != 2 || rows[1][0] != "n1" {
+				t.Fatalf("rows: %v", rows)
 			}
 		})
 	}
+}
 
-	// 合法嵌套相对子目录应正常工作，且文件位于 outDir 下（同时覆盖含 {source} 的目录模板）。
-	for _, good := range []string{"batch1", "2026/daily", "reports/"} {
-		for _, tmpl := range []string{
-			filepath.Join(outDir, "result.csv"),
-			filepath.Join(outDir, "{source}", "result.csv"),
-		} {
-			cfg := config.DefaultConfig()
-			cfg.Output.CSVFile = tmpl
-			cfg.Output.SplitSubdir = good
-			res, err := WriteSplitBySource(cfg, groups, reports)
-			if err != nil {
-				t.Fatalf("SplitSubdir=%q tmpl=%q 应被允许，实际报错: %v", good, tmpl, err)
-			}
-			if len(res.Files) != 1 || res.Files[0].Err != nil {
-				t.Fatalf("SplitSubdir=%q tmpl=%q 导出失败: %+v", good, tmpl, res)
-			}
-			rel, rerr := filepath.Rel(outDir, res.Files[0].Path)
-			if rerr != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
-				t.Fatalf("导出文件越界: path=%q outDir=%q rel=%q err=%v", res.Files[0].Path, outDir, rel, rerr)
-			}
-		}
+func TestSplitNestedCSVFileDoesNotOverwriteInput(t *testing.T) {
+	fixed := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	base := t.TempDir()
+	input := filepath.Join(base, "reports", "nested", "result_20261217_120000.csv")
+	if err := os.MkdirAll(filepath.Dir(input), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(input, []byte("original input"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Output.CSVFile = filepath.Join(base, "reports", "nested", "result.csv")
+	groups := []parser.SourceGroup{{Kind: "file", Source: input, Entries: []parser.NodeEntry{{Index: 1, Name: "n1"}}}}
+	res, err := writeSplitBySourceAt(cfg, groups, []tester.NodeReport{{Index: 1, Name: "n1"}}, fixed)
+	if err == nil || res == nil || res.TotalFiles != 0 || res.WriteFailures != 1 || len(res.Files) != 1 || res.Files[0].Err == nil || !strings.Contains(res.Files[0].Err.Error(), "输出路径与输入文件相同") {
+		t.Fatalf("expected input/output conflict: res=%+v err=%v", res, err)
+	}
+	if data, err := os.ReadFile(input); err != nil || string(data) != "original input" {
+		t.Fatalf("input was modified: %q, %v", data, err)
 	}
 }
 
@@ -414,10 +394,10 @@ func TestSplitBatch4Regressions(t *testing.T) {
 		t.Fatalf("B4-BUG-02 secret leaked in filename: %q", res2.Files[0].Path)
 	}
 
-	// B4-BUG-05: 上标数字保留名在子目录校验中同样被拒绝。
+	// B4-BUG-05: 上标数字保留名在来源文件名中仍应被安全化。
 	for _, bad := range []string{"COM¹", "lpt².txt", "LPT³"} {
-		if _, err := config.CleanSplitSubdir(bad); err == nil {
-			t.Errorf("B4-BUG-05 CleanSplitSubdir(%q) should fail", bad)
+		if got := SanitizeSourceName(bad); got != "_"+bad {
+			t.Errorf("B4-BUG-05 SanitizeSourceName(%q) = %q", bad, got)
 		}
 	}
 
@@ -436,11 +416,10 @@ func TestSplitBatch4Regressions(t *testing.T) {
 		t.Fatalf("B4-BUG-06 filename too long: %d bytes", n)
 	}
 
-	// B4-BUG-07: {source} 在目录且含 split_subdir 时，OutputDir 应指向实际存在的公共父目录，摘要展示相对路径。
+	// B4-BUG-07: {source} 在目录中时，OutputDir 应指向实际存在的公共父目录，摘要展示相对路径。
 	dir7 := t.TempDir()
 	cfg7 := config.DefaultConfig()
-	cfg7.Output.CSVFile = filepath.Join(dir7, "{source}", "result.csv")
-	cfg7.Output.SplitSubdir = "batch"
+	cfg7.Output.CSVFile = filepath.Join(dir7, "{source}", "batch", "result.csv")
 	res7, err := writeSplitBySourceAt(cfg7, []parser.SourceGroup{{
 		Kind: "subscription", Source: "https://a.example/sub", Alias: "SrcA",
 		Entries: []parser.NodeEntry{{Index: 1, Name: "n1"}},

@@ -29,7 +29,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.22.0 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.23.0 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files       []string
@@ -39,6 +39,7 @@ type cliOverrides struct {
 	nodeTimeout int // 单节点总预算秒数；-1 表示未在命令行指定
 	noSpeed     bool
 	noUnlock    bool
+	noGeo       bool
 	noRetry     bool
 	diagnostics bool
 	debug       bool
@@ -60,9 +61,9 @@ func nodeBudgetText(sec int) string {
 // 同一处常量上。直接运行也不能静默夹紧后继续，否则展示值与实际预算会不一致。
 func speedTestRuntimeBoundsError(cfg *config.Config) error {
 	s := cfg.SpeedTest
-	if math.IsNaN(s.TotalSpeedLimitMBps) || math.IsInf(s.TotalSpeedLimitMBps, 0) ||
-		s.TotalSpeedLimitMBps < 0 || s.TotalSpeedLimitMBps > config.MaxTotalSpeedLimitMBps {
-		return fmt.Errorf("speedtest.total_speed_limit_mbps 必须是有限的非负数值，且不得超出安全上限")
+	if math.IsNaN(s.TotalSpeedLimitMiBS) || math.IsInf(s.TotalSpeedLimitMiBS, 0) ||
+		s.TotalSpeedLimitMiBS < 0 || s.TotalSpeedLimitMiBS > config.MaxTotalSpeedLimitMiBS {
+		return fmt.Errorf("speedtest.total_speed_limit_mib_s 必须是有限的非负数值，且不得超出安全上限")
 	}
 	if !s.Enabled {
 		return nil
@@ -89,6 +90,7 @@ func main() {
 		cliNodeTimeout int
 		noSpeed        bool
 		noUnlock       bool
+		noGeo          bool
 		listPlatforms  bool
 		showVersion    bool
 		validateOnly   bool
@@ -105,12 +107,13 @@ func main() {
 	flag.StringVar(&cfgPath, "c", "config.yaml", "配置文件路径 (YAML)")
 	flag.Func("f", "附加本地节点文件路径（可重复使用，或以英文逗号分隔）", func(v string) error { cliFiles = append(cliFiles, v); return nil })
 	flag.Func("u", "附加远程订阅链接 URL（可重复使用，或多个用英文逗号分隔）", func(v string) error { cliSubs = append(cliSubs, v); return nil })
-	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（支持 {source} 与 {time} 占位符）")
+	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（可含子目录及 {source}、{time} 占位符）")
 	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
-	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁检测（仅测 TTFB、P95 与带宽）")
-	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出全部内置解锁检测平台 ID 与对应 CSV 列名")
+	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁与 ip_* 风险情报（基础落地 IP/地区仍测）")
+	flag.BoolVar(&noGeo, "no-geo", false, "跳过基础落地 IP/地区探测（不关闭 ip_* 风险情报；可与 -no-unlock 同用）")
+	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出公开内置解锁检测平台 ID 与对应 CSV 列名")
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
@@ -119,7 +122,7 @@ func main() {
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
 	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认最多探测每个域名的 16 个采样 IP，符合条件时固定可达 IP；也可在 config 的 network.preflight 关闭）")
-	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的解锁检测平台，多个 ID 用英文逗号分隔（覆盖 unlock.platforms；可用 -list-platforms 查看 ID）")
+	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的解锁检测平台，多个 ID 用英文逗号分隔（覆盖 unlock.platforms；可用 -list-platforms 查看公开 ID）")
 	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
 	flag.Parse()
 
@@ -142,6 +145,7 @@ func main() {
 		nodeTimeout: cliNodeTimeout,
 		noSpeed:     noSpeed,
 		noUnlock:    noUnlock,
+		noGeo:       noGeo,
 		noRetry:     noRetry,
 		diagnostics: diagnostics,
 		noPreflight: noPreflight,
@@ -249,7 +253,7 @@ func main() {
 	if cfg.Unlock.Enabled {
 		for _, pid := range cfg.Unlock.Platforms {
 			if _, ok := unlock.GetPlatform(pid); !ok {
-				fmt.Fprintf(os.Stderr, "[警告] 未知解锁平台 ID %q（可通过 -list-platforms 查看全部内置 ID，或先运行 -validate）\n", pid)
+				fmt.Fprintf(os.Stderr, "[警告] 未知解锁平台 ID %q（可通过 -list-platforms 查看公开内置 ID，或先运行 -validate）\n", pid)
 			}
 		}
 	}
@@ -798,6 +802,9 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.noSpeed {
 		cfg.SpeedTest.Enabled = false
 	}
+	if opts.noGeo {
+		cfg.Network.SkipGeo = true
+	}
 	// -platforms 显式指定检测项：覆盖 unlock.platforms；-no-unlock 仍然优先。
 	if ids := splitCLIValues(opts.platforms); len(ids) > 0 {
 		cfg.Unlock.Enabled = true
@@ -946,28 +953,32 @@ func probeSubscriptionsOnline(cfg *config.Config) int {
 		}(i, u)
 	}
 	wg.Wait()
-	failed := 0
+	failed, partial := 0, 0
 	for i, u := range subs {
 		res := results[i]
 		if res.Err != nil {
 			failed++
 			fmt.Printf("  %d) ✗ %s\n     HTTP %d | %d 字节 | %s\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, redact.Text(res.Err.Error()))
-			continue
-		}
-		if res.InvalidNodes > 0 {
+		} else if len(res.ProviderWarnings) > 0 {
+			partial++
+			fmt.Printf("  %d) ! %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点（有效 %d，无效 %d）| 部分失败：provider 警告 %d 项\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes, res.ValidNodes, res.InvalidNodes, len(res.ProviderWarnings))
+		} else if res.InvalidNodes > 0 {
 			fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点（有效 %d，无效 %d）\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes, res.ValidNodes, res.InvalidNodes)
-			continue
+		} else {
+			fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes)
 		}
-		fmt.Printf("  %d) √ %s\n     HTTP %d | %d 字节 | 解析出 %d 个节点\n", i+1, redact.URL(u), res.StatusCode, res.Bytes, res.Nodes)
+		for _, warning := range res.ProviderWarnings {
+			fmt.Printf("     [警告] %s\n", redact.Text(warning))
+		}
 	}
 	fmt.Println("--------------------------------------------------")
-	if failed > 0 {
-		fmt.Printf(" 在线校验结果: %d/%d 个订阅不可用\n", failed, len(subs))
+	if failed > 0 || partial > 0 {
+		fmt.Printf(" 在线校验结果: %d/%d 个订阅不可用或部分失败（不可用 %d，部分失败 %d）\n", failed+partial, len(subs), failed, partial)
 	} else {
 		fmt.Printf(" 在线校验结果: %d 个订阅全部可用\n", len(subs))
 	}
 	fmt.Println("==================================================")
-	return failed
+	return failed + partial
 }
 
 func splitCLIValues(value string) []string {
@@ -1017,7 +1028,7 @@ func exeName() string {
 func printPlatformCatalog() {
 	defs := unlock.AllPlatformDefs()
 	media := len(unlock.MediaPlatformIDs())
-	fmt.Printf("内置解锁检测器共 %d 项：媒体/AI %d 项，IP 归属/情报类 %d 项。\n全部 ID 可在 config.yaml 的 unlock.platforms 中自由增删排序：\n\n",
+	fmt.Printf("公开内置解锁检测器共 %d 项：媒体/AI %d 项，IP 归属/情报类 %d 项。\n全部公开 ID 可在 config.yaml 的 unlock.platforms 中自由增删排序：\n\n",
 		len(defs), media, len(defs)-media)
 	fmt.Printf("%-18s %-14s %-12s\n", "配置 ID", "CSV 表头列名", "所属分类")
 	fmt.Println(strings.Repeat("-", 48))

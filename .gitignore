@@ -14,6 +14,7 @@
 /node-checker-linux-amd64
 /node-checker-windows-amd64.exe
 /issue-body.md
+/arena-evidence.json
 /verify_*.yaml
 /verify_*.yml
 

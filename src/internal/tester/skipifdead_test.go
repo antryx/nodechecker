@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -165,6 +166,66 @@ func deadTestEntry(host string, port int) parser.NodeEntry {
 			"server": host,
 			"port":   port,
 		},
+	}
+}
+
+func TestSkipGeoSkipsBasicGeoButKeepsConnectivity(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		t.Run(strconv.FormatBool(skip), func(t *testing.T) {
+			var geo, probe atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodConnect {
+					if strings.Contains(r.Host, "cloudflare") || strings.Contains(r.Host, "ip.sb") || strings.Contains(r.Host, "ipwho") {
+						geo.Add(1)
+					}
+					if strings.Contains(r.Host, "probe.invalid") {
+						probe.Add(1)
+						conn, rw, err := w.(http.Hijacker).Hijack()
+						if err == nil {
+							_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+							_ = rw.Flush()
+							_, _ = http.ReadRequest(rw.Reader)
+							_, _ = rw.WriteString("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+							_ = rw.Flush()
+							_ = conn.Close()
+						}
+						return
+					}
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				if strings.Contains(r.Host, "probe.invalid") {
+					probe.Add(1)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.WriteHeader(http.StatusBadGateway)
+			}))
+			defer srv.Close()
+			addr := srv.Listener.Addr().(*net.TCPAddr)
+			cfg := config.DefaultConfig()
+			cfg.Network.SkipGeo = skip
+			cfg.Latency.Enabled = false
+			cfg.Latency.ProbeURL = "http://probe.invalid/generate_204"
+			cfg.Latency.FallbackProbeURL = cfg.Latency.ProbeURL
+			cfg.SpeedTest.Enabled = false
+			cfg.SpeedTest.SkipIfDead = true
+			cfg.Unlock.Enabled = false
+			cfg.Advanced.Retry.Enabled = false
+			rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry("127.0.0.1", addr.Port))
+			if !rep.Alive || probe.Load() != 1 {
+				t.Fatalf("skip=%v alive=%v probe=%d geo=%d", skip, rep.Alive, probe.Load(), geo.Load())
+			}
+			if skip && geo.Load() != 0 {
+				t.Fatalf("-no-geo still contacted basic geo: %d", geo.Load())
+			}
+			if !skip && geo.Load() == 0 {
+				t.Fatal("default must contact basic geo endpoints")
+			}
+			if rep.LandingIP != "" || rep.Region != "-" {
+				t.Fatalf("unexpected geo: %+v", rep)
+			}
+		})
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -74,14 +75,13 @@ func TestRunAllTracedRiskColumnsUseSingleSlot(t *testing.T) {
 		IPHTTPSURL:     "off",
 	}
 	platforms := []string{
-		"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
-		"ip_pure_score", "ip_scam_score", "ip_asn",
+		"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn",
 		testMediaID,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	// concurrent=2：若 9 个 IP 列各自占位，媒体项将被堵死导致超时；合并为单槽位后可立即并发完成。
+	// concurrent=2：若各 IP 列各自占位，媒体项将被堵死导致超时；合并为单槽位后可立即并发完成。
 	results := RunAllTraced(ctx, env, platforms, 2, 3, 0, nil)
 	if len(results) != len(platforms) {
 		t.Fatalf("got %d results, want %d", len(results), len(platforms))
@@ -124,8 +124,106 @@ func TestRunAllTracedRiskFailureDoesNotRefetchPerColumn(t *testing.T) {
 			t.Errorf("%s = %+v, want '-'", id, results[id])
 		}
 	}
+	if got := results["ip_native"].Evidence; !strings.Contains(got, "coverage=0/5") {
+		t.Fatalf("failed risk profile should still expose known-IP coverage in diagnostics: %q", got)
+	}
 	if got := ipPureHits.Load(); got != 1 {
 		t.Fatalf("failed IP profile must only be fetched once across all risk columns, got %d hits", got)
+	}
+}
+
+func TestRunAllTracedRiskRetriesTransientSourceOnceAcrossColumns(t *testing.T) {
+	const ip = "198.51.100.153"
+	ipProfileCache.Delete(ip + "|US")
+	resetTorExitListCache()
+	t.Cleanup(func() { ipProfileCache.Delete(ip + "|US"); resetTorExitListCache() })
+	var pure, scam, spam, whois, tor atomic.Int32
+	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		status, body := http.StatusServiceUnavailable, ""
+		switch req.Host {
+		case "my.ippure.com":
+			if pure.Add(1) == 1 {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err == nil {
+					_ = conn.Close()
+				}
+				return
+			}
+			status = http.StatusOK
+			body = `{"ip":"` + ip + `","countryCode":"US","asn":64500,"asOrganization":"Example ISP","fraudScore":10,"isResidential":true,"isBroadcast":false}`
+		case "stat.ripe.net":
+			whois.Add(1)
+			status = http.StatusOK
+			body = `{"data":{"records":[[{"key":"inetnum","value":"198.51.100.0/24"},{"key":"country","value":"US"}]]}}`
+		case "scamalytics.com":
+			scam.Add(1)
+		case "api.stopforumspam.org":
+			spam.Add(1)
+		case "check.torproject.org":
+			tor.Add(1)
+			status = http.StatusOK
+			for i := 1; i <= torExitListMinAddrs; i++ {
+				body += fmt.Sprintf("185.220.101.%d\n", i)
+			}
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	env := &SharedEnv{BaseTransport: tr, LandingIP: ip, LandingCountry: "US", IPApiURL: "off", IPHTTPSURL: "off"}
+	platforms := []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn"}
+	results := RunAllTraced(context.Background(), env, platforms, 4, 5, 1, nil)
+	for id, want := range map[string]string{"ip_native": AttrNative, "ip_usage": TypeResidential, "ip_asn": "AS64500 Example ISP"} {
+		if got := results[id].RawValue; got != want {
+			t.Errorf("%s = %q, want %q", id, got, want)
+		}
+	}
+	if !strings.Contains(results["ip_abuse"].Evidence, "ippure(fraud=10)") {
+		t.Fatalf("raw score should still appear in risk diagnostics: %+v", results["ip_abuse"])
+	}
+	if pure.Load() != 2 || whois.Load() != 1 || scam.Load() != 1 || spam.Load() != 1 || tor.Load() != 1 {
+		t.Fatalf("requests: pure=%d whois=%d scam=%d spam=%d tor=%d", pure.Load(), whois.Load(), scam.Load(), spam.Load(), tor.Load())
+	}
+	if len(results) != len(platforms) {
+		t.Fatalf("got %d results, want %d", len(results), len(platforms))
+	}
+}
+
+func TestIPProfileRetryZeroDoesNotRetryTransient(t *testing.T) {
+	var hits atomic.Int32
+	cli := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+		hits.Add(1)
+		return nil, syscall.ECONNRESET
+	})}
+	_, _, _, err := doIPRequestRead(context.Background(), cli, http.MethodGet, "https://my.ippure.com/v1/info", nil, nil, 1024)
+	if err == nil || !errors.Is(err, syscall.ECONNRESET) || hits.Load() != 1 {
+		t.Fatalf("hits=%d err=%v", hits.Load(), err)
+	}
+}
+
+type errReader struct{ err error }
+
+func (r errReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestIPProfileDoesNotRetryHTTPStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for _, broken := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/broken=%v", status, broken), func(t *testing.T) {
+				var hits atomic.Int32
+				cli := &http.Client{Transport: funcRoundTripper(func(req *http.Request) (*http.Response, error) {
+					hits.Add(1)
+					var body io.Reader = strings.NewReader("")
+					if broken {
+						body = errReader{err: io.ErrUnexpectedEOF}
+					}
+					return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(body), Request: req}, nil
+				})}
+				ctx := context.WithValue(context.Background(), ipProfileRetryKey{}, 2)
+				code, _, _, err := doIPRequestRead(ctx, cli, http.MethodGet, "https://my.ippure.com/v1/info", nil, nil, 1024)
+				if (broken && !errors.Is(err, io.ErrUnexpectedEOF)) || (!broken && err != nil) || code != status || hits.Load() != 1 {
+					t.Fatalf("status=%d hits=%d err=%v", code, hits.Load(), err)
+				}
+			})
+		}
 	}
 }
 

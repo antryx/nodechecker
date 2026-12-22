@@ -1,25 +1,31 @@
 name: Node Checker Run
+run-name: ${{ inputs.dispatch_id && format('Arena loop {0}', inputs.dispatch_id) || github.workflow }}
 
 # 手动触发的云端测速：在 GitHub Runner（完整公网）上编译 Linux 版并运行 node-checker。
 # 订阅链接：手动触发时填写的 subscription_url 优先；留空则回退到仓库 Secrets 中的 SUBSCRIPTION_URL。
-# 注意：触发参数会记录在运行输入中，私密订阅请留空并配置 Secrets.SUBSCRIPTION_URL，且仅在私有仓库中使用。
-# Issue 发布默认关闭；结果/诊断 artifact 与运行日志仍包含敏感信息，仓库读者可访问。
+# 公开/私人订阅同规则：含 token、密码、API key 等凭据的 URL 一律用 Secrets.SUBSCRIPTION_URL，不能填公开可见的触发参数。
+# Issue 发布默认关闭；结果/诊断 artifact 与运行日志可包含节点地址、协议和 IP，仓库读者可访问；凭据必须脱敏。
 on:
   workflow_dispatch:
     inputs:
+      dispatch_id:
+        description: "Arena 自动关联标识（手动触发留空）"
+        required: false
+        type: string
+
       subscription_url:
-        description: "订阅链接，多个用英文逗号分隔（留空则使用 Secrets 中的 SUBSCRIPTION_URL）"
+        description: "不含凭据的订阅链接，多个用英文逗号分隔；含 token/密码/API key 的链接请用 Secrets.SUBSCRIPTION_URL"
         required: false
         type: string
 
       publish_results:
-        description: "将 CSV 和日志摘要发布为 Issue（可能公开节点信息；仅在确认可公开时启用）"
+        description: "将 CSV 和日志摘要发布为 Issue（节点地址/协议/IP 可见；凭据必须脱敏；仅需要 Issue 时启用）"
         required: false
         type: boolean
         default: false
 
       diagnostics:
-        description: "启用详细诊断并上传短期保留的逐节点日志（可能包含敏感信息）"
+        description: "启用详细诊断并上传短期保留的逐节点日志（节点地址/IP 可见；凭据必须脱敏）"
         required: false
         type: boolean
         default: false
@@ -53,15 +59,18 @@ permissions:
 jobs:
   run-checker:
     if: ${{ !inputs.build_package }}
-    # 仅本 job 需要向仓库创建 issue 发布结果（最小权限）
+    # Issue 仅在显式 publish_results 时使用；安全汇总通过 Checks API 回传，不创建 Issue。
     permissions:
       contents: read
       issues: write
+      checks: write
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -89,6 +98,7 @@ jobs:
           ls -lh ../node-checker-linux-amd64
 
       - name: Run node checker
+        id: checker
         shell: bash -eo pipefail {0}
         env:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
@@ -536,8 +546,7 @@ jobs:
               allowed_protos = {"ss", "ssr", "vmess", "vless", "trojan", "anytls", "hysteria", "hysteria2", "tuic", "wireguard", "mieru", "snell", "socks5", "http", "https"}
               allowed_stages = {"preflight", "tcp", "dial", "probe", "latency", "ttfb", "ping", "geo", "landing", "unlock", "speed", "retry", "reuse", "budget", "connect", "handshake"}
               allowed_plats = {
-                  "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage",
-                  "ip_pure_score", "ip_scam_score", "ip_asn",
+                  "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn",
                   "chatgpt_web", "gemini", "claude", "netflix", "disney",
               }
               for tp, data in loaded_traces:
@@ -704,6 +713,14 @@ jobs:
             echo "::warning::结果 Issue 创建失败；为保留上一期结果，本次未关闭旧 issue（详见 artifact）。"
           fi
 
+      - name: Report safe Arena evidence
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKER_OUTCOME: ${{ steps.checker.outcome }}
+        run: |
+          python3 scripts/arena_loop.py report --log checker.log --output arena-evidence.json --publish-check
+
       - name: Upload result artifact
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -712,6 +729,7 @@ jobs:
           path: |
             output/
             checker*.log
+            arena-evidence.json
           if-no-files-found: warn
           retention-days: 14
 

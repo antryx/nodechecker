@@ -109,7 +109,7 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		}
 	}
 
-	// 风险/归属类（核心归属、接入用途、网段特征、匿名属性、滥用信号、核验覆盖等）排在地理基础列
+	// 风险/归属类（核心归属、接入用途、网段特征、匿名属性、滥用信号等）排在地理基础列
 	// （「地区」及可选的「落地IP」）之后、媒体解锁列之前（Go 的 init 按文件名执行，注册顺序不等于用户意图顺序）。
 	var riskPlatforms, mediaPlatforms []unlock.PlatformDef
 	seenPID := make(map[string]struct{}, len(cfg.Unlock.Platforms))
@@ -119,7 +119,7 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			continue
 		}
 		if _, dup := seenPID[def.ID]; dup {
-			continue // 配置里重复写同一平台（含别名与大小写）时不重复出列
+			continue // 同一正式 ID 重复出现（含大小写变化）时不重复出列
 		}
 		seenPID[def.ID] = struct{}{}
 		if def.Category == unlock.CategoryRisk {
@@ -199,7 +199,7 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 				}
 				continue
 			}
-			// 对纯数字/可选留空列，跳过或情报不可用占位（""、"-"、"未知"）也统一输出为空单元格，保留真实值（如 "0"）。
+			// 对可选留空列，跳过或情报不可用占位（""、"-"、"未知"）也统一输出为空单元格，保留真实值。
 			if optionalBlank && res.Status != unlock.StatusUnlocked && res.Status != unlock.StatusLocked {
 				if raw := strings.TrimSpace(res.RawValue); raw == "" || raw == "-" || raw == "未知" {
 					row = append(row, "")
@@ -284,11 +284,13 @@ func copyExclusive(src, dst string) error {
 	return nil
 }
 
-// 防止外部输入在 Excel/WPS 中被当成公式；单独的占位符不改变。
+// 防止外部输入在 Excel/WPS 中被当成公式，并隐藏嵌在名称等文本中的凭据。
+// 节点名、协议、入口和落地 IP 等普通数据保持原样；单独的占位符不改变。
 func safeCSVText(s string) string {
 	if s == "" || s == "-" {
 		return s
 	}
+	s = redact.Text(s)
 	if s[0] == '\t' || s[0] == '\r' || s[0] == '\n' {
 		return "'" + s
 	}

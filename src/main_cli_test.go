@@ -2,6 +2,9 @@ package main
 
 import (
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -94,6 +97,117 @@ func TestApplyCLIOverrides(t *testing.T) {
 	}
 	if want := []string{"netflix"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms with -no-unlock = %#v, want %#v", cfg.Unlock.Platforms, want)
+	}
+}
+
+func TestCLIOutputNestedTemplate(t *testing.T) {
+	cfg, err := config.LoadBytes([]byte("output:\n  csv_file: old.csv\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyCLIOverrides(cfg, cliOverrides{output: "reports/{source}/batch/result_{time}.csv", nodeTimeout: -1})
+	if cfg.Output.CSVFile != "reports/{source}/batch/result_{time}.csv" {
+		t.Fatalf("CLI output path lost: %+v", cfg.Output)
+	}
+}
+
+func TestPlatformCatalogHidesOptInIPColumn(t *testing.T) {
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	printPlatformCatalog()
+	_ = w.Close()
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, hidden := range []string{"ip_coverage", "核验覆盖", "ip_pure_score", "IPPure分", "ip_scam_score", "Scam分"} {
+		if strings.Contains(text, hidden) {
+			t.Fatalf("hidden or removed column %q leaked into public platform catalog: %s", hidden, text)
+		}
+	}
+	for _, public := range []string{"11 项", "ip_abuse", "ip_asn", "netflix"} {
+		if !strings.Contains(text, public) {
+			t.Fatalf("public platform %q missing from catalog: %s", public, text)
+		}
+	}
+}
+
+func TestCLIPlatformOverrideKeepsInputForValidation(t *testing.T) {
+	cfg := config.DefaultConfig()
+	applyCLIOverrides(cfg, cliOverrides{platforms: "chatgpt_web,ip_asn", nodeTimeout: -1})
+	if !cfg.Unlock.Enabled || !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"chatgpt_web", "ip_asn"}) {
+		t.Fatalf("explicit platform IDs were not preserved: %+v", cfg.Unlock)
+	}
+}
+
+func TestCLIPlatformsExplicitCoverage(t *testing.T) {
+	cfg := config.DefaultConfig()
+	applyCLIOverrides(cfg, cliOverrides{platforms: "ip_coverage", nodeTimeout: -1})
+	if !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"ip_coverage"}) {
+		t.Fatalf("explicit CLI coverage should remain in the list: %+v", cfg.Unlock)
+	}
+	cfg = config.DefaultConfig()
+	cfg.Unlock.Platforms = []string{"ip_coverage", "netflix"}
+	applyCLIOverrides(cfg, cliOverrides{platforms: "netflix", nodeTimeout: -1})
+	if !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"netflix"}) {
+		t.Fatalf("explicit CLI list should replace configured platforms: %+v", cfg.Unlock)
+	}
+}
+
+func TestNoUnlockAndNoGeoAreIndependent(t *testing.T) {
+	cfg := config.DefaultConfig()
+	applyCLIOverrides(cfg, cliOverrides{noUnlock: true, nodeTimeout: -1})
+	if cfg.Unlock.Enabled || cfg.Network.SkipGeo {
+		t.Fatalf("-no-unlock must disable risk/media only: unlock=%v geo=%v", cfg.Unlock.Enabled, cfg.Network.SkipGeo)
+	}
+	cfg = config.DefaultConfig()
+	applyCLIOverrides(cfg, cliOverrides{noGeo: true, nodeTimeout: -1})
+	if !cfg.Unlock.Enabled || !cfg.Network.SkipGeo {
+		t.Fatalf("-no-geo must disable only basic geo: unlock=%v geo=%v", cfg.Unlock.Enabled, cfg.Network.SkipGeo)
+	}
+	cfg = config.DefaultConfig()
+	applyCLIOverrides(cfg, cliOverrides{noGeo: true, noUnlock: true, nodeTimeout: -1})
+	if cfg.Unlock.Enabled || !cfg.Network.SkipGeo {
+		t.Fatalf("combined flags: unlock=%v geo=%v", cfg.Unlock.Enabled, cfg.Network.SkipGeo)
+	}
+}
+
+func TestOnlineValidationProviderFailureIsPartial(t *testing.T) {
+	const doc = `proxies:
+  - {name: inline, type: ss, server: 192.0.2.10, port: 8388, cipher: aes-128-gcm, password: pw}
+proxy-providers:
+  broken:
+    type: http
+    url: http://127.0.0.1:1/provider.yaml
+`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(doc)) }))
+	defer srv.Close()
+	cfg := config.DefaultConfig()
+	cfg.Inputs.SubTimeoutSec = 2
+	cfg.Inputs.Subscriptions = []string{srv.URL + "/sub"}
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	failed := probeSubscriptionsOnline(cfg)
+	_ = w.Close()
+	out, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed != 1 || !strings.Contains(string(out), "部分失败") || !strings.Contains(string(out), "provider") || !strings.Contains(string(out), "有效 1") || strings.Contains(string(out), "全部可用") {
+		t.Fatalf("failed=%d output=%s", failed, out)
 	}
 }
 

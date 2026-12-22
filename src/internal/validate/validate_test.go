@@ -158,9 +158,9 @@ advanced:
 		}
 	}
 
-	// chatgpt 属于内置别名，应被自动纠正为 chatgpt_web，不应报错
-	if is := findIssue(res.Issues, `unlock.platforms["0"]`); is != nil {
-		t.Errorf("平台别名 chatgpt 应被识别，却报了 %s: %s", is.Level, is.Problem)
+	// chatgpt 不是正式 ID，校验应报错并建议 chatgpt_web。
+	if is := findIssue(res.Issues, `unlock.platforms["0"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Suggestion, "chatgpt_web") {
+		t.Errorf("平台别名 chatgpt 应报错并建议正式 ID，got %+v", is)
 	}
 
 	// 拼写错误应给出修正建议
@@ -282,7 +282,7 @@ func TestEmptyYAMLNotSyntaxErrorAndNoValidationDirectoryCreation(t *testing.T) {
 		t.Fatalf("validation created directory: %v", e)
 	}
 }
-func TestSuggestAliasBeforeFuzzy(t *testing.T) {
+func TestSuggestShortFormBeforeFuzzy(t *testing.T) {
 	if got := suggestPlatform("gpt"); !strings.Contains(got, "chatgpt_web") {
 		t.Fatal(got)
 	}
@@ -413,39 +413,101 @@ func TestLooksLikeIPAndOutputSourceDirValidation(t *testing.T) {
 	}
 }
 
-func TestValidateSplitSubdirSecurity(t *testing.T) {
-	bad := []string{
-		"../../escaped",
-		`..\..\escaped`,
-		"a/../b",
-		".",
-		"/etc",
-		`\Windows`,
-		`\\server\share`,
-		`C:\Temp`,
-		"bad\x00dir",
-		"bad*dir",
-		"CON",
-		"a/lpt1.bak",
-		"trailing.",
+func TestValidateUnknownIPCoverageSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		unknown    bool
+	}{
+		{"absent", "unlock: {}\n", false},
+		{"true", "unlock:\n  show_ip_coverage: true\n", true},
+		{"false with explicit list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, ip_coverage]\n", true},
+		{"null", "unlock:\n  show_ip_coverage: null\n", true},
+		{"invalid value is still unknown", "unlock:\n  show_ip_coverage: [legacy]\n", true},
+		{"merged key", "unlock:\n  <<: &old {show_ip_coverage: true}\n", true},
+		{"other typo remains unknown", "unlock:\n  show_ip_coverage: true\n  show_ip_coverag: false\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res := Config(path)
+			unknown := 0
+			for _, issue := range res.Issues {
+				if issue.Field == "config" && issue.Level == LevelError && strings.Contains(issue.Problem, "field show_ip_coverage not found") {
+					unknown++
+				}
+				if issue.Field == "unlock.show_ip_coverage" {
+					t.Fatalf("unknown key must not receive a dedicated warning: %v", issue)
+				}
+			}
+			if (unknown == 1) != tc.unknown || unknown > 1 {
+				t.Fatalf("strict unknown field errors=%d, want %v: %v", unknown, tc.unknown, res.Issues)
+			}
+			if tc.name == "other typo remains unknown" && (res.OK() || !strings.Contains(findIssue(res.Issues, "config").Problem, "show_ip_coverag")) {
+				t.Fatalf("other typo must also remain an error: %v", res.Issues)
+			}
+		})
 	}
-	for _, d := range bad {
-		cfg := config.DefaultConfig()
-		cfg.Output.SplitSubdir = d
-		res := &Result{}
-		checkOutput(res, cfg)
-		is := findIssue(res.Issues, "output.split_subdir")
-		if is == nil || is.Level != LevelError {
-			t.Errorf("SplitSubdir=%q 应报 LevelError，实际: %+v", d, res.Issues)
+}
+
+func TestValidateSpeedLimitCanonicalField(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		unknown    bool
+	}{
+		{"new field", "speedtest:\n  total_speed_limit_mib_s: 2.5\n", false},
+		{"old field", "speedtest:\n  total_speed_limit_mbps: 8\n", true},
+		{"both fields", "speedtest:\n  total_speed_limit_mbps: 8\n  total_speed_limit_mib_s: 3\n", true},
+		{"merged old field", "speedtest:\n  <<: &old {total_speed_limit_mbps: 8}\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Config(writeTemp(t, tc.yaml))
+			var unknown bool
+			for _, is := range res.Issues {
+				if is.Field == "config" && is.Level == LevelError && strings.Contains(is.Problem, "field total_speed_limit_mbps not found") {
+					unknown = true
+				}
+			}
+			if unknown != tc.unknown || (tc.unknown && res.OK()) {
+				t.Fatalf("unknown=%v want %v: %+v", unknown, tc.unknown, res.Issues)
+			}
+			if tc.name == "new field" && (findIssue(res.Issues, "speedtest.total_speed_limit_mib_s") == nil || !strings.Contains(findIssue(res.Issues, "speedtest.total_speed_limit_mib_s").Problem, "2.5 MiB/s")) {
+				t.Fatalf("new speed limit not reported in MiB/s: %+v", res.Issues)
+			}
+		})
+	}
+}
+
+func TestValidateRemovedSplitSubdirIsUnknown(t *testing.T) {
+	for _, value := range []string{`""`, `"batch"`, `"../../escaped"`, `null`, `[batch]`} {
+		path := writeTemp(t, "output:\n  csv_file: result.csv\n  split_subdir: "+value+"\n")
+		res := Config(path)
+		if is := findIssue(res.Issues, "config"); is == nil || is.Level != LevelError || !strings.Contains(is.Problem, "field split_subdir not found") {
+			t.Fatalf("value=%q: unknown field error missing: %+v", value, res.Issues)
 		}
-	}
-	for _, d := range []string{"", "batch1", "2026/daily", "reports/", "拆分报表"} {
-		cfg := config.DefaultConfig()
-		cfg.Output.SplitSubdir = d
-		res := &Result{}
-		checkOutput(res, cfg)
 		if is := findIssue(res.Issues, "output.split_subdir"); is != nil {
-			t.Errorf("合法 SplitSubdir=%q 不应报错，实际: %+v", d, is)
+			t.Fatalf("value=%q: dedicated migration message should not exist: %+v", value, res.Issues)
 		}
+		if res.OK() {
+			t.Fatalf("value=%q: removed key should be a strict error: %+v", value, res.Issues)
+		}
+	}
+
+	for _, yaml := range []string{
+		"output:\n  csv_file: result.csv\n  split_subdir: batch\n  split_subdr: typo\n",
+		"output:\n  <<: &old {split_subdir: batch}\n  csv_file: result.csv\n",
+	} {
+		res := Config(writeTemp(t, yaml))
+		is := findIssue(res.Issues, "config")
+		if res.OK() || is == nil || !strings.Contains(is.Problem, "split_subdir") {
+			t.Fatalf("unknown field (including YAML merges) must remain an error: %+v", res.Issues)
+		}
+		if strings.Contains(yaml, "split_subdr") && !strings.Contains(is.Problem, "split_subdr") {
+			t.Fatalf("unrelated typos must still be errors: %+v", res.Issues)
+		}
+	}
+	if res := Config(writeTemp(t, "output:\n  csv_file: result.csv\n")); findIssue(res.Issues, "output.split_subdir") != nil {
+		t.Fatalf("current config should not report the removed key: %+v", res.Issues)
 	}
 }

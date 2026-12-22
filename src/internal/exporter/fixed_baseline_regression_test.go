@@ -40,7 +40,6 @@ func TestFixedBaselineH02ExplicitCSVStemIsPreserved(t *testing.T) {
 			dir := t.TempDir()
 			cfg := config.DefaultConfig()
 			cfg.Output.CSVFile = filepath.Join(dir, tc.template)
-			cfg.Output.SplitSubdir = ""
 			groups := []parser.SourceGroup{{Kind: "subscription", Source: "https://a.example/sub", Alias: "alpha", Entries: []parser.NodeEntry{{Index: 1}}}}
 			reports := []tester.NodeReport{{Index: 1, Name: "a"}}
 			if tc.multi {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -29,6 +30,28 @@ func TestDefaultOutputPathAndExplicitOverride(t *testing.T) {
 			}
 			if cfg.Output.CSVFile != tc.want {
 				t.Fatalf("got %q want %q", cfg.Output.CSVFile, tc.want)
+			}
+		})
+	}
+}
+
+func TestUnknownOutputKeyIsIgnored(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"absent", "output:\n  csv_file: 'other/report.csv'\n", "other/report.csv"},
+		{"empty", "output:\n  split_subdir: ''\n", DefaultCSVFile},
+		{"null", "output:\n  split_subdir: null\n", DefaultCSVFile},
+		{"with path", "output:\n  csv_file: 'custom/{source}_{time}.csv'\n  split_subdir: legacy\n", "custom/{source}_{time}.csv"},
+		{"unsafe value ignored", "output:\n  csv_file: result.csv\n  split_subdir: '../../escaped'\n", "result.csv"},
+		{"non-string ignored", "output:\n  split_subdir: [legacy, other]\n", DefaultCSVFile},
+		{"merged key", "output:\n  <<: &old {split_subdir: legacy}\n  csv_file: result.csv\n", "result.csv"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadBytes([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Output.CSVFile != tc.want {
+				t.Fatalf("path=%q, want %q", cfg.Output.CSVFile, tc.want)
 			}
 		})
 	}
@@ -67,12 +90,27 @@ func TestMihomoVersionMatchesGoMod(t *testing.T) {
 	}
 }
 
+func TestNetworkSkipGeoConfig(t *testing.T) {
+	if DefaultConfig().Network.SkipGeo {
+		t.Fatal("basic geo must be enabled by default")
+	}
+	for _, tc := range []struct {
+		content string
+		want    bool
+	}{{"network:\n  skip_geo: true\n", true}, {"network:\n  skip_geo: false\n", false}, {"network: {}\n", false}} {
+		cfg, err := LoadBytes([]byte(tc.content))
+		if err != nil || cfg.Network.SkipGeo != tc.want {
+			t.Fatalf("%q: skip_geo=%v err=%v", tc.content, cfg.Network.SkipGeo, err)
+		}
+	}
+}
+
 func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
 	cfg := DefaultConfig()
-	if got, want := len(cfg.Unlock.Platforms), 11; got != want {
-		t.Fatalf("默认平台数 = %d，期望启用 11 项媒体、AI 与正交 IP 情报检测", got)
+	if got, want := len(cfg.Unlock.Platforms), 10; got != want {
+		t.Fatalf("默认平台数 = %d，期望启用 10 项媒体、AI 与正交 IP 情报检测", got)
 	}
-	for _, id := range []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"} {
+	for _, id := range []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"} {
 		found := false
 		for _, configured := range cfg.Unlock.Platforms {
 			if configured == id {
@@ -83,6 +121,84 @@ func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
 		if !found {
 			t.Errorf("IP 情报平台 %q 应默认开启", id)
 		}
+	}
+	if hasIPCoveragePlatform(cfg.Unlock.Platforms) {
+		t.Fatal("核验覆盖应默认关闭且不在实际检测项中")
+	}
+}
+
+func TestRawScorePlatformsAreNotDefault(t *testing.T) {
+	for _, id := range []string{"ip_pure_score", "ip_scam_score"} {
+		for _, configured := range DefaultConfig().Unlock.Platforms {
+			if configured == id {
+				t.Fatalf("removed score %q should not be enabled by default", id)
+			}
+		}
+	}
+}
+
+func TestIPCoverageOnlyEnabledByPlatformList(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		present    bool
+	}{
+		{"default", "unlock: {}\n", false},
+		{"unknown true", "unlock:\n  show_ip_coverage: true\n", false},
+		{"unknown false", "unlock:\n  show_ip_coverage: false\n", false},
+		{"unknown null", "unlock:\n  show_ip_coverage: null\n", false},
+		{"unknown non-bool", "unlock:\n  show_ip_coverage: [legacy]\n", false},
+		{"unknown merged", "unlock:\n  <<: &old {show_ip_coverage: true}\n", false},
+		{"explicit list", "unlock:\n  platforms: [ip_native, ip_coverage]\n", true},
+		{"old alias is not canonical", "unlock:\n  platforms: [ip_native, coverage]\n", false},
+		{"unknown false does not suppress list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, ip_coverage, ip_cov]\n", true},
+		{"unknown true does not add to empty list", "unlock:\n  show_ip_coverage: true\n  platforms: []\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadBytes([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := hasIPCoveragePlatform(cfg.Unlock.Platforms); got != tc.present {
+				t.Fatalf("coverage=%v, want %v: %v", got, tc.present, cfg.Unlock.Platforms)
+			}
+			if tc.name == "unknown false does not suppress list" && !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"ip_native", "ip_coverage", "ip_cov"}) {
+				t.Fatalf("unknown switch should leave explicit platforms intact: %v", cfg.Unlock.Platforms)
+			}
+			if tc.name == "unknown true does not add to empty list" && len(cfg.Unlock.Platforms) != 0 {
+				t.Fatalf("unknown switch should not add platforms: %v", cfg.Unlock.Platforms)
+			}
+		})
+	}
+}
+
+func hasIPCoveragePlatform(platforms []string) bool {
+	for _, id := range platforms {
+		if strings.EqualFold(strings.TrimSpace(id), "ip_coverage") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSpeedLimitCanonicalField(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		want       float64
+	}{
+		{"default", "speedtest: {}\n", 0},
+		{"new field", "speedtest:\n  total_speed_limit_mib_s: 2.5\n", 2.5},
+		{"old field ignored", "speedtest:\n  total_speed_limit_mbps: 8\n", 0},
+		{"old field does not override", "speedtest:\n  total_speed_limit_mbps: 8\n  total_speed_limit_mib_s: 3\n", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := LoadBytes([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.SpeedTest.TotalSpeedLimitMiBS != tc.want {
+				t.Fatalf("limit=%v, want %v", cfg.SpeedTest.TotalSpeedLimitMiBS, tc.want)
+			}
+		})
 	}
 }
 

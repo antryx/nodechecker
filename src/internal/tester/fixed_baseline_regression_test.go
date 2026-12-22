@@ -56,7 +56,7 @@ func TestFixedBaselineUser06HugePingCountDoesNotPanic(t *testing.T) {
 
 func TestFixedBaselineUser07MaxFloatSpeedLimitDoesNotPanic(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.SpeedTest.TotalSpeedLimitMBps = math.MaxFloat64
+	cfg.SpeedTest.TotalSpeedLimitMiBS = math.MaxFloat64
 	var recovered any
 	func() {
 		defer func() { recovered = recover() }()

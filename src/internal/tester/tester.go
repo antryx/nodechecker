@@ -168,31 +168,31 @@ func (r *Runner) SetPreflightHints(h preflight.Hints) {
 
 // newSpeedLimitBucket 在第三方令牌桶构造前完成数值边界检查。异常配置由
 // validate/main 拒绝；这里仍失败闭合，直接调用 NewRunner 也不会 panic。
-func newSpeedLimitBucket(mbps float64) (bucket *ratelimit.Bucket) {
-	if mbps <= 0 || math.IsNaN(mbps) || math.IsInf(mbps, 0) || mbps > config.MaxTotalSpeedLimitMBps {
+func newSpeedLimitBucket(miBPerSec float64) (bucket *ratelimit.Bucket) {
+	if miBPerSec <= 0 || math.IsNaN(miBPerSec) || math.IsInf(miBPerSec, 0) || miBPerSec > config.MaxTotalSpeedLimitMiBS {
 		return nil
 	}
-	bps := mbps * 1024 * 1024
-	if math.IsInf(bps, 0) || bps > float64(math.MaxInt64/5) {
+	bytesPerSec := miBPerSec * 1024 * 1024
+	if math.IsInf(bytesPerSec, 0) || bytesPerSec > float64(math.MaxInt64/5) {
 		return nil
 	}
-	if bps < 1 {
-		bps = 1
+	if bytesPerSec < 1 {
+		bytesPerSec = 1
 	}
-	capBytes := max(int64(bps/5), 64*1024)
+	capBytes := max(int64(bytesPerSec/5), 64*1024)
 	defer func() {
 		if recover() != nil {
 			bucket = nil
 		}
 	}()
-	return ratelimit.NewBucketWithRate(bps, capBytes)
+	return ratelimit.NewBucketWithRate(bytesPerSec, capBytes)
 }
 
 // NewRunner 创建检测调度器
 func NewRunner(cfg *config.Config) *Runner {
 	proxyclient.SetupMihomo(cfg.Network.DNSServers, cfg.Network.EnableIPv6)
 
-	bucket := newSpeedLimitBucket(cfg.SpeedTest.TotalSpeedLimitMBps)
+	bucket := newSpeedLimitBucket(cfg.SpeedTest.TotalSpeedLimitMiBS)
 
 	baseConcurrent := max(cfg.Network.Concurrent, 1)
 	speedConcurrent := max(cfg.Network.SpeedConcurrent, 1)
@@ -706,25 +706,31 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
 		}
 
-		// 阶段 2：识别落地 IP 与国家/地区码
+		// 阶段 2：识别落地 IP 与国家/地区码；关闭时仍可用独立的延迟/连通探测判断存活。
 		geoStart := time.Now()
-		geoCtx, cancelGeo := budget.context(ctx)
-		ip, country := r.detectLandingGeo(geoCtx, pClient)
-		cancelGeo()
-		rep.LandingIP = ip
-		if country != "" {
-			rep.Region = country
+		var country string
+		if r.cfg.Network.SkipGeo {
+			addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, false, "已跳过（network.skip_geo / -no-geo）")
+		} else {
+			geoCtx, cancelGeo := budget.context(ctx)
+			ip, cc := r.detectLandingGeo(geoCtx, pClient)
+			cancelGeo()
+			country = cc
+			rep.LandingIP = ip
+			if country != "" {
+				rep.Region = country
+			}
+			if tr != nil {
+				attemptCountry = country
+			}
+			if country != "" || (!r.cfg.Latency.Enabled && ip != "") {
+				rep.Alive = true
+				rep.ErrorMsg = ""
+				rep.FailureKind = ""
+			}
+			budget.settle(time.Since(geoStart))
+			addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
 		}
-		if tr != nil {
-			attemptCountry = country
-		}
-		if country != "" || (!r.cfg.Latency.Enabled && ip != "") {
-			rep.Alive = true
-			rep.ErrorMsg = ""
-			rep.FailureKind = ""
-		}
-		budget.settle(time.Since(geoStart))
-		addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, country != "", fmt.Sprintf("ip=%s loc=%s", rep.LandingIP, rep.Region))
 		if budget.exhausted() {
 			if !rep.Alive {
 				rep.FailureKind = "budget"

@@ -63,6 +63,8 @@ go test -race ./... -count=1
 go vet ./...
 ```
 
+Arena 与 GitHub Actions 的扫描、复现、回归与人工 merge/release 门禁见 [`docs/arena-loop.md`](../docs/arena-loop.md)。
+
 ## 发布流程
 
 Windows 发布包由 GitHub Actions 的 **Node Checker Run**（勾选 `build_package`）生成：在 `src` 下运行 `go test ./...` 并交叉编译，然后把根目录的 `README.md`、`run.bat`、`config.yaml` 与 EXE 一起打成 `node-checker-windows.zip`，同时生成 `.sha256` 校验文件。产物只作为 Actions artifact 或 Release 附件提供，不提交到仓库。

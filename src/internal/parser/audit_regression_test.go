@@ -2,6 +2,7 @@ package parser
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
 )
 
@@ -75,6 +76,22 @@ func TestUnknownProtocolAndLegacyLineEndingsPreserveSlots(t *testing.T) {
 			entries[2].Name != "last" || entries[2].ParseError != "" || entries[2].RawConfig == nil {
 			t.Fatalf("sep=%q unexpected entries: %+v", sep, entries)
 		}
+	}
+}
+
+func TestBareHostCredentialsDoNotBecomePublicNodeFields(t *testing.T) {
+	input := "example.com:443\nFAKE_USER@node.example:8443\nuser:FAKE_PASSWORD@other.example:9443\nunknownproxy://example.net#vless://FAKE_LINK@hidden.example:443"
+	entries, err := ParseContentOrderPreserving([]byte(input), "test", false, nil)
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("entries=%+v err=%v", entries, err)
+	}
+	for i, endpoint := range []string{"example.com:443", "node.example:8443", "other.example:9443"} {
+		if entries[i].Name != endpoint || entries[i].Server != endpoint || entries[i].ParseError == "" {
+			t.Fatalf("entry %d: %+v", i, entries[i])
+		}
+	}
+	if strings.Contains(entries[3].Name, "FAKE") || strings.Contains(entries[3].Server, "FAKE") || entries[3].ParseError == "" {
+		t.Fatalf("unknown link exposed credentials: %+v", entries[3])
 	}
 }
 

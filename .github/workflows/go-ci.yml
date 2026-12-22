@@ -1,5 +1,5 @@
 name: Go CI
-run-name: ${{ inputs.dispatch_id && format('REMOTE_EXEC {0}', inputs.dispatch_id) || github.workflow }}
+run-name: ${{ inputs.arena_report && inputs.dispatch_id && format('ARENA_TASK {0}', inputs.dispatch_id) || inputs.dispatch_id && format('REMOTE_EXEC {0}', inputs.dispatch_id) || github.workflow }}
 
 on:
   workflow_dispatch:
@@ -14,6 +14,19 @@ on:
         type: string
       artifact_paths:
         description: "可选：需要回传的产物路径，逗号分隔（相对仓库根）"
+        required: false
+        type: string
+      arena_report:
+        description: "Arena 任务模式：通过脱敏 GitHub Check 回传，不创建 Issue"
+        required: false
+        type: boolean
+        default: false
+      arena_task:
+        description: "Arena 要复现/验证的问题描述（不能含 token、密码、API key）"
+        required: false
+        type: string
+      arena_expected:
+        description: "Arena 期望看到的验证结果（不能含凭据）"
         required: false
         type: string
   push:
@@ -33,7 +46,7 @@ on:
       - '.github/workflows/go-ci.yml'
       - '.github/workflows/node-checker-run.yml'
 
-# 最小权限：顶层只读；仅 test 任务需要向失败报告创建 issue 时，在任务级授予 issues: write
+# 最小权限：顶层只读；失败 Issue 与 Arena Check 分别在对应任务级授予 issues/checks 写权限
 permissions:
   contents: read
 
@@ -42,8 +55,8 @@ jobs:
   # 不必等整套 gofmt→build→test→race（约 5 分钟）跑完才知道编译不过。
   # 失败时同样写入 ci-build.txt，保持后续失败汇总步骤的输入格式不变。
   compile:
-    # 填了 extra_command 时只跑远程执行 job，跳过常规 CI
-    if: ${{ !inputs.extra_command }}
+    # 填了 extra_command 或 Arena 模式时只跑远程执行 job，跳过常规 CI
+    if: ${{ !inputs.extra_command && !inputs.arena_report }}
     runs-on: ubuntu-latest
     # 需要 issues: write 才能把编译错误写成可追溯的 issue（与 test job 一致）
     permissions:
@@ -92,7 +105,7 @@ jobs:
           fi
 
   python-tests:
-    if: ${{ !inputs.extra_command }}
+    if: ${{ !inputs.extra_command && !inputs.arena_report }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -103,7 +116,7 @@ jobs:
 
   test:
     needs: compile
-    if: ${{ !inputs.extra_command }}
+    if: ${{ !inputs.extra_command && !inputs.arena_report }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -187,7 +200,7 @@ jobs:
           fi
 
   windows-exporter:
-    if: ${{ !inputs.extra_command }}
+    if: ${{ !inputs.extra_command && !inputs.arena_report }}
     runs-on: windows-latest
     permissions:
       contents: read
@@ -205,16 +218,16 @@ jobs:
         run: go test ./internal/exporter ./internal/validate ./internal/debuglog -count=1
 
   # ---- 远程执行：把 Actions 当作沙箱外的计算环境 ----
-  # 本沙箱没有 Go 工具链，且 Actions 的日志/产物下载域名不可达；
-  # 但 issue 正文可以读回，因此把命令输出写进 issue，由 scripts/remote.py 取回。
+  # 旧 remote.py 模式仍可用 Issue；Arena 任务模式使用脱敏 Check，不创建 Issue。
   # 放在已注册的 go-ci.yml 里（分支上新建的 workflow 无法 dispatch）。
   remote:
-    if: ${{ inputs.extra_command != '' }}
+    if: ${{ inputs.extra_command != '' || inputs.arena_report }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
       issues: write
+      checks: write
     defaults:
       run:
         shell: bash
@@ -237,17 +250,27 @@ jobs:
 
       - name: Run command
         id: run
+        working-directory: .
         env:
           CMD: ${{ inputs.extra_command }}
+          ARENA_REPORT: ${{ inputs.arena_report }}
+          ARENA_TASK: ${{ inputs.arena_task }}
+          ARENA_EXPECTED: ${{ inputs.arena_expected }}
+          ARENA_TASK_ID: ${{ inputs.dispatch_id }}
         run: |
           set +e
-          timeout 50m bash -c "$CMD" > "$RUNNER_TEMP/out.txt" 2>&1
+          if [ "$ARENA_REPORT" = "true" ]; then
+            timeout 50m python3 scripts/arena_loop.py task-exec > "$RUNNER_TEMP/out.txt" 2>&1
+          else
+            cd src
+            timeout 50m bash -c "$CMD" > "$RUNNER_TEMP/out.txt" 2>&1
+          fi
           status=$?
           echo "exit_code=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
 
       - name: Collect artifacts
-        if: ${{ always() && inputs.artifact_paths != '' }}
+        if: ${{ always() && inputs.artifact_paths != '' && !inputs.arena_report }}
         working-directory: .
         env:
           PATHS: ${{ inputs.artifact_paths }}
@@ -276,7 +299,7 @@ jobs:
           done
 
       - name: Publish result to issue
-        if: always()
+        if: ${{ always() && !inputs.arena_report }}
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
@@ -308,3 +331,18 @@ jobs:
             true
           } > "$RUNNER_TEMP/body.md"
           gh issue create --title "REMOTE_EXEC_RESULT $RUN_ID" --body-file "$RUNNER_TEMP/body.md"
+
+      - name: Report Arena verification task
+        if: ${{ always() && inputs.arena_report }}
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARENA_TASK: ${{ inputs.arena_task }}
+          ARENA_EXPECTED: ${{ inputs.arena_expected }}
+          ARENA_COMMAND: ${{ inputs.extra_command }}
+          ARENA_TASK_ID: ${{ inputs.dispatch_id }}
+          ARENA_RUN_OUTCOME: ${{ steps.run.outcome }}
+          ARENA_EXIT_CODE: ${{ steps.run.outputs.exit_code }}
+          ARENA_JOB_STATUS: ${{ job.status }}
+        run: |
+          python3 scripts/arena_loop.py task-report --log "$RUNNER_TEMP/out.txt" --output "$RUNNER_TEMP/arena-task-evidence.json" --publish-check
