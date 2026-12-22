@@ -3,6 +3,7 @@ import io
 import json
 import unittest
 from unittest import mock
+import urllib.error
 import zipfile
 
 import analyze_artifact as artifact
@@ -85,6 +86,15 @@ class ArtifactAnalysisTest(unittest.TestCase):
         with mock.patch.object(artifact, "api_get", return_value=json.dumps({"artifacts": []}).encode()), \
              self.assertRaises(artifact.ArtifactError):
             artifact.fetch_artifact("owner/repo", "42")
+
+    def test_redirect_does_not_forward_github_headers(self):
+        redirect = urllib.error.HTTPError("https://api.github.com/test", 302, "redirect", {"Location": "https://production.blob.core.windows.net/actions-results/file.zip?sig=private"}, None)
+        with mock.patch.object(artifact, "read_response", side_effect=[redirect, b"zip"]) as read:
+            self.assertEqual(artifact.api_get("https://api.github.com/test"), b"zip")
+        storage = read.call_args.args[0]
+        self.assertEqual(storage.get_header("User-agent"), "nodechecker-arena")
+        self.assertIsNone(storage.get_header("Accept"))
+        self.assertIsNone(storage.get_header("X-github-api-version"))
 
     def test_invalid_run_and_non_github_url_rejected(self):
         for value in ("0", "-1", "abc", "42;echo"):

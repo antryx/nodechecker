@@ -69,6 +69,36 @@ def repo_slug():
     return value
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def read_response(request, limit, stage, opener=None, keep_redirect=False):
+    try:
+        with (opener.open(request, timeout=45) if opener else urllib.request.urlopen(request, timeout=45)) as response:
+            length = response.headers.get("Content-Length")
+            if length and length.isdigit() and int(length) > limit:
+                raise ArtifactError("产物超过安全大小上限")
+            chunks = []
+            size = 0
+            while True:
+                chunk = response.read(min(65536, limit + 1 - size))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+                if size > limit:
+                    raise ArtifactError("产物超过安全大小上限")
+            return b"".join(chunks)
+    except urllib.error.HTTPError as exc:
+        if keep_redirect and 300 <= exc.code < 400:
+            raise
+        raise ArtifactError(f"{stage} HTTP {exc.code}") from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ArtifactError(f"{stage} 网络读取失败") from None
+
+
 def api_get(url, limit=MAX_ARCHIVE):
     if urlsplit_host(url) != "api.github.com":
         raise ArtifactError("仅允许 GitHub API 地址")
@@ -76,19 +106,19 @@ def api_get(url, limit=MAX_ARCHIVE):
         "Accept": "application/vnd.github+json", "User-Agent": "nodechecker-arena",
         "X-GitHub-Api-Version": "2022-11-28",
     })
+    opener = urllib.request.build_opener(NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=45) as response:
-            length = response.headers.get("Content-Length")
-            if length and length.isdigit() and int(length) > limit:
-                raise ArtifactError("产物超过安全大小上限")
-            data = response.read(limit + 1)
+        return read_response(req, limit, "GitHub API", opener, keep_redirect=True)
     except urllib.error.HTTPError as exc:
-        raise ArtifactError(f"GitHub API HTTP {exc.code}") from None
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise ArtifactError("GitHub API 网络读取失败") from None
-    if len(data) > limit:
-        raise ArtifactError("产物超过安全大小上限")
-    return data
+        location = exc.headers.get("Location", "")
+        host = urlsplit_host(location)
+        if (not location.startswith("https://") or not host
+                or not (host.endswith(".blob.core.windows.net") or host == "results-receiver.actions.githubusercontent.com")):
+            raise ArtifactError(f"GitHub API HTTP {exc.code}") from None
+        # The public API returns a signed storage URL. Do not forward GitHub-specific
+        # headers to that different host; they are unnecessary and can break signing.
+        storage = urllib.request.Request(location, headers={"User-Agent": "nodechecker-arena"})
+        return read_response(storage, limit, "产物存储")
 
 
 def urlsplit_host(url):
