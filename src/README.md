@@ -47,9 +47,9 @@ set GOARCH=amd64
 go build -trimpath -ldflags="-s -w" -o release\node-checker-windows-amd64.exe .
 ```
 
-`build.bat` 编译完成后会把仓库根目录的 `README.md`、`run.bat`、`config.yaml` 一并复制到 `release\`，所以 `release\` 可以直接双击 `run.bat` 运行，布局与 Release ZIP 完全一致。
+`build.bat` 编译完成后会把仓库根目录的 `README.md`、`run.bat`、`config.yaml` 和 `docs/config.md` 一并复制到 `release\`（文档保留 `docs\` 子目录），所以 `release\` 可以直接双击 `run.bat` 运行，布局与 Release ZIP 完全一致。
 
-> 根目录的 `README.md` / `run.bat` / `config.yaml` 是唯一真源（CI 打包也直接读取它们），`src` 下不再保留副本；`internal/config` 的测试会加载根目录 `config.yaml` 并核对它与代码内默认值一致。修改默认配置请只改根目录那一份。
+> 根目录的 `README.md` / `run.bat` / `config.yaml` 与 `docs/config.md` 是唯一真源（CI 打包也直接读取它们），`src` 下不再保留副本；`internal/config` 的测试会加载根目录 `config.yaml` 并核对它与代码内默认值一致。修改默认配置请只改根目录那一份。
 
 ## 测试与静态检查
 
@@ -67,4 +67,4 @@ Arena 与 GitHub Actions 的扫描、复现、回归与人工 merge/release 门�
 
 ## 发布流程
 
-Windows 发布包由 GitHub Actions 的 **Node Checker Run**（勾选 `build_package`）生成：在 `src` 下运行 `go test ./...` 并交叉编译，然后把根目录的 `README.md`、`run.bat`、`config.yaml` 与 EXE 一起打成 `node-checker-windows.zip`，同时生成 `.sha256` 校验文件。产物只作为 Actions artifact 或 Release 附件提供，不提交到仓库。
+Windows 发布包由 GitHub Actions 的 **Node Checker Run**（勾选 `build_package`）生成：在 `src` 下运行 `go test ./...` 并交叉编译，然后把根目录的 `README.md`、`run.bat`、`config.yaml`、`docs/config.md` 与 EXE 一起打成 `node-checker-windows.zip`，同时生成 `.sha256` 校验文件。产物只作为 Actions artifact 或 Release 附件提供，不提交到仓库。

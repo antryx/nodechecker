@@ -24,7 +24,7 @@
 每个输入来源会单独生成一份 `output\来源名_时间.csv`（默认不覆盖旧文件；解析后的节点槽位数与输出行数一致，顺序不变）。要放进子目录，直接改 `output.csv_file`，例如 `output/batch/{source}_{time}.csv`。
 同一物理行粘连的完整分享 URI 会分别保留，因此物理行数不一定等于节点数。相同配置（仅名字不同）的节点会复用同一次检测结果、不重复拨号，但仍逐行保留；因此“输出行数 1:1”不等于“每行独立拨号”。
 
-> ECH 的 `domain+DoH` / 纯 DoH resolver 在当前 Mihomo v1.19.34 中不可表达，会保留该节点槽位并标为 `Unsupported format` 解析失败，不会静默回退到系统 DNS；静态 Base64 ECH ConfigList 仍可使用。
+> ECH 的 `domain+DoH` / 纯 DoH resolver 在当前 Mihomo v1.19.35 中不可表达，会保留该节点槽位并标为 `Unsupported format` 解析失败，不会静默回退到系统 DNS；静态 Base64 ECH ConfigList 仍可使用。
 
 默认会测 **10 项**（CSV 共 **16 列**）：
 

@@ -44,7 +44,7 @@ python3 scripts/arena_loop.py task-status --run-id 123456789
 
 - 默认只验证干净且已推送的当前分支，避免把远程旧代码误当成本地修改。
 - `--remote-only` 可明确只跑远程分支基线；即使本地有未提交改动也能做远程复现，但结果会标注“仅远程基线”，不能证明本地补丁。远程分支必须已包含本任务入口；尚未推送的新工作流不能用来验证当前工作区。
-- 任务命令限制为 `go test/vet/build/mod verify`、`python3 -m unittest`、`git diff --check`、`gofmt -l`；不允许 shell 串联、重定向、命令替换、`-exec`/`-toolexec`/`-vettool`/`-overlay` 注入或凭据参数。Arena 模式直接执行已校验的参数，不经过 shell；Go 命令在 `src/` 执行，其余命令在仓库根目录执行。
+- 任务命令限制为 `go test/vet/build/mod verify`、`python3 -m unittest`、`python3 scripts/analyze_artifact.py --run-id <正整数>`、`git diff --check`、`gofmt -l`；不允许 shell 串联、重定向、命令替换、`-exec`/`-toolexec`/`-vettool`/`-overlay` 注入或凭据参数。Arena 模式直接执行已校验的参数，不经过 shell；Go 命令在 `src/` 执行，其余命令在仓库根目录执行。
 - 问题描述、命令和输出都会脱敏；token、API key、密码、UUID、私钥不能写进公开 workflow input。节点 IP、协议等普通信息不受此限制。
 - `task` 默认等待最多 60 分钟；超时后可用 `task-status --run-id` 继续取同一任务的 Check。不要反复手工轮询或把整份 Actions 日志贴进 Arena；先看 Check，只有失败或证据不足才取关键片段。
 
@@ -76,9 +76,18 @@ Check 不包含节点名、入口地址、订阅 URL、凭据或原始日志；�
 
 CSV、`checker.log` 仍按原工作流上传为 artifact；公开仓库的 artifact 可被仓库读者访问。公开与私人订阅使用同一脱敏规则；CSV 会隐藏嵌在名称等文本中的常见凭据，但保留节点协议、入口地址和落地 IP。安全 Check 通过 `api.github.com` 回读；它不创建 Issue，也不调用旧的 `scripts/remote.py` Issue 回传。旧的 Go CI 失败 Issue 逻辑未改，本工具不会触发它。
 
-当前节点 Check 只回传上述汇总，不读取或校验 CSV 表头、逐行内容或 artifact SHA256；CSV 份数或 artifact 上传成功不能代替导出正确性。需要宣称“订阅已跑通并正确导出”时，Actions 应另行校验表头、行数、必要的脱敏与产物标识，并回传简短结果；Arena 不需要读取完整 CSV。
+当前节点 Check 只回传上述汇总，不读取或校验 CSV 表头、逐行内容或 artifact SHA256；CSV 份数或 artifact 上传成功不能代替导出正确性。需要核验时，可在 Actions 远程任务中运行 `python3 scripts/analyze_artifact.py --run-id <正整数>`：它读取 `node-checker-result` 产物，只回传脱敏的表头、行数、BOM、行宽及汇总统计，并与安全证据对账；Arena 不需要读取完整 CSV。它不校验产物 SHA256；如需校验完整性，应另行核对 SHA256。
 
-可读取指定运行：
+在 Actions 中分析指定运行（替换为实际 run ID）：
+
+```bash
+python3 scripts/arena_loop.py task \
+  --problem "校验节点 CSV 导出" \
+  --command "python3 scripts/analyze_artifact.py --run-id 123456789" \
+  --expected "表头、行数、BOM、行宽与安全证据一致"
+```
+
+可读取指定运行的安全 Check：
 
 ```bash
 python3 scripts/arena_loop.py status --run-id 50938639873
