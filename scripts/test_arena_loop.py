@@ -245,6 +245,12 @@ class LoopGateTest(unittest.TestCase):
 
 
 class TaskBridgeTest(unittest.TestCase):
+    def test_documentation_lists_artifact_analysis_task(self):
+        guide = (ROOT / "docs/arena-loop.md").read_text(encoding="utf-8")
+        self.assertIn("python3 scripts/analyze_artifact.py --run-id <正整数>", guide)
+        self.assertIn('--command "python3 scripts/analyze_artifact.py --run-id 123456789"', guide)
+        self.assertIn("不校验产物 SHA256", guide)
+
     def test_safe_commands_and_problem_text(self):
         for command in ("go test ./internal/parser -run 'TestA|TestB' -count=1", "go vet ./...", "go mod verify",
                         "python3 -m unittest discover -s scripts -p 'test_*.py'", "git diff --check", "gofmt -l .",

@@ -489,7 +489,7 @@ func patchMihomoNodesFromLinks(nodes []map[string]any, links []string) {
 	}
 }
 
-const unsupportedECHResolverMessage = "不支持的 ECH resolver（Unsupported format）：Mihomo v1.19.34 不支持自定义 DoH resolver，请改为静态 Base64 ECH ConfigList"
+const unsupportedECHResolverMessage = "不支持的 ECH resolver（Unsupported format）：Mihomo v1.19.35 不支持自定义 DoH resolver，请改为静态 Base64 ECH ConfigList"
 
 // parseECHParam 将 URI 的 ech= 或 Xray echConfigList 转换为 Mihomo 的 ech-opts。
 // 不支持的 resolver 返回 nil；生产路径应使用 parseECHParamChecked，避免静默降级为系统 DNS。
@@ -556,7 +556,7 @@ func setECHOptions(node map[string]any, raw string) {
 // 已在 parseSingleURIOrderPreserving 前检查，但 Clash/Xray/Sing-Box 等结构化
 // 输入也可能直接携带 ech-opts/echOpts；递归检查可以覆盖 XHTTP download-settings
 // 等嵌套位置，避免 Mihomo 忽略 doh-url 等字段后静默改用系统 DNS。
-// Mihomo v1.19.34 的 ECHOptions 只接受这三个字段。
+// Mihomo v1.19.35 的 ECHOptions 只接受这三个字段。
 func echOptionsMapParseError(value any) error {
 	return findUnsupportedECHOptions(value, 0)
 }

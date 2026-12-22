@@ -5,6 +5,7 @@ import tempfile
 import textwrap
 import subprocess
 import unittest
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -27,6 +28,39 @@ class WorkflowSafetyTest(unittest.TestCase):
         self.assertRegex(text, r"(?s)- name: Compile and vet\s+working-directory: src\s+shell: bash -eo pipefail \{0\}")
         result = subprocess.run(["bash", "-eo", "pipefail", "-c", "false | cat; true | cat"], check=False)
         self.assertNotEqual(result.returncode, 0)
+
+    def test_release_package_includes_config_documentation(self):
+        workflow = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
+        step = workflow.split("      - name: Package tracked source and verify contents\n", 1)[1]
+        script = textwrap.dedent(step.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+        expected = {"README.md", "run.bat", "config.yaml", "docs/config.md", "node-checker-windows-amd64.exe"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for name in expected - {"node-checker-windows-amd64.exe"}:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((ROOT / name).read_bytes())
+            runner = root / "runner"
+            runner.mkdir()
+            (runner / "node-checker-windows-amd64.exe").write_bytes(b"test executable")
+            result = subprocess.run(["python3", "-c", script], cwd=root,
+                                    env={**os.environ, "RUNNER_TEMP": str(runner)},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with zipfile.ZipFile(root / "node-checker-windows.zip") as archive:
+                self.assertEqual(set(archive.namelist()), {"node-checker/" + name for name in expected})
+                self.assertEqual(archive.read("node-checker/docs/config.md"), (ROOT / "docs/config.md").read_bytes())
+                self.assertIn("](docs/config.md)", archive.read("node-checker/README.md").decode("utf-8"))
+
+    def test_windows_build_copies_config_documentation(self):
+        raw = (ROOT / "src/build.bat").read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertGreater(raw.count(b"\r\n"), 0)
+        self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))
+        text = raw.decode("utf-8")
+        self.assertIn('if not exist "..\\docs\\config.md" (', text)
+        self.assertIn('if not exist "release\\docs" mkdir "release\\docs"', text)
+        self.assertIn('copy /Y "..\\docs\\config.md" "release\\docs\\" >nul', text)
 
     def test_issue_aggregation_skips_malformed_trace_shapes(self):
         text = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
