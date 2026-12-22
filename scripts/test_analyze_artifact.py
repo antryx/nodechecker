@@ -1,3 +1,4 @@
+import base64
 import csv
 import io
 import json
@@ -89,12 +90,27 @@ class ArtifactAnalysisTest(unittest.TestCase):
 
     def test_redirect_does_not_forward_github_headers(self):
         redirect = urllib.error.HTTPError("https://api.github.com/test", 302, "redirect", {"Location": "https://production.blob.core.windows.net/actions-results/file.zip?sig=private"}, None)
-        with mock.patch.object(artifact, "read_response", side_effect=[redirect, b"zip"]) as read:
+        with mock.patch.object(artifact, "github_token", return_value="fake-token"), \
+             mock.patch.object(artifact, "read_response", side_effect=[redirect, b"zip"]) as read:
             self.assertEqual(artifact.api_get("https://api.github.com/test"), b"zip")
+        api = read.call_args_list[0].args[0]
+        self.assertEqual(api.get_header("Authorization"), "Bearer fake-token")
         storage = read.call_args.args[0]
         self.assertEqual(storage.get_header("User-agent"), "nodechecker-arena")
         self.assertIsNone(storage.get_header("Accept"))
         self.assertIsNone(storage.get_header("X-github-api-version"))
+        self.assertIsNone(storage.get_header("Authorization"))
+
+    def test_checkout_token_is_read_only_in_actions(self):
+        encoded = base64.b64encode(b"x-access-token:fake-token").decode()
+        result = type("Result", (), {"returncode": 0, "stdout": "AUTHORIZATION: basic " + encoded})()
+        with mock.patch.dict(artifact.os.environ, {"GITHUB_ACTIONS": "true"}, clear=True), \
+             mock.patch.object(artifact.subprocess, "run", return_value=result):
+            self.assertEqual(artifact.github_token(), "fake-token")
+        with mock.patch.dict(artifact.os.environ, {}, clear=True), \
+             mock.patch.object(artifact.subprocess, "run") as run:
+            self.assertIsNone(artifact.github_token())
+        run.assert_not_called()
 
     def test_invalid_run_and_non_github_url_rejected(self):
         for value in ("0", "-1", "abc", "42;echo"):

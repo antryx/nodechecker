@@ -2,6 +2,7 @@
 """Read a public node-checker artifact and emit aggregate-only CSV evidence."""
 
 import argparse
+import base64
 import csv
 import io
 import json
@@ -69,6 +70,27 @@ def repo_slug():
     return value
 
 
+def github_token():
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        return token
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return None
+    # actions/checkout persists the job token in Git's extraheader. Read it only
+    # in memory on Actions; never print it or forward it to artifact storage.
+    try:
+        result = subprocess.run(["git", "config", "--get", "http.https://github.com/.extraheader"],
+                                capture_output=True, text=True, check=False)
+        match = re.fullmatch(r"(?i)authorization:\s*basic\s+([A-Za-z0-9+/=]+)\s*", result.stdout.strip())
+        if result.returncode == 0 and match:
+            decoded = base64.b64decode(match.group(1), validate=True).decode()
+            if ":" in decoded:
+                return decoded.split(":", 1)[1] or None
+    except (OSError, ValueError, UnicodeDecodeError):
+        pass
+    return None
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -102,19 +124,22 @@ def read_response(request, limit, stage, opener=None, keep_redirect=False):
 def api_get(url, limit=MAX_ARCHIVE):
     if urlsplit_host(url) != "api.github.com":
         raise ArtifactError("仅允许 GitHub API 地址")
-    req = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json", "User-Agent": "nodechecker-arena",
-        "X-GitHub-Api-Version": "2022-11-28",
-    })
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "nodechecker-arena",
+               "X-GitHub-Api-Version": "2022-11-28"}
+    token = github_token()
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(url, headers=headers)
     opener = urllib.request.build_opener(NoRedirect)
+    stage = "GitHub 产物列表" if "/runs/" in url else "GitHub 产物下载" if "/artifacts/" in url else "GitHub API"
     try:
-        return read_response(req, limit, "GitHub API", opener, keep_redirect=True)
+        return read_response(req, limit, stage, opener, keep_redirect=True)
     except urllib.error.HTTPError as exc:
         location = exc.headers.get("Location", "")
         host = urlsplit_host(location)
         if (not location.startswith("https://") or not host
                 or not (host.endswith(".blob.core.windows.net") or host == "results-receiver.actions.githubusercontent.com")):
-            raise ArtifactError(f"GitHub API HTTP {exc.code}") from None
+            raise ArtifactError(f"{stage} HTTP {exc.code}") from None
         # The public API returns a signed storage URL. Do not forward GitHub-specific
         # headers to that different host; they are unnecessary and can break signing.
         storage = urllib.request.Request(location, headers={"User-Agent": "nodechecker-arena"})
