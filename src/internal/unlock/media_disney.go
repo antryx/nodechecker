@@ -799,7 +799,7 @@ func disneyRegisterPayload() []byte {
 				"deviceProfile":      "windows",
 				"attributes": map[string]any{
 					"browserName":            "chrome",
-					"browserVersion":         "133.0.0.0",
+					"browserVersion":         chromeVersion,
 					"manufacturer":           "microsoft",
 					"model":                  nil,
 					"operatingSystem":        "windows",

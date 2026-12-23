@@ -83,11 +83,6 @@ func (r *Result) OK() bool {
 	return e == 0
 }
 
-// Config 校验指定配置文件。
-func Config(path string) *Result {
-	return ConfigWith(path, nil)
-}
-
 // ConfigWith 校验指定配置文件，并在语义校验前应用运行时使用的命令行覆盖项。
 // applyOverrides 只应修改配置，不应发起网络请求或执行其他运行时副作用。
 func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {

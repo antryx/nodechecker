@@ -239,10 +239,6 @@ func ParseSources(cfg config.InputsConfig) ([]SourceGroup, []string) {
 	return groups, warnings
 }
 
-func loadFromRemoteURL(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error)) ([]NodeEntry, error) {
-	return loadFromRemoteURLStatus(subURL, cfg, fetcher, nil)
-}
-
 // loadFromRemoteURLStatus 为运行和在线校验共用相同的 UA/flag 回退策略。
 // status 中记录最后一次尝试的 HTTP 状态和响应字节数（成功时即成功的那次）。
 func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher func(string) ([]byte, error), status *ProbeResult) ([]NodeEntry, error) {
@@ -258,7 +254,7 @@ func loadFromRemoteURLStatus(subURL string, cfg config.InputsConfig, fetcher fun
 		cfg.SubUserAgent,
 		config.DefaultSubUserAgent, // 与默认 UA 相同则会在下方 seenUA 去重，无副作用
 		"v2rayN/7.16.2",
-		"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+		config.ChromeDesktopUA,
 	}
 
 	seenUA := make(map[string]bool)

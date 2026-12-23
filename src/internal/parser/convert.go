@@ -1369,23 +1369,6 @@ var knownBracketKVKeys = map[string]struct{}{
 	"reality-public-key": {}, "public-key": {}, "reality-short-id": {}, "short-id": {},
 }
 
-func isBracketKVKeyToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	c := s[0]
-	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
-		return false
-	}
-	for i := 1; i < len(s); i++ {
-		c = s[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return true
-}
-
 func isBracketKVArg(a string) bool {
 	k, _, ok := strings.Cut(a, "=")
 	if !ok {

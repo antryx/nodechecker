@@ -41,6 +41,9 @@ const (
 	msgIPv6Disabled = "IPv6 入口但 network.enable_ipv6=false，无法测试"
 )
 
+// probeUserAgent 是探测与下载请求的 UA，Chrome 版本与全仓指纹统一（config.ChromeVersion）。
+const probeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/" + config.ChromeVersion
+
 // FailureReason 是失败原因的稳定分类，由本包在归类错误的那一刻一次性确定；
 // 展示方（main 的「失败分布」）只做「枚举 → 标签」的映射，不再对中文文案做子串匹配。
 // 之前 main.deadReasonBucket 靠 strings.Contains("超时") 之类的顺序判断，文案重叠时谁先谁赢
@@ -1665,7 +1668,7 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 	if err != nil {
 		return probeOutcome{Err: "构造请求失败: " + err.Error()}
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0.0.0")
+	req.Header.Set("User-Agent", probeUserAgent)
 
 	// 对探测请求禁止重定向，避免登录或劫持页面的 200 被当作成功。
 	probeClient := *cli
@@ -2234,7 +2237,7 @@ func (r *Runner) tryDownloadStreamsDetailed(
 			if err != nil {
 				return
 			}
-			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/133.0.0.0")
+			req.Header.Set("User-Agent", probeUserAgent)
 			req.Header.Set("Accept-Encoding", "identity")
 
 			resp, err := cli.Do(req)
