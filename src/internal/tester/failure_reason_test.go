@@ -22,6 +22,17 @@ func TestClassifyRequestErrorReturnsStableReason(t *testing.T) {
 		{"dns", errors.New("dns resolve failed: couldn't find ip"), ReasonDNS},
 		{"tls", errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority"), ReasonTLS},
 		{"quic", errors.New("quic: no recent network activity"), ReasonQUIC},
+		// 真实 QUIC 栈的空闲超时文案带 timeout 字样（quic-go 的
+		// "timeout: no recent network activity"），不能被通用超时判断抢走。
+		{"quic_idle_timeout", errors.New("timeout: no recent network activity"), ReasonQUIC},
+		{"quic_deadline_exceeded", errors.New("quic: dial: context deadline exceeded"), ReasonQUIC},
+		{
+			"quic_idle_timeout_wrapped",
+			&url.Error{Op: "Get", URL: "https://cp.cloudflare.com/generate_204", Err: errors.New("timeout: no recent network activity")},
+			ReasonQUIC,
+		},
+		// 不带超时字样的 QUIC 证书错误仍应归 TLS（见 TestAuditQUICCertificateFailureClassification）。
+		{"quic_cert", errors.New("CRYPTO_ERROR 0x12a certificate fingerprints do not match"), ReasonTLS},
 		{"closed", errors.New("unexpected EOF"), ReasonClosed},
 		{"auth407", errors.New("proxy CONNECT aborted: 407 Proxy Authentication Required"), ReasonAuth},
 		{"other", errors.New("some unrelated failure"), ReasonOther},
