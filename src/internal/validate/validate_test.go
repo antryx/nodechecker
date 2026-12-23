@@ -19,6 +19,13 @@ func writeTemp(t *testing.T, content string) string {
 	return p
 }
 
+// validateConfigFile 读取并校验指定配置文件，与原来的单参数 Config 入口等价；
+// 生产代码统一走 ConfigWith（见 main.go 的 -validate），Config 无生产调用者已删除，
+// 测试经本 helper 保持同一加载与校验路径。
+func validateConfigFile(path string) *Result {
+	return ConfigWith(path, nil)
+}
+
 func findIssue(issues []Issue, field string) *Issue {
 	for i := range issues {
 		if strings.Contains(issues[i].Field, field) {
@@ -65,7 +72,7 @@ advanced:
   logs:
     enabled: false
 `)
-	res := Config(path)
+	res := validateConfigFile(path)
 	if !res.OK() {
 		t.Fatalf("expected healthy config, got errors: %+v", res.Issues)
 	}
@@ -120,7 +127,7 @@ advanced:
     dir: "bad*dir"
   debug_log_max_per_node: 5000
 `)
-	res := Config(path)
+	res := validateConfigFile(path)
 	if res.OK() {
 		t.Fatalf("expected errors, got none: %+v", res.Issues)
 	}
@@ -174,7 +181,7 @@ func TestValidateUnknownField(t *testing.T) {
 inputs:
   subscription: ["https://example.com/sub"]
 `)
-	res := Config(path)
+	res := validateConfigFile(path)
 	if res.OK() {
 		t.Fatalf("拼写错误的字段应报错, got %+v", res.Issues)
 	}
@@ -184,7 +191,7 @@ inputs:
 }
 
 func TestValidateMissingFile(t *testing.T) {
-	res := Config(filepath.Join(t.TempDir(), "nope.yaml"))
+	res := validateConfigFile(filepath.Join(t.TempDir(), "nope.yaml"))
 	if res.OK() {
 		t.Fatal("missing config file should be an error")
 	}
@@ -214,7 +221,7 @@ func TestRemovedConfigFieldsAreRejected(t *testing.T) {
 	}
 	for field, content := range cases {
 		t.Run(field, func(t *testing.T) {
-			res := Config(writeTemp(t, content))
+			res := validateConfigFile(writeTemp(t, content))
 			if res.OK() {
 				t.Fatalf("removed option %s should be rejected", field)
 			}
@@ -244,7 +251,7 @@ output:
 	}
 
 	// ping_count=10 → 必须报「采样次数偏少」
-	res := Config(writeTemp(t, body(10)))
+	res := validateConfigFile(writeTemp(t, body(10)))
 	is := findIssue(res.Issues, "latency.ping_count")
 	if is == nil {
 		t.Fatalf("ping_count=10 应报 P95 样本不足，实际无相关 issue：%+v", res.Issues)
@@ -257,7 +264,7 @@ output:
 	}
 
 	// ping_count=30 → 不应再报任何 ping_count 问题
-	res = Config(writeTemp(t, body(30)))
+	res = validateConfigFile(writeTemp(t, body(30)))
 	if is := findIssue(res.Issues, "latency.ping_count"); is != nil {
 		t.Errorf("ping_count=30 不应报问题，got %s: %s", is.Level, is.Problem)
 	}
@@ -267,7 +274,7 @@ func TestEmptyYAMLNotSyntaxErrorAndNoValidationDirectoryCreation(t *testing.T) {
 	if e := os.WriteFile(p, []byte("# empty\n"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	for _, issue := range Config(p).Issues {
+	for _, issue := range validateConfigFile(p).Issues {
 		if issue.Field == "config" && strings.Contains(issue.Problem, "YAML 语法") {
 			t.Fatalf("empty YAML marked syntax error: %+v", issue)
 		}
@@ -314,7 +321,7 @@ advanced:
     enabled: true
     max_attempts: 5
 `)
-	r := Config(p)
+	r := validateConfigFile(p)
 	space, ping, retry := 0, 0, 0
 	for _, i := range r.Issues {
 		if strings.Contains(i.Problem, "订阅链接包含空格") {
@@ -351,7 +358,7 @@ unlock:
     - "ip_native"
     - "ip_natve"
 `)
-	res := Config(path)
+	res := validateConfigFile(path)
 	want := "解锁检测：开启（实际生效 1 项）"
 	var found bool
 	for _, line := range res.Summary {
@@ -431,7 +438,7 @@ func TestValidateUnknownIPCoverageSwitch(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			res := Config(path)
+			res := validateConfigFile(path)
 			unknown := 0
 			for _, issue := range res.Issues {
 				if issue.Field == "config" && issue.Level == LevelError && strings.Contains(issue.Problem, "field show_ip_coverage not found") {
@@ -462,7 +469,7 @@ func TestValidateSpeedLimitCanonicalField(t *testing.T) {
 		{"merged old field", "speedtest:\n  <<: &old {total_speed_limit_mbps: 8}\n", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := Config(writeTemp(t, tc.yaml))
+			res := validateConfigFile(writeTemp(t, tc.yaml))
 			var unknown bool
 			for _, is := range res.Issues {
 				if is.Field == "config" && is.Level == LevelError && strings.Contains(is.Problem, "field total_speed_limit_mbps not found") {
@@ -482,7 +489,7 @@ func TestValidateSpeedLimitCanonicalField(t *testing.T) {
 func TestValidateRemovedSplitSubdirIsUnknown(t *testing.T) {
 	for _, value := range []string{`""`, `"batch"`, `"../../escaped"`, `null`, `[batch]`} {
 		path := writeTemp(t, "output:\n  csv_file: result.csv\n  split_subdir: "+value+"\n")
-		res := Config(path)
+		res := validateConfigFile(path)
 		if is := findIssue(res.Issues, "config"); is == nil || is.Level != LevelError || !strings.Contains(is.Problem, "field split_subdir not found") {
 			t.Fatalf("value=%q: unknown field error missing: %+v", value, res.Issues)
 		}
@@ -498,7 +505,7 @@ func TestValidateRemovedSplitSubdirIsUnknown(t *testing.T) {
 		"output:\n  csv_file: result.csv\n  split_subdir: batch\n  split_subdr: typo\n",
 		"output:\n  <<: &old {split_subdir: batch}\n  csv_file: result.csv\n",
 	} {
-		res := Config(writeTemp(t, yaml))
+		res := validateConfigFile(writeTemp(t, yaml))
 		is := findIssue(res.Issues, "config")
 		if res.OK() || is == nil || !strings.Contains(is.Problem, "split_subdir") {
 			t.Fatalf("unknown field (including YAML merges) must remain an error: %+v", res.Issues)
@@ -507,7 +514,7 @@ func TestValidateRemovedSplitSubdirIsUnknown(t *testing.T) {
 			t.Fatalf("unrelated typos must still be errors: %+v", res.Issues)
 		}
 	}
-	if res := Config(writeTemp(t, "output:\n  csv_file: result.csv\n")); findIssue(res.Issues, "output.split_subdir") != nil {
+	if res := validateConfigFile(writeTemp(t, "output:\n  csv_file: result.csv\n")); findIssue(res.Issues, "output.split_subdir") != nil {
 		t.Fatalf("current config should not report the removed key: %+v", res.Issues)
 	}
 }

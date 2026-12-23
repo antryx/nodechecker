@@ -244,7 +244,7 @@ func (rt *browserRoundTripper) dialUTLS(ctx context.Context, addr, host string) 
 		return nil, "", err
 	}
 	// 显式锁定版本，避免依赖升级时 HelloChrome_Auto 漂移导致 TLS 指纹与请求头不一致。
-	// 升级时需同步更新 registry.go defaultDesktopUA、core_ai.go Sec-Ch-Ua 及 media_disney.go browserVersion。
+	// 请求头侧版本统一在 config.ChromeMajorVersion，升级时与此处一起改。
 	uConn := utls.UClient(rawConn, &utls.Config{ServerName: host}, utls.HelloChrome_133)
 	if err := uConn.HandshakeContext(ctx); err != nil {
 		_ = rawConn.Close()

@@ -499,7 +499,7 @@ func chatGTPSessionErrorField(field string, raw json.RawMessage) bool {
 
 func chatGPTBrowserSecHeaders() map[string]string {
 	return map[string]string{
-		"Sec-Ch-Ua":          `"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"`,
+		"Sec-Ch-Ua":          defaultSecCHUA,
 		"Sec-Ch-Ua-Mobile":   "?0",
 		"Sec-Ch-Ua-Platform": `"Windows"`,
 	}
@@ -1885,7 +1885,7 @@ func detectClaudeWebWithTrace(ctx context.Context, env *SharedEnv) (Result, stri
 	})
 	headers := map[string]string{
 		"Accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-		"Sec-Ch-Ua":                 `"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"`,
+		"Sec-Ch-Ua":                 defaultSecCHUA,
 		"Sec-Ch-Ua-Mobile":          "?0",
 		"Sec-Ch-Ua-Platform":        `"Windows"`,
 		"Sec-Fetch-Dest":            "document",

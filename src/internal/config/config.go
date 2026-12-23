@@ -28,6 +28,15 @@ const (
 	DefaultCSVFile = "output/{source}_{time}.csv"
 )
 
+// ChromeMajorVersion / ChromeVersion / ChromeDesktopUA 是全仓统一的 Chrome 指纹版本。
+// unlock 的 TLS 侧锁定 utls.HelloChrome_133（见 unlock/tls_client.go），
+// 请求头版本升级时必须与 TLS 指纹同步，避免指纹与 UA 不一致被风控识别。
+const (
+	ChromeMajorVersion = "133"
+	ChromeVersion      = ChromeMajorVersion + ".0.0.0"
+	ChromeDesktopUA    = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + ChromeVersion + " Safari/537.36"
+)
+
 // Config 定义全局配置结构
 type Config struct {
 	Inputs    InputsConfig    `yaml:"inputs"`

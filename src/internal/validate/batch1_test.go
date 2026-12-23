@@ -39,7 +39,7 @@ inputs:
 network:
   node_timeout_sec: %d
 `, config.MaxNodeTimeoutSec+1))
-		res := Config(path)
+		res := validateConfigFile(path)
 		is := findIssue(res.Issues, "network.node_timeout_sec")
 		if is == nil || is.Level != LevelError {
 			t.Fatalf("expected LevelError for overflowing node_timeout_sec, got %+v", is)
@@ -52,7 +52,7 @@ inputs:
   subscriptions: ["https://example.com/sub"]
   sub_timeout_sec: %d
 `, config.MaxNodeTimeoutSec+1))
-		res := Config(path)
+		res := validateConfigFile(path)
 		is := findIssue(res.Issues, "inputs.sub_timeout_sec")
 		if is == nil || is.Level != LevelError {
 			t.Fatalf("expected LevelError for overflowing sub_timeout_sec, got %+v", is)
@@ -81,7 +81,7 @@ inputs:
 inputs:
   subscriptions: ["ftp://example.com/sub"]
 `)
-		res := Config(path)
+		res := validateConfigFile(path)
 		var found *Issue
 		for i := range res.Issues {
 			if res.Issues[i].Field == "inputs" {
@@ -150,7 +150,7 @@ inputs:
 
 	t.Run("CON17_tab_in_comment_no_warn", func(t *testing.T) {
 		path := writeTemp(t, "# comment\twith\ttab\ninputs:\n  manual_nodes: [\"vless://uuid@example.com:443?security=tls&sni=example.com#N1\"]\n")
-		res := Config(path)
+		res := validateConfigFile(path)
 		for _, is := range res.Issues {
 			if strings.Contains(is.Problem, "Tab") {
 				t.Fatalf("unexpected Tab warning for comment tab: %+v", is)

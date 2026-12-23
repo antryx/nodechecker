@@ -821,7 +821,13 @@ func isTransientNetError(err error) bool {
 	return false
 }
 
-const defaultDesktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+// defaultDesktopUA 与 chromeVersion / defaultSecCHUA 的版本统一来自
+// config.Chrome* 常量，须与 tls_client.go 的 utls.HelloChrome_133 一致。
+const defaultDesktopUA = config.ChromeDesktopUA
+
+const chromeVersion = config.ChromeVersion
+
+const defaultSecCHUA = `"Not(A:Brand";v="99", "Google Chrome";v="` + config.ChromeMajorVersion + `", "Chromium";v="` + config.ChromeMajorVersion + `"`
 
 // doRequestRead 发送 HTTP 请求并安全读取（自动解压 gzip/br 且限制最大读取字节数）
 func doRequestRead(

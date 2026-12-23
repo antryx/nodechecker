@@ -25,7 +25,7 @@ func TestUnlockDurationAndRetryBoundsAreRejected(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := Config(writeTemp(t, tc.yaml))
+			res := validateConfigFile(writeTemp(t, tc.yaml))
 			issue := findIssue(res.Issues, tc.field)
 			if issue == nil || issue.Level != LevelError {
 				t.Fatalf("expected LevelError for %s, got %+v (all issues: %+v)", tc.field, issue, res.Issues)

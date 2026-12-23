@@ -31,7 +31,7 @@ func TestFixedBaselineUnsafeRuntimeBoundsAreErrors(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.yaml), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			res := Config(path)
+			res := validateConfigFile(path)
 			if res.OK() {
 				t.Fatalf("unsafe config passed validation: %+v", res.Issues)
 			}

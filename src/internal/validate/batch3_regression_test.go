@@ -17,7 +17,7 @@ speedtest:
   streams: %d
 `, config.MaxSpeedDownloadMB+1, config.MaxSpeedTimeoutSec+1, config.MaxSpeedStreams+1))
 
-	res := Config(path)
+	res := validateConfigFile(path)
 	for _, field := range []string{"speedtest.download_mb", "speedtest.timeout_sec", "speedtest.streams"} {
 		is := findIssue(res.Issues, field)
 		if is == nil || is.Level != LevelError {
