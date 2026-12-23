@@ -17,7 +17,7 @@ import (
 const (
 	// MihomoVersion 内核版本：必须与 go.mod 中 github.com/metacubex/mihomo 的版本一致
 	//（TestMihomoVersionMatchesGoMod 校验）。-version 输出与默认订阅 UA 都从这里派生，避免多处手改漂移。
-	MihomoVersion = "v1.19.34"
+	MihomoVersion = "v1.19.35"
 	// DefaultSubUserAgent 拉取远程订阅的默认 User-Agent；parser 也会用它作为回退 UA 再试一次。
 	DefaultSubUserAgent = "clash.meta/" + MihomoVersion
 	// DefaultIPAPIURL ip-api.com 协议兼容端点（免费版仅明文 HTTP；付费 Pro 可换 HTTPS）。

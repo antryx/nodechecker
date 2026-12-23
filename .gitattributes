@@ -1,0 +1,2 @@
+# Windows batch files keep CRLF without treating the carriage return as trailing whitespace.
+*.bat whitespace=cr-at-eol
