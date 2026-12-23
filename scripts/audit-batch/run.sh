@@ -10,6 +10,7 @@ set -u -o pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
+# BASE_SHA 的默认值是一次性审计锚点；复用本脚本跑新一轮审计时请显式传入 BASE_SHA。
 BASE_SHA=${BASE_SHA:-6f65062148a45f243ea9fc50a773a5d7c6731dc8}
 TARGET_SHA=${TARGET_SHA:-${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD)}}
 TMPDIR_BATCH=$(mktemp -d "${TMPDIR:-/tmp}/nodechecker-audit-batch.XXXXXX")
