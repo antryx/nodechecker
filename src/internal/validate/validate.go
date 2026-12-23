@@ -397,17 +397,18 @@ func checkLatency(res *Result, cfg *config.Config) {
 	if !l.Enabled {
 		res.add(LevelInfo, "latency.enabled", "已关闭延迟检测，TTFB / P95 将无法反映真实情况", "除非只需解锁结果，否则建议开启")
 	}
-	if l.Enabled {
-		if l.PingCount > config.MaxLatencyPingCount {
-			res.add(LevelError, "latency.ping_count", fmt.Sprintf("采样次数超出安全上限（%d，最大 %d）", l.PingCount, config.MaxLatencyPingCount),
-				fmt.Sprintf("请设为 1~%d；30~50 次通常已足够", config.MaxLatencyPingCount))
-		} else if l.PingCount > 100 {
-			res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数过多（%d）", l.PingCount), "30~50 次已足够，再多只增加耗时")
-		}
-		if l.PingCount < 20 {
-			res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数偏少（%d）", l.PingCount),
-				"有效样本不足 20 个时不会显示 P95（导出为 -）；建议设 30")
-		}
+	// 安全上限必须无条件校验：运行时对超限 ping_count 是硬报错（见 main.go），
+	// 只在启用时报错会让「关闭延迟检测 + 超限」在 -validate 放行、正式运行时退出。
+	// 调优警告（过多/偏少）仍只在启用时给出（CON16）。
+	if l.PingCount > config.MaxLatencyPingCount {
+		res.add(LevelError, "latency.ping_count", fmt.Sprintf("采样次数超出安全上限（%d，最大 %d）", l.PingCount, config.MaxLatencyPingCount),
+			fmt.Sprintf("请设为 1~%d；30~50 次通常已足够", config.MaxLatencyPingCount))
+	} else if l.Enabled && l.PingCount > 100 {
+		res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数过多（%d）", l.PingCount), "30~50 次已足够，再多只增加耗时")
+	}
+	if l.Enabled && l.PingCount < 20 {
+		res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数偏少（%d）", l.PingCount),
+			"有效样本不足 20 个时不会显示 P95（导出为 -）；建议设 30")
 	}
 	if l.TimeoutMS > config.MaxLatencyTimeoutMS {
 		res.add(LevelError, "latency.timeout_ms", fmt.Sprintf("单次探测超时超出安全上限（%d ms，最大 %d）", l.TimeoutMS, config.MaxLatencyTimeoutMS),
@@ -489,6 +490,17 @@ func checkSpeed(res *Result, cfg *config.Config) {
 
 func checkUnlock(res *Result, cfg *config.Config) {
 	u := cfg.Unlock
+	// timeout_sec / retries 的安全上限必须无条件校验：运行时是硬报错（见 main.go），
+	// 只在启用时校验会让「关闭解锁检测 + 超限」在 -validate 放行、正式运行时退出。
+	// 平台清单校验与调优警告仍随 Enabled 门控。
+	if u.TimeoutSec > config.MaxNodeTimeoutSec {
+		res.add(LevelError, "unlock.timeout_sec", fmt.Sprintf("单平台超时超出 64 位时长上限（%d 秒）", u.TimeoutSec),
+			fmt.Sprintf("请不超过 %d 秒，避免 time.Duration 换算回绕", config.MaxNodeTimeoutSec))
+	}
+	if int64(u.Retries) > config.MaxUnlockRetries {
+		res.add(LevelError, "unlock.retries", fmt.Sprintf("重试次数超出安全退避范围（%d）", u.Retries),
+			fmt.Sprintf("请不超过 %d，避免重试计数或退避时间溢出", config.MaxUnlockRetries))
+	}
 	if !u.Enabled {
 		res.add(LevelInfo, "unlock.enabled", "已关闭解锁检测，CSV 中不会有任何流媒体/AI 列", "除非只关心带宽，否则建议开启")
 		return
@@ -527,14 +539,6 @@ func checkUnlock(res *Result, cfg *config.Config) {
 	}
 	if u.Concurrent > 16 {
 		res.add(LevelWarn, "unlock.concurrent", fmt.Sprintf("单节点内并发平台数过大（%d）", u.Concurrent), "过大会触发平台风控（尤其 ChatGPT），建议 4~8")
-	}
-	if u.TimeoutSec > config.MaxNodeTimeoutSec {
-		res.add(LevelError, "unlock.timeout_sec", fmt.Sprintf("单平台超时超出 64 位时长上限（%d 秒）", u.TimeoutSec),
-			fmt.Sprintf("请不超过 %d 秒，避免 time.Duration 换算回绕", config.MaxNodeTimeoutSec))
-	}
-	if int64(u.Retries) > config.MaxUnlockRetries {
-		res.add(LevelError, "unlock.retries", fmt.Sprintf("重试次数超出安全退避范围（%d）", u.Retries),
-			fmt.Sprintf("请不超过 %d，避免重试计数或退避时间溢出", config.MaxUnlockRetries))
 	}
 	if u.TimeoutSec > 25 {
 		res.add(LevelWarn, "unlock.timeout_sec", fmt.Sprintf("单平台超时过长（%d 秒）", u.TimeoutSec), "解锁检测是「短请求」，10 秒足够；过长只会让死节点拖慢整体")

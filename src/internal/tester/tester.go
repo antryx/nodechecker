@@ -1767,6 +1767,13 @@ func classifyRequestError(err error) (FailureReason, string) {
 	}
 	lower := strings.ToLower(stripHTTPURLs(target.Error()))
 	switch {
+	case (strings.Contains(lower, "quic") || strings.Contains(lower, "no recent network activity")) &&
+		(strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "timeout")):
+		// QUIC 栈的超时文案天然带 timeout/deadline（如 quic-go 的
+		// "timeout: no recent network activity"），必须赶在通用超时判断之前，
+		// 否则后面的 QUIC 分支不可达，QUIC 节点会被误报成普通连接超时。
+		// 不带超时字样的 QUIC 证书错误仍走后面的 TLS 判断。
+		return ReasonQUIC, "QUIC 连接失败或超时（可能 UDP 被阻断）"
 	case strings.Contains(lower, "context deadline exceeded"), strings.Contains(lower, "timeout"), strings.Contains(lower, "i/o timeout"):
 		return ReasonTimeout, "连接超时（可能端口被墙 / 节点不可达）"
 	case strings.Contains(lower, "connection refused"):
