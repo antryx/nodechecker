@@ -1,319 +1,208 @@
-# node-checker 全项目优化评审
+# node-checker 优化评审（实测校准版）
 
-- 评审日期：2026-12-29
-- 评审范围：`src/`（35 个非测试文件、23,262 行）、`scripts/`（2,876 行）、`.github/workflows/`（1,259 行）、`config.yaml`、`docs/`
-- 约束：**只做"同等功能"的优化**（性能 / 可维护性 / 可靠性 / 构建与测试效率），不新增任何用户可见功能、不改 CSV 口径、不改判定规则。
-- 方法：静态通读 + 全仓检索（函数长度、重复实现、错误忽略、测试形态、CI 结构）。本机没有 Go 工具链，**本轮没有改任何代码**；下文每条建议都标注了可在 Actions 上执行的定向验证命令（见 `docs/arena-loop.md`）。
+- 日期：2026-12-29
+- 上一版：同日早间的纯静态评审（已被本版取代）
+- 本轮实测环境：GitHub Actions `ubuntu-latest`（4 vCPU）、`go1.27.5 linux/amd64`、模块缓存命中
+- 实测手段：
+  1. `go-ci.yml` 的 `remote` 入口（`workflow_dispatch`）跑 3 次：矩阵 + 阶段分析、`go test`/`-race` 计时、`redact` 微基准；
+  2. `scripts/verify-matrix.sh` + `scripts/verify-matrix.yaml` 的 5 条**真实公开订阅**（v2free / shaoyouvip / cfmem / clashstair / jichangx），32 并发、单节点预算 60s、关闭测速；
+  3. 直接解析运行产物：218 份 node-traces（stage 耗时、kernel 日志、unlock 行）、5 份 CSV（23,788 个待脱敏字符串）。
+- 本轮没有改产品代码。实验用的临时 benchmark/测试文件在运行内创建并删除，未进仓库。
 
 ---
 
-## 1. 项目画像
+## 1. 一句话结论
 
-| 维度 | 现状 |
+真实跑完 218 个节点后，**原报告"性能有大量低垂果实"的判断要打折，"结构冗余"的判断要保持**，并且实测暴露了两个静态阅读看不见的问题：**矩阵脚本自己的统计口径是错的**、**多数单飞（singleflight）的等待通道永远不可能有等待者**。按"奥卡姆、非必要不增实体"，建议把方案从 13 项收缩到 6 项，其中 3 项是删代码。
+
+---
+
+## 2. 实测数据
+
+### 2.1 构建与测试
+
+| 项目 | 实测 |
 | --- | --- |
-| 生产代码 | 23,262 行 / 35 个文件 / 13 个包 |
-| 测试代码 | 23,587 行 / 157 个文件 / 589 个 `Test*` |
-| 生产代码最重的包 | `unlock` 8,588 行、`parser` 6,465 行、`tester` 2,409 行 |
-| 单文件最大 | `unlock/ip_quality.go` 2,640、`parser/loader.go` 2,365、`tester/tester.go` 2,409、`unlock/core_ai.go` 1,953、`unlock/media_disney.go` 1,837、`parser/convert.go` 1,778 |
-| 最长函数 | `buildIPProfileWithRetries` 516 行、`testSingleNodeAttempt` 455 行、`main()` 420 行、`convertSingBoxOutboundsAt` 418 行 |
-| 测试形态 | 76/157 个文件、237/589 个用例以 `batchN_*` / `pN_test` / `fixed_baseline_*` / `*_regression` 命名；36 处 `time.Sleep`；全仓仅 1 处 `t.Parallel()` |
-| CI | `go-ci.yml` 5 个 job：compile(vet) → test / python-tests / windows-exporter / remote；`go test` 与 `go test -race` 各跑一遍完整套件；无 `concurrency` 取消、无 lint job |
-| 依赖 | 直接依赖 11 个、间接 130+（Mihomo 全量）；`govulncheck` 每周复扫，无 Dependabot |
+| `go build ./...`（模块缓存命中） | 64.1s |
+| `go test ./... -count=1` | 119.9s（tester 46.0s、unlock 33.5s、parser 4.1s，其余 <0.4s） |
+| `go test -race ./... -count=1` | 153.6s（tester 47.4s、unlock 42.5s） |
+| race 相对 plain 的增量 | +33.7s（race 同样执行全部用例） |
 
-**结论三句话**
+### 2.2 真实订阅矩阵（5 条公开订阅、218 节点、32 并发、无测速、预算 60s）
 
-1. 运行时热路径已经过至少 9 轮定点优化（`batch1`~`batch9`、`fixed_baseline_*` 回归测试即历史），**没有明显"低垂果实"**；剩余性能收益集中在两个真实热点：**脱敏（redact）**和**内核日志采集**。
-2. 当前最大成本在**结构性可维护性**：巨型文件、以"哪次评审修的"命名的测试、CI 重复执行整套用例、默认值/阈值散落三处。
-3. 建议分 3 批落地，全部是行为等价改动，可用现有 Arena→Actions 闭环验证。
-
----
-
-## 2. 优化点总表
-
-| 编号 | 优先级 | 主题 | 主要文件 | 收益 | 风险 |
-| --- | --- | --- | --- | --- | --- |
-| P0-1 | P0 | 默认值/阈值单一真源 | `config.go`、`validate.go` | 消除漂移 | 极低 |
-| P0-2 | P0 | 单飞（singleflight）收敛为通用实现 | `registry.go`、`core_ai.go`、`ip_quality.go` | 减 ~200 行、消阻塞风险 | 低 |
-| P0-3 | P0 | `redact.Text` 快速路径 + 内核日志去重 | `redact.go`、`kernellog.go` | `-debug` 下 CPU 明显下降 | 中（需差分测试） |
-| P0-4 | P0 | 删除仅测试使用的生产包装/死参数 | `tester.go`、`ip_quality.go`、`convert_extra.go` | 少一条"第二入口" | 极低 |
-| P0-5 | P0 | `main()` 拆分 | `main.go` | 可读/可测 | 低 |
-| P1-1 | P1 | 巨型文件按职责拆分 | 6 个大文件 | 认知负担、冲突面 | 低（纯搬移） |
-| P1-2 | P1 | 测试命名与去重、启用并行 | 76 个批次命名文件 | 新人可定位、跑得更快 | 中 |
-| P1-3 | P1 | CI 去重与提速 | `go-ci.yml` | 省一半 go test 时长 | 低 |
-| P1-4 | P1 | 脱敏策略 Go/Python 一致性护栏 | `redact.go`、`arena_loop.py` | 防两侧漏检 | 低 |
-| P1-5 | P1 | 文档口径自动化 | `README.md`、`docs/config.md` | 防"16 列"之类漂移 | 低 |
-| P2-1 | P2 | 静态检查（staticcheck） | CI | 拦住死代码/无效赋值 | 低 |
-| P2-2 | P2 | Dependabot | `.github/` | 依赖更新有节奏 | 低 |
-| P2-3 | P2 | `scripts/` 重复工具函数合并 | `remote.py`、`arena_loop.py` | 减重复 | 低 |
-
-> 工作量口径：S ≤ 半天、M ≈ 1~2 天、L ≥ 3 天（含评审与回归）。
-
----
-
-## 3. P0（先做，低风险高收益）
-
-### P0-1 配置默认值的"单一真源"（S）
-
-**证据**
-
-- `src/internal/config/config.go:172` `DefaultConfig()` 给出完整默认值；
-- `src/internal/config/config.go:335` 起 `Normalize()` 用**字面量**重复了同一批默认值：`Concurrent = 12`(337)、`SpeedConcurrent = 4`(340)、`SubTimeoutSec = 25`(347)、`PingCount = 30`(363)、`TimeoutMS = 5000`(366)、`DownloadMB = 20`(369)、`TimeoutSec = 10`(372)、`Streams = 1`(375)、`Unlock.Concurrent = 8`(378)、`Unlock.TimeoutSec = 10`(381)、`MaxAttempts = 2`(409)、`DebugLogMaxPerNode = 200`(418)；
-- `TestBundledConfigMatchesDefaults`（`config_test.go:62`）只比对 **config.yaml ↔ DefaultConfig**，`Normalize` 的这 12 个字面量完全不受守护。
-
-**问题**：把"默认并发 12"改成 16 时，只要忘了改 `Normalize`，**空配置/半份配置**就会拿到 12，而随包 `config.yaml` 拿到 16 —— 这正是现有测试覆盖不到的那一半输入。
-
-**建议**：在 `config` 包内定义一组未导出的常量（如 `defaultConcurrent = 12`），`DefaultConfig()` 与 `Normalize()` 都引用它们；补一个 `TestNormalizeDefaultsMatchDefaultConfig`：只比较 `Normalize` 会**填充**的那些标量字段（并发、超时、采样次数、重试次数等）与 `DefaultConfig()` 是否一致；列表字段（`FallbackURLs` 等）与 `Enabled` 这类"零值即合法关"的开关不参与比较。
-
-**验证**：`go test ./internal/config -run 'TestBundledConfigMatchesDefaults|TestNormalizeDefaultsMatchDefaultConfig' -count=1`
-
----
-
-### P0-2 五份手写单飞（singleflight）收敛为一个通用实现（M）
-
-**证据**：同一套"成功才缓存 + 失败不留 pending + 等待者按 ctx 退出"的逻辑被手写了 5 遍：
-
-| 位置 | 函数 |
+| 指标 | 结果 |
 | --- | --- |
-| `unlock/registry.go:403` | `getGoogleCountryEvidence` |
-| `unlock/registry.go:493` | `getChatGPTTrace` |
-| `unlock/core_ai.go:153` | `probeChatGPTRegion` |
-| `unlock/core_ai.go:521` | `probeChatGPTWeb` |
-| `unlock/ip_quality.go:469` | `getOrFetchIPProfileWithRetries` |
+| 解析/导出行数 | 218 行 / 5 份 CSV，1:1，16 列 |
+| 存活 | 123（56%） |
+| 不可达 | 95：认证失败 24 / 提前关闭 19 / 超时 15~16 / DNS 9 / 其余 27~28（TLS 6、拒绝 6、IPv6 禁用 6…） |
+| 自动重测 | 65~66 次，**转活 0 次** |
+| 相同配置复用 | 37 行 |
+| 单次墙钟（程序自报，含预检） | 50.8s / 62.6s |
+| 各来源存活率 | shaoyouvip 100%、cfmem 67%、clashstair 50%、jichangx 30%、v2free 25% |
+| 相同配置多次运行的墙钟 | 61s / 83s / 98s / 84s / 100s → **网络波动 > 任何代码级优化**，不要用单次墙钟下结论 |
 
-每个 `SharedEnv` 因此背上 5 组 `xxxMu sync.Mutex` + `xxxPending chan struct{}` 字段（`registry.go:326-355`），每份实现都要自己保证 `pending = nil; close(pending)` 成对出现。
+### 2.3 阶段耗时（218 个节点的 stage 累加，来自 node-traces）
 
-**问题**：
+| 阶段 | 累计节点时间 | 占比 |
+| --- | --- | --- |
+| 阶段1 延迟采样（TTFB + P95 采样） | 913~925s | ~65% |
+| 阶段3 流媒体 / AI 解锁 | 407~429s | ~30% |
+| 阶段2 落地 IP / 地区 | 66~77s | ~5% |
+| 单次尝试（153 个节点） | 3.89s/节点 | — |
+| 两次尝试（65 个节点） | 5.07s/节点 | 重测多花 77s 节点时间 |
 
-1. 单点漏写 `close(pending)` 或漏写 `= nil`，就会让**同节点其他平台**一直等到各自 `unlock.timeout_sec` 到期（`detectWithRetry` 每次都新建 ctx，所以表现为"这一节点所有平台都超时"，最难排查）；
-2. 5 份实现已经出现细微差异（有的缓存"有效值"，有的缓存"有结果"，有的把 ctx 错误也写回），后续改动极易只改到其中 2~3 份；
-3. 包里已有 `goSafe` / `goSafeSend`（`registry.go:1042`）专门解决"panic 后不回传"的问题，但这 5 处没有用上。
+### 2.4 `-debug` 的代价
 
-**建议**：抽一个 `type onceValue[T any]`（字段：`mu`、`pending chan struct{}`、`val T`、`ok bool`），提供 `Do(ctx, fn) (T, error)`：入口拿锁 → 已缓存直接返回 → 有 pending 则等待/`ctx.Done` → 自己当 leader，**用 `defer` 统一 `pending = nil; close(pending)`**（panic 时也必定释放）。5 个调用点各自只保留"怎么取、成功判据是什么"。
-
-**收益**：`unlock` 包净减约 150~200 行重复控制流；把"必定释放 pending"从 5 处约定变成 1 处编译期保证。
-
-**风险**：单飞语义敏感（不能缓存失败、不能被取消的 follower 影响 leader）。落地时**先**用现有回归测试跑一遍（`go test ./internal/unlock -count=1`，含 `batch1/fixed_baseline/p2` 等），再加 1 个针对性用例：leader panic / leader ctx 取消后，follower 必须能重新发起而不是永久等待。
-
----
-
-### P0-3 脱敏热路径：快速路径 + 内核日志去重（M）
-
-**证据**
-
-- `src/internal/redact/redact.go:141` `Text()` 每次调用都固定跑 **11 条正则 + 1 个 `strings.Replacer`**（`:12-22` 的定义），无论输入里有没有可疑内容；
-- `src/internal/kernellog/kernellog.go:62` 对**每条保留的内核日志**调用 `redact.Text(raw)`；
-- 而内核日志是 `log.Subscribe()` 的全局流，**每个并发子任务各订阅一次**（`kernellog.go:45`，`tester.go:1080` 每次尝试一次）。即：N 个并发节点 × 同一批全局日志行 × 11 条正则，**同一行被脱敏 N 次**；
-- 另外 `debuglog.WriteNodeTrace`（`debuglog.go:458` 起）还会对链路里的每个 stage/unlock 字段再跑一遍 `redact.Text`。
-
-**问题**：`-debug`（内核日志 + 逐节点链路全开）是本项目最重的诊断模式，而它的 CPU 成本里有一块是**纯粹重复的脱敏**，随节点数线性放大，且与网络无关，纯属浪费。
-
-**建议**（两步，可分开上）：
-
-1. **快速路径**：11 条正则里有 10 条的命中必然包含 `:`、`=`、`@`、`/`、`-` 之一，所以 `Text()` 可先做一次廉价判断：**若输入不含这 5 个字符，就跳过这 10 条正则**（`bearer <token>` 是唯一例外，需额外用大小写不敏感的 `"bearer"` 子串判断兜住）；订阅掩码用的 `strings.Replacer` 仍然照常执行（它本身就是一次线性扫描，且键可能是纯字母数字）。要保证等价性，补一个**差分测试**：对 `testdata` 里的真实日志样本 + 随机字节串（fuzz），断言"快速路径结果 == 全量路径结果"。
-2. **内核日志去重**：在 `kernellog` 里维护一个"最近若干行（原始行 → 已脱敏行）"的小 LRU（同一行在同一毫秒内被多个订阅者拿到是常态），命中即复用；或把脱敏上移到共享的订阅分发层，让每个物理日志行只脱敏一次。
-
-**收益**：`-debug` 下可观测的 CPU 下降（预估 5~20%，取决于并发节点数与日志量）；前一步对普通运行的控制台/CSV 路径同样有效（`safeCSVText` 每个单元格都调 `Text`）。
-
-**风险**：脱敏漏检属于安全相关问题，不接受"看起来差不多"。必须：差分测试 + 保留现有全部脱敏回归用例 + 明确"快速路径只做跳过、不改写"。
-
-**验证**：`go test ./internal/redact ./internal/kernellog ./internal/debuglog -count=1`；再加 `-race` 跑一次全量。
-
----
-
-### P0-4 清掉"只为测试存在"的生产入口与死参数（S）
-
-**证据**
-
-| 位置 | 情况 |
+| 指标 | 实测 |
 | --- | --- |
-| `tester/tester.go:1350` `measureLatencySuite` | 生产路径已改为 `probeColdConnect` + `sampleKeepAliveRTT`，该函数**只被 4 个测试文件调用** |
-| `unlock/ip_quality.go:1191` `isTransportAbortErr(ctx, err)` | 函数体里有一句 `_ = ctx`（`:1206`），参数完全未使用 |
-| `parser/convert_extra.go:496` `parseECHParam` | 生产路径统一走 `parseECHParamChecked`（注释已写明），此包装**只被测试调用** |
+| 218 个节点产生的日志 | 2.2 MB，218 份 trace，13,421 行内核日志，920 行 unlock 记录 |
+| 内核日志密度 | 平均 62 行/trace（噪声过滤后） |
+| 对墙钟的影响 | 无法从多次运行中分辨（网络波动 ±30%） |
 
-**问题**：这类"第二入口"会让后来者以为生产有两条路径（尤其 `measureLatencySuite` 与真实顺序不一致时，测试通过 ≠ 生产顺序正确），也让静态检查噪声变大。
+### 2.5 脱敏（`redact.Text`）的真实成本
 
-**建议**：把仅测试使用的包装移到对应 `_test.go`（或让测试直接调用底层函数）；`isTransportAbortErr` 去掉 `ctx` 参数并同步调用点。行为零变化。
+| 场景 | 耗时 |
+| --- | --- |
+| 100 字符内核日志行 | **58µs**，33 次分配 |
+| 22 字符 CSV 单元格（节点名） | 13.5µs |
+| 550 字符长行 | 272µs |
+| 其中 `structuredSecrets` | 25.5µs（44%） |
+| 其中 `secrets` | 9.9µs（17%） |
+| `headerSecrets` / `bareUser*` / `urls` | 4.3 / 2.9 / 2.6µs |
 
-**收益**：生产代码更"名副其实"；为 P2-1 的 staticcheck 铺路。
+按真实负载折算：13,421 行内核日志 × 58µs ≈ **0.8s CPU**，加上 stage/unlock/CSV 共 23,788 次调用 ≈ **1.5s CPU**——对一轮 ~50s 的运行是 **1%~3%**，不是瓶颈；对 5,000 节点级订阅才会到秒级。
 
 ---
 
-### P0-5 拆分 `main()`（M）
+## 3. 我的看法哪里变了
 
-**证据**：`src/main.go:83` 的 `main()` 长 420 行，内部串了 8 段互不相同的职责：参数解析 → `-validate` 分支 → 配置加载 + 7 组边界校验（6 个 `if` + `speedTestRuntimeBoundsError`） → 脱敏登记 → 调试日志初始化 → 平台 ID 校验 → 解析订阅 → 预检 → 跑测 → 失败明细落盘 → 拆分导出 → 收尾日志。
+### 3.1 撤回：原 P0-3「Text 快速路径」方案（**实测证明原方案无效**）
 
-**问题**：它是全项目**最难单测**的函数（现有测试只能通过 `os.Pipe` 抓 stdout 间接验证），任何一处改动都要通读 420 行确认前后依赖。
+原方案错在两处：
 
-**建议**：按现有语义切成纯函数/小方法（不改行为、不改输出文案）：
+1. **判据无效**：我提议"字符串不含 `:`/`=`/`@`/`/`/`-` 就跳过"。但内核日志行几乎必含 `=` 或 `:`，`-` 出现在节点名里也很常见 → 快速路径对**最贵的调用路径永远不生效**；
+2. **收益高估**：即便完全跳过，整轮也只省 ~1~3%。
 
-```
-main()            → 解析 → 分派
-runValidate()     ← 现 -validate 分支（含 -online）
-loadEffectiveConfig() ← 加载 + CLI 覆盖 + 7 组边界校验（返回 error 而不是 os.Exit）
-runChecks(...)    ← 预检 + RunAll + 失败明细 + 导出
+**实测出来的正确修法**：给每条正则加"必要条件"门（不新增抽象，只提前排除不可能的输入）：
+
+```go
+if strings.Contains(s, "-----BEGIN") { privateKeyBlocks / privateKeyTails }
+if strings.Contains(s, "://")        { urls }
+if kw(low)                           { headerSecrets, structuredSecrets, secrets }
+if strings.Contains(low, "bearer")   { bearerSecrets }
+if strings.ContainsRune(s, '@')      { bareUserInfo, bareUserHost }
+if strings.ContainsRune(s, '-')      { bareUUIDs }
 ```
 
-把 `os.Exit` 收敛到 `main` 一处，其余返回 `error`，即可对"边界校验失败"这类路径做表驱动测试（目前只能跑子进程）。
+在**真实语料 23,788 条（内核日志 + stage 详情 + 解锁证据 + CSV 全部单元格）上验证**：
 
-**风险**：纯搬移 + 改控制流，需保证退出码与文案逐字不变（现有 `main_*_test.go` 覆盖了大部分文案）。
-
----
-
-## 4. P1（结构调整，收益大但不紧急）
-
-### P1-1 巨型文件按职责拆文件（L，可分批）
-
-包内拆文件**不改任何导出 API**，是最安全的"结构优化"：
-
-| 现在 | 建议拆法（同包内） |
-| --- | --- |
-| `tester/tester.go` 2,409 | `runner.go`（RunAll/分组/并发）、`budget.go`（nodeBudget/重测）、`latency.go`、`speed.go`、`geo.go`、`trace.go` |
-| `unlock/ip_quality.go` 2,640 | `profile.go`（抓取编排）、`profile_sources.go`（各数据源）、`profile_model.go`（评分模型）、`profile_cache.go`（冷却/缓存） |
-| `unlock/registry.go` 1,075 | `registry.go`（注册表）+ `dispatch.go`（RunAllTraced/重试）+ `singleflight.go`（P0-2） |
-| `parser/loader.go` 2,365 | `fetch.go`（网络/内网防护）、`detect.go`（格式识别）、`parse_lines.go`、`parse_yaml.go`、`providers.go` |
-| `parser/convert.go` 1,778 + `convert_extra.go` 786 | 按协议拆：`convert_ssr.go`、`convert_vmess.go`、`convert_vless.go`、`convert_xray.go`、`convert_singbox.go` |
-| `unlock/core_ai.go` 1,953 / `media_disney.go` 1,837 | 每个平台：`*_probe.go`（请求）+ `*_evaluate.go`（判定） |
-
-**建议节奏**：一次只搬一个主题 + `gofmt` + `go build ./...`，用 `git mv` 保留历史；不要在同一次提交里改逻辑。
-
-**收益**：单文件认知负担下降；review diff 从"整文件"缩小到"几百行"；多人并行时冲突面显著变小。
-
-### P1-2 测试：命名、去重、并行（M~L）
-
-**证据**
-
-- 157 个测试文件、589 个 `Test*`、23,587 行；其中 **76 个文件 / 237 个用例 / 8,336 行**以历史批次命名（`batch1_audit_test.go`、`batch3_optimization_test.go`、`fixed_baseline_regression_test.go`、`p6_test.go`、`review_regression_test.go`…）；
-- 36 处 `time.Sleep`（如 `tester/batch3_regression_test.go:193` 睡 800ms）；
-- 全仓仅 **1** 处 `t.Parallel()`；无 `t.Setenv`，但存在 `os.Stdout` 替换（`batch1_audit_test.go`）与包级缓存/全局 resolver。
-
-**问题**：文件名记录的是"哪次评审修的"，不是"测什么"——新人想知道"延迟预算有没有被测"必须 `grep` 内容；同时同一行为常在 3~4 个批次文件里各有一份近似用例。
-
-**建议**
-
-1. **命名约定**：新增测试一律 `<包>_<行为>_test.go`（例如 `tester_budget_test.go`），并在 CI 加一个 10 行的 `scripts/check_test_naming.py` 防止再新增 `batchN_*`；
-2. **收敛**：把 76 个批次文件的用例按行为归并到行为文件（可分批做，先做 `tester`、`exporter`）；
-3. **保留可追溯性**：新增 `docs/regressions.md`，用一张表把 `batchN / pN / fixed_baseline` 映射到"行为 + 当前所在文件"，删除文件不等于丢失历史；
-4. **减少固定 sleep**：把"等 X 发生"的 `time.Sleep` 换成带超时的轮询辅助（`waitFor(t, timeout, cond)`），既快又稳；
-5. **按包并行**：对纯函数/表驱动测试加 `t.Parallel()`（`parser`、`exporter`、`config` 优先），全局状态相关的包（`proxyclient`、`unlock` 的缓存）保持串行。
-
-**收益**：本地/CI 反馈更快；回归定位从"翻 76 个文件"降到"看 1 个行为文件"。
-
-**风险**：中等（要逐个包确认全局状态）。建议先只做"命名守卫 + 文档索引"两步，收敛放到后面独立批次。
-
-### P1-3 CI 去重与提速（S~M）
-
-**证据**（`.github/workflows/go-ci.yml`）
-
-- `:158` `go test ./... -count=1`，`:162` `go test -race ./... -count=1` —— **完整套件跑两遍**，race 版本身就会执行全部用例；
-- 无 `concurrency:` 段：同一分支连续 push 会并行跑多份完整 CI（浪费 runner，还可能重复往同一条 "Go CI failure" issue 追加评论）；
-- `windows-exporter`（`:218`）只跑 `exporter / validate / debuglog` 三个包，`parser`、`tester` 的平台相关逻辑在 Windows 上没有测试覆盖（虽然已有 Windows 构建）；
-- `compile` job 的 `go build` 与 `test` job 的 `Build Windows executable` 有部分重复（可接受，compile 是快速闸门）。
-
-**建议**
-
-1. 去掉 plain `go test`，只保留 `go test -race ./... -count=1`（或反之：plain 只跑 `./internal/...` 里的"快包"），并显式加 `-timeout 10m`；
-2. 加 `concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }`；
-3. 把 `windows-exporter` 扩到 `./internal/parser ./internal/exporter ./internal/validate ./internal/debuglog -run 'Windows|Path|CSV'`（现有 Windows 专属用例名都含 `Windows`/`Path`/`CSV`，如 `TestWindowsCSVPathValidation`、`TestSplitWindowsReservedSource`；先用 `-run` 控范围，避免 Windows runner 变慢）。
-
-**收益**：go test 墙钟大约减半；并发 push 不再互相堆叠。
-
-**验证**：改动只影响 CI，用一次 `workflow_dispatch` 跑 `python-tests` + `test` 即可确认。
-
-### P1-4 脱敏策略的一致性护栏（S）
-
-**证据**：同一套"要脱敏什么"的规则存在两份独立实现：
-
-- Go：`src/internal/redact/redact.go:12-22`（11 条正则 + 订阅掩码）；
-- Python：`scripts/arena_loop.py:40-51`（`TASK_SECRET` / `TASK_STRUCTURED_SECRET` / `TASK_HEADER` / `TASK_UUID` / `TASK_USERINFO` … 共 12 条 `TASK_*` 正则，另有 ANSI 控制符过滤）。
-
-两边都没有"同一输入必须得到同一结论"的测试。
-
-**建议**：新建 `scripts/redaction_vectors.json`（输入 + 必须被抹掉的关键字），Go 侧加 `TestRedactionVectors`、Python 侧在 `test_arena_loop.py` 里读同一份文件。正则实现允许各自维护，但**样例必须双向通过**。
-
-**收益**：任一侧新增/遗漏规则会立刻显性失败，而不是等到某次公开回传里泄露。
-
-### P1-5 文档口径自动化（S）
-
-**证据**：`README.md:29` 写死"默认会测 **10 项**（CSV 共 **16 列**）"；`docs/config.md` 里也有大量"默认 X 秒 / 默认 Y 次"的口径。目前只有 `config.yaml ↔ DefaultConfig` 有测试守护（`config_test.go:62`），**列数与平台数没有任何守护**。
-
-**建议**：加一个测试，用 `unlock.AllPlatformDefs()` + `config.DefaultConfig()` 算出"默认平台数 / 默认列数"，再去读 `README.md` 断言对应句式；或把 README 这句话改成"见 `-list-platforms` 输出"。前者更稳，后者更省事。
-
-**收益**：改默认平台列表时，文档不会静默过期。
-
----
-
-## 5. P2（工具链与流程）
-
-### P2-1 引入 staticcheck（S）
-
-现状只有 `go vet`（`go-ci.yml:81`）。本项目已经出现过多类"静态检查一眼可见"的信号：未使用参数（`ip_quality.go:1206` 的 `_ = ctx`）、仅测试使用的生产函数（P0-4）、Go 1.22 之后多余的 `def := def`（`registry.go:618` 等）。
-
-建议新增独立 workflow（不阻塞主 CI，失败写一条 issue，与 `govulncheck.yml` 同款式），先用 `staticcheck ./... -checks=all,-ST1000,-ST1003` 跑出基线，再按包逐步清零。**不要**一次性接入 golangci-lint 全量默认 linter，否则会淹没在风格噪声里。
-
-### P2-2 Dependabot（S）
-
-`go.mod` 直接依赖 11 个、间接 130+，目前只有每周 `govulncheck` 被动发现漏洞。建议加 `.github/dependabot.yml`：`gomod`（weekly，分组）、`github-actions`（weekly）、`pip`（monthly）。配合 `compile` 快速闸门，升级失败的反馈成本很低。
-
-### P2-3 `scripts/` 内部重复（S~M）
-
-- `scripts/remote.py` 与 `scripts/arena_loop.py` 各自实现了 `run/git/gh/repo_slug`、分支解析、`:run-id` 轮询；`remote.py` 更像 legacy（`arena_loop.py` 已是主入口）。
-- `arena_loop.py` 单文件 1,055 行，混合了"脱敏""命令白名单""evidence 解析""GitHub API""CLI"。
-
-建议：抽 `scripts/_gh.py`（`run/git/gh/repo_slug`）供两者复用；`arena_loop.py` 按职责拆成 `sanitize.py` / `evidence.py` / `ghops.py` / `cli.py`；在 `docs/arena-loop.md` 里明确 `remote.py` 的定位（legacy 或等价入口）。Python 测试（65 个）已存在，重构成败可即时验证（`python3 -m unittest discover -s scripts -p 'test_*.py'`）。
-
----
-
-## 6. 明确"不建议做"的优化
-
-记录在此，避免下一轮重复讨论：
-
-1. **不要**去掉 `cloneUnlockResults`（`tester.go` 内）与 `RunAll.finish`（`tester.go:273` 起）的逐行复制。它是"1:1 输出 + 相同配置复用检测"的契约，去掉会引入共享 map 写入。
-2. **不要**为了"省几次请求"合并 `detectLandingGeo` 与解锁探测的 HTTP 请求——两者对"同一响应内 IP 与地区必须同源"有硬约束（`tester.go:1867` 注释），合并会破坏这个判定前提。
-3. **不要**把 `redact` 的 11 条正则换成第三方库或"通用 PII 引擎"：现有规则被大量回归测试逐条锁定，收益不抵风险。
-4. **不要**删掉 `batch*` / `fixed_baseline*` 测试来"减少重复"——它们是真实回归的护栏；只做重命名/归并/索引。
-5. **不要**给 `http.Client` 重新加硬编码 `Timeout`（`registry.go:375-378` 注释已解释为什么不能加），也不要给 `http.Transport` 加固定 `ResponseHeaderTimeout`，否则用户调大 `unlock.timeout_sec` 会被静默覆盖。
-6. **暂不建议**为了减小二进制去裁剪 Mihomo 的间接依赖（tailscale/zerotier 等）：收益是体积，风险是协议覆盖回退，与"不新增功能"的目标也不冲突，优先级放到最后。
-
----
-
-## 7. 建议的落地顺序（每批一个 PR / 一次定向验证）
-
-| 批次 | 内容 | 预计改动量 | 验证命令（Actions） |
+| | 现状 | 加必要门后 | 变化 |
 | --- | --- | --- | --- |
-| Batch 10 | P0-1 常量收敛 + P0-4 删死代码/死参数 | ~150 行 | `go test ./internal/config ./internal/parser ./internal/tester -count=1` |
-| Batch 11 | P0-2 单飞通用化 | ~250 行（净减 150） | `go test ./internal/unlock -count=1`（含 batch/fixed_baseline 回归）+ `-race` |
-| Batch 12 | P0-3 脱敏快速路径 + 内核日志去重 | ~150 行 + 差分测试 | `go test ./internal/redact ./internal/kernellog ./internal/debuglog -count=1` |
-| Batch 13 | P0-5 `main()` 拆分 | ~300 行（纯搬移） | `go test . -count=1` |
-| Batch 14 | P1-3 CI 去重 + P1-5 文档口径测试 | ~40 行 | `workflow_dispatch`（compile + test + python-tests） |
-| Batch 15+ | P1-1 文件拆分、P1-2 测试收敛（各自独立批次） | 大 | 每次 `go build ./... && gofmt -l` + 全量测试 |
+| 处理 23,788 条 | 623.9ms | 170.9ms | **3.65×** |
+| 分配次数 | 717,288 | 94,622 | **-87%** |
+| 分配字节 | 33.3MB | 5.8MB | **-82%** |
+| 输出差异 | — | **0 条** | 逐字节相同 |
 
-每批完成后建议都跑一次 `python3 scripts/arena_loop.py scan`（`git diff --check`）与 `gofmt -l`，保持与 CI 同口径。
+结论：**值得做，但定位是"删掉无用功 + 少 87% 分配"，不是"让程序变快 3 倍"**。优先级 P2，顺手做，别为它单开一轮。
+
+### 3.2 收紧：单飞（singleflight）不是 5 份，而是 **4 份纯摆设 + 1 份真需要**
+
+按生产调用点统计（非测试）：
+
+| 函数 | 生产调用点 | pending 通道会有等待者吗 |
+| --- | --- | --- |
+| `probeChatGPTRegion` | 1 处（`core_ai.go:138`） | **不会** |
+| `probeChatGPTWeb` | 1 处（`core_ai.go:318`） | **不会** |
+| `getGoogleCountryEvidence` | 1 处（`core_ai.go:1218`，Gemini） | **不会** |
+| `getOrFetchIPProfileWithRetries` | 1 处（`registry.go:659`）+ 7 个 ip_* 检测器（同一线程） | **不会** |
+| `getChatGPTTrace` | 2 处（`core_ai.go:173`、`:1211`，ChatGPT 与 Gemini 并发） | 会 |
+
+前 4 处的 `pending chan struct{}` + 等待循环 + `close(pending)` 是**永远走不到的分支**，但带来了 8 个结构体字段、4 份"漏写 close 就卡住"的约定。
+
+建议：**删掉这 4 处的 pending 机制，只保留 `sync.Mutex` + 值缓存**（线程安全不变，第二次调用直接命中缓存）；`getChatGPTTrace` 二选一：保留现有单飞，或直接允许重复请求（一个 16KB 的 `/cdn-cgi/trace` GET，无需去重）。净减约 100 行、-8 字段，**不引入泛型 `onceValue[T]`**，符合奥卡姆。
+
+### 3.3 新增：`verify-matrix.sh` 的统计结果是错的（实测，且影响每次评审）
+
+第 1 次运行的原样输出：
+
+```
+协议分布：trojan:1 D.C._01:1 D.C._02:1 vless:11 ...
+```
+
+`D.C._01` 不是协议——节点名 `美国_Washington,D.C._01` 里的逗号让 `awk -F,` 的列整体错位。同一个脚本里"存活"也有三套口径：
+
+| 口径 | 数值 |
+| --- | --- |
+| 脚本（`TTFB>0`） | 121 / 119 |
+| 程序 `[汇总]` | 123 |
+
+也就是说：**这个项目的验收脚本会稳定给出错误的分来源协议分布与存活数**，而它正是每次改动后"看一眼有没有退化"的依据。
+
+修法（净删代码）：删掉 20 行 awk，改用 Python 的 `csv` 模块（`scripts/` 本来就是 Python 生态，`test_*.py` 已存在），总存活直接引用程序的 `[汇总]` 行，分来源存活明确写成"TTFB>0 或任一解锁列 √"。
+
+### 3.4 量化后的重测策略（原报告的"猜测"变成数字）
+
+- 65 次重测，**0 次转活**；
+- 被重测节点的阶段1 平均 5.07s，未重测节点 3.89s → 重测在这批真实节点上多花 **77s 节点时间**（≈总节点时间的 5.5%，折算墙钟约 2~3s）；
+- 现在的 `isNonRetryableDeadError` 只排除 parse/budget/cancelled/认证/IPv6；DNS、TLS、拒绝、提前关闭都会重测。
+
+建议（口径变了再改不迟）：把 `retry_dead` 限定在真正的瞬态错误（超时、连接重置、提前关闭），DNS 无结果 / 拒绝 / 握手失败不重测。收益小、风险低；**不要**直接关掉 `retry_zero_speed`——本轮矩阵关闭了测速，没有它的数据。
+
+### 3.5 确认：CI 把整套用例跑了两遍（实测 120s + 154s）
+
+`go test ./...` 与 `go test -race ./...` 都会执行全部用例；plain 的 119.9s 是纯重复（race 只多 33.7s）。建议只保留 `-race`（或 plain 只跑 `config/redact/exporter/validate` 这类快包），并显式 `-timeout 10m`。省约 2 分钟，且不影响任何覆盖。
+
+### 3.6 撤回（奥卡姆）：上一版里"增加实体"的 5 条
+
+| 撤回项 | 理由 |
+| --- | --- |
+| 新增 staticcheck workflow | `go vet` 已在 CI；新工具 + 新 workflow + issue 模板 = 三份新实体，收益未验证 |
+| 新增 `.github/dependabot.yml` | `govulncheck` 每周扫已覆盖"能不能跑"；本轮同提交重跑 govulncheck **通过**（12-28 的失败未能复现），没有证据要求加依赖机器人 |
+| 新增 `redaction_vectors.json` + 两侧测试 | 为一个"理论上的漂移"引入共享数据文件；真实语料差分测试（3.1）已经能覆盖 Go 侧 |
+| 新增 `check_test_naming.py` | 命名是审美问题，加守卫脚本不解决任何运行时问题 |
+| 批量拆分 6 个巨型文件 | 一次新增 15+ 文件，review 面更大；改为"改到哪个文件就在那儿顺手拆一块" |
+| `main()` 拆分 | 保留为 P2 可读性事项，不单独立项 |
+
+另外，上一版"默认值三处字面量"仍然成立，但实现方式改为 **`Normalize()` 直接复用 `DefaultConfig()` 的字段**，不新增 12 个常量。
 
 ---
 
-## 8. 附：本轮评审的高信号检索结果（可复现）
+## 4. 现在的清单（6 项，按方向分类）
+
+| # | 方向 | 改动 | 实测依据 | 预期 | 风险 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | **更准** | `verify-matrix.sh` 摘要用 `csv` 模块，存活口径统一 | 真实输出出现 `D.C._01:1`；121/119 vs 123 | 验收数据可信 | 极低 |
+| 2 | **更简洁** | 删 4 处不可达的 pending 单飞（保留 mutex+缓存） | 4 个函数各 1 个生产调用点 | -100 行、-8 字段 | 低（需并发用例） |
+| 3 | **更高效** | CI 去掉重复的 plain `go test` | 119.9s vs 153.6s | -2 分钟/次 | 极低 |
+| 4 | **更高效** | `redact` 每条正则加必要条件门 | 23,788 条真实语料 0 差异、3.65×、分配 -87% | 大订阅/-debug 下省秒级 | 低（差分测试兜底） |
+| 5 | **更高效** | `retry_dead` 只对瞬态错误生效 | 65 次重测 0 转活，多花 77s 节点时间 | -5% 节点时间 | 低 |
+| 6 | **更简洁** | `Normalize()` 复用 `DefaultConfig()` 的字段 | 12 处字面量与默认值重复 | 防漂移，-12 处字面量 | 极低 |
+
+排序即建议执行顺序；1、3、6 可以合并成一个小 PR（~30 行），2 单独一个（约 100 行），4 单独一个（~40 行 + 差分测试），5 单独一个（~10 行）。
+
+---
+
+## 5. 未覆盖 / 存疑（下一轮该测什么）
+
+1. **下载测速路径完全没测**：矩阵默认 `-no-speed`。带宽计算、`download_mb` 预算、`retry_zero_speed`、`total_speed_limit_mib_s` 都没有实测数据。这是当前最大盲区。
+2. **Windows 真实运行没测**：CI 的 Windows job 只跑 `exporter/validate/debuglog` 三个包的单测；`logs` 目录 ACL、控制台颜色、CSV 在 Excel 里的实际打开效果仍靠人肉验证。
+3. **govulncheck 12-28 的失败无法复现**：今天对同一提交重跑通过，可能是漏洞库或网络瞬时问题，不建议据此改依赖。
+4. **墙钟不可作为优化指标**：同一配置重复运行 61~100s，波动来自远端节点；判断优化要看 trace 里的 stage 累计时间与 benchmark，而不是"这轮跑了多少秒"。
+
+---
+
+## 6. 复现方式
 
 ```bash
-# 超长函数
-python3 - <<'EOF'
-import re,pathlib
-for p in pathlib.Path('src').rglob('*.go'):
-    if p.name.endswith('_test.go'): continue
-    ls=p.read_text(errors='ignore').splitlines()
-    st=[i for i,l in enumerate(ls) if l.startswith('func ')]
-    for j,i in enumerate(st):
-        e=st[j+1] if j+1<len(st) else len(ls)
-        if e-i>150: print(e-i, p, i+1)
-EOF
+# 1) 真实订阅矩阵 + 阶段分析（约 5 分钟，含构建）
+gh workflow run go-ci.yml --ref <branch> -f extra_command="$(cat <脚本>)"
 
-# 被忽略的错误 / 未使用参数
-grep -rn "_ = ctx\|_ = domain" src --include=*.go | grep -v _test
+# 2) 只跑测试与计时
+cd src && /usr/bin/time -f '%e' go test ./... -count=1
+cd src && /usr/bin/time -f '%e' go test -race ./... -count=1
 
-# 测试形态
-grep -rh "^func Test" src --include=*_test.go | wc -l          # 589
-grep -rl "t.Parallel()" src --include=*_test.go | wc -l        # 1
-grep -rc "time.Sleep" src --include=*_test.go | awk -F: '{s+=$2} END{print s}'  # 36
-
-# CI 里两遍完整测试
-grep -n "go test" .github/workflows/go-ci.yml                  # :158 / :162（含 -count=1）
+# 3) 本地矩阵（需要 Go 与网络）
+NC_DEBUG=1 NC_SPEED=0 NC_CONCURRENT=32 NC_NODE_TIMEOUT=60 bash scripts/verify-matrix.sh /tmp/mx
 ```
+
+> 本轮实验产生的 4 条 `REMOTE_EXEC_RESULT` Issue 已删除，未在仓库留下临时文件。
