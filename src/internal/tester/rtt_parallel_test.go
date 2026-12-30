@@ -34,7 +34,7 @@ func TestP5RTTSamplesRunInParallel(t *testing.T) {
 	defer target.Close()
 
 	pHost, pPort := startLocalHTTPProxy(t)
-	cli, err := proxyclient.New(map[string]any{"type": "http", "server": pHost, "port": pPort}, nil)
+	cli, err := proxyclient.New(map[string]any{"name": "rtt-parallel", "type": "http", "server": pHost, "port": pPort}, nil)
 	if err != nil {
 		t.Fatalf("proxyclient.New: %v", err)
 	}
