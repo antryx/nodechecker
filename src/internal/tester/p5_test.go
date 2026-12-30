@@ -249,7 +249,7 @@ func TestP5SpeedExcludesHandshakeAndUsesSteadyState(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			fl, _ := w.(http.Flusher)
 			w.WriteHeader(http.StatusOK)
-			// 先以低速吐 3×64KB ≈ 192KB（跨越 500ms 与 128KB 预热阈值）
+			// 先以低速吐 3×64KB ≈ 192KB（跨越 200ms 与 128KB 预热阈值）
 			for range 3 {
 				_, _ = w.Write(slowChunk)
 				if fl != nil {
@@ -257,8 +257,9 @@ func TestP5SpeedExcludesHandshakeAndUsesSteadyState(t *testing.T) {
 				}
 				time.Sleep(200 * time.Millisecond)
 			}
-			// 随后稳态约 3.2 MB/s（每 20ms 发 64KB，共 36 块 ≈ 2.25MB / 0.72s）
-			for range 36 {
+			// 随后稳态约 3.2 MB/s（每 20ms 发 64KB，共 90 块 ≈ 5.6MB / 1.8s）
+			// 1.8s 是为了让 1.5s 稳态窗口能在 EOF 之前读满（窗口固定为 1.5s）
+			for range 90 {
 				_, _ = w.Write(fastChunk)
 				if fl != nil {
 					fl.Flush()
@@ -270,7 +271,7 @@ func TestP5SpeedExcludesHandshakeAndUsesSteadyState(t *testing.T) {
 
 		pc := &proxyclient.Client{Transport: &http.Transport{}}
 		defer pc.Transport.CloseIdleConnections()
-		res := (&Runner{}).tryDownloadStreamsDetailed(context.Background(), pc, srv.URL, 4*1024*1024, 1, 5*time.Second, 0)
+		res := (&Runner{}).tryDownloadStreamsDetailed(context.Background(), pc, srv.URL, 8*1024*1024, 1, 10*time.Second, 0)
 		if !res.ok || !res.steady {
 			t.Fatalf("expected steady-state measurement, got %+v", res)
 		}
