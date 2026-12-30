@@ -1367,6 +1367,12 @@ func hasHTTPResponse(code int) bool {
 	return code != 0
 }
 
+// minFallbackProbeBudget 是发起备用探测所需的最小剩余预算。
+// 首源已经耗光 latency.timeout_ms 时，备用探测只会把同一个超时白等第二遍
+// （实测 221 个节点里有 60 个走到这条路，两次都失败、合计 183s，救回 0 个），
+// 因此剩余不足这个值时直接判不可达；首源快速失败时剩余预算通常有几秒，第二意见照常保留。
+const minFallbackProbeBudget = 500 * time.Millisecond
+
 func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) (*http.Client, string, bool, bool) {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		rep.Alive = false
@@ -1417,10 +1423,10 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 		// 两次都失败、合计 183s，其中 15 个各烧 10s，救回 0 个）。
 		// 首源快速失败（认证错误 / 连接被拒 / 握手失败）时仍有剩余预算，备用探测照常做第二意见。
 		var alt probeOutcome
-		if remaining := pingTimeout - time.Since(probeStarted); remaining > 0 {
+		if remaining := pingTimeout - time.Since(probeStarted); remaining >= minFallbackProbeBudget {
 			alt = probeHTTPOnceTimed(ctx, httpCli, altURL, remaining, true)
 		} else if r.debug {
-			rep.fallbackNote = fmt.Sprintf("首源已耗光 %.1fs 预算，未再发起备用探测", pingTimeout.Seconds())
+			rep.fallbackNote = fmt.Sprintf("首源耗掉 %.1fs，剩余预算不足，未再发起备用探测", pingTimeout.Seconds())
 		}
 		if alt.OK {
 			cold = alt
