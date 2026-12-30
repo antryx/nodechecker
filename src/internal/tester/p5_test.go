@@ -41,6 +41,8 @@ func loadSingleTrace(t *testing.T, logDir string) debuglog.NodeTrace {
 
 func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	var probeHits, downHits atomic.Int32
+	// 阶段 4 每次尝试会并发 Streams 条流，首次尝试的全部流都要返回空体才算带宽为 0。
+	streams := int32(config.DefaultConfig().SpeedTest.Streams)
 	payload := bytes.Repeat([]byte("P"), 2*1024*1024)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -48,8 +50,8 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 			probeHits.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		case "/down":
-			if downHits.Add(1) == 1 {
-				// 首次返回空体制造带宽为 0，触发仅重测阶段 4
+			if downHits.Add(1) <= streams {
+				// 首次尝试返回空体制造带宽为 0，触发仅重测阶段 4
 				w.WriteHeader(http.StatusOK)
 				return
 			}
@@ -108,8 +110,8 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	if got := probeHits.Load(); got != int32(1+cfg.Latency.PingCount) {
 		t.Fatalf("latency stage should run once (%d hits), got %d", 1+cfg.Latency.PingCount, got)
 	}
-	if got := downHits.Load(); got != 2 {
-		t.Fatalf("speed stage should run twice, got %d", got)
+	if got, want := downHits.Load(), 2*streams; got != want {
+		t.Fatalf("speed stage should run twice (%d down hits), got %d", want, got)
 	}
 
 	tr := loadSingleTrace(t, sink.RunDir())
@@ -178,8 +180,8 @@ func TestP5RetryZeroSpeedRespectsMaxAttempts3(t *testing.T) {
 	if !rep.Alive || !rep.Retried || rep.Attempts != 3 || !rep.SpeedFailed || rep.RetryReason != "带宽为 0" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
-	if probeHits.Load() != 3 || downHits.Load() != 3 {
-		t.Fatalf("probeHits=%d downHits=%d, want 3 each", probeHits.Load(), downHits.Load())
+	if want := 3 * int32(config.DefaultConfig().SpeedTest.Streams); probeHits.Load() != 3 || downHits.Load() != want {
+		t.Fatalf("probeHits=%d downHits=%d, want 3 and %d", probeHits.Load(), downHits.Load(), want)
 	}
 }
 
