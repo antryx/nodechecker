@@ -1963,9 +1963,9 @@ type speedMeasureResult struct {
 }
 
 const (
-	// 预热只需盖住 TCP/代理慢启动的一两个 RTT。原来的 500ms 在 20MB 预算下会把部分快节点
-	// 的整段下载都吞掉，使它们落不进稳态分支、只能按含爬坡的整段平均记数。
-	speedWarmupMinTime  = 200 * time.Millisecond
+	// 预热窗口保持 500ms：缩短它会让快节点落进"短稳态窗口"，实测数值反而低约 20%（噪声
+	// 与真实差异混在一起、方向不稳定），所以不动这块，只加"读满目标窗口即停"的收尾。
+	speedWarmupMinTime  = 500 * time.Millisecond
 	speedWarmupMinBytes = 128 * 1024
 	// 判定"稳态"至少要有 500ms 窗口（更短会被单个 TCP 窗口的抖动带偏）。这是门槛不是目标：
 	// 把它抬到 1.5s 会把 13~20MB/s 的节点打回"含爬坡的整段平均"，实测数值反而低 22%。
