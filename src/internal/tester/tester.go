@@ -2250,7 +2250,6 @@ func (r *Runner) tryDownloadStreamsDetailed(
 		}
 	}()
 
-
 	for streamIdx := range streams {
 		wg.Add(1)
 		go func(idx int) {
