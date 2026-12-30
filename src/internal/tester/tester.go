@@ -1455,7 +1455,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 				rep.rawErr = cold.RawErr
 			}
 			rep.ColdTiming = cold.Timing
-			if r.debug {
+			if r.debug && !strings.Contains(rep.fallbackNote, "未再发起备用探测") {
 				rep.fallbackNote = fmt.Sprintf("首源失败 %.1fs 后备用探测也失败", coldPrimaryMs/1000)
 			}
 			return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
