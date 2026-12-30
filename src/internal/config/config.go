@@ -133,7 +133,7 @@ type SpeedTestConfig struct {
 	Enabled             bool     `yaml:"enabled"`                 // 是否启用下载带宽测速
 	DownloadURL         string   `yaml:"download_url"`            // 主测速文件地址
 	FallbackURLs        []string `yaml:"fallback_urls"`           // 主测速地址不可达时的备用测速 CDN
-	DownloadMB          int      `yaml:"download_mb"`             // 每次尝试单个测速地址的响应体预算（MB，换源和重测另计）
+	DownloadMB          int      `yaml:"download_mb"`             // 单次尝试读满"预热+稳态窗口"所需字节的安全上限（MB）；正常节点读到窗口即停，远小于此值
 	TimeoutSec          int      `yaml:"timeout_sec"`             // 单节点测速超时时间（秒）
 	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
 	TotalSpeedLimitMiBS float64  `yaml:"total_speed_limit_mib_s"` // 全局总带宽限速（MiB/s，0 表示不限速）
@@ -204,7 +204,7 @@ func DefaultConfig() *Config {
 				"https://ash-speed.hetzner.com/100MB.bin",
 				"https://proof.ovh.net/files/100Mb.dat",
 			},
-			DownloadMB:          20,
+			DownloadMB:          64,
 			TimeoutSec:          10,
 			Streams:             1,
 			TotalSpeedLimitMiBS: 0,
@@ -366,7 +366,7 @@ func (c *Config) Normalize() {
 		c.Latency.TimeoutMS = 5000
 	}
 	if c.SpeedTest.DownloadMB <= 0 {
-		c.SpeedTest.DownloadMB = 20
+		c.SpeedTest.DownloadMB = DefaultConfig().SpeedTest.DownloadMB
 	}
 	if c.SpeedTest.TimeoutSec <= 0 {
 		c.SpeedTest.TimeoutSec = 10

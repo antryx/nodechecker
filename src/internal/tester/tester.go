@@ -1963,11 +1963,22 @@ type speedMeasureResult struct {
 }
 
 const (
-	speedWarmupMinTime  = 500 * time.Millisecond
+	// 预热只需盖住 TCP/代理慢启动的一两个 RTT。原来的 500ms 在 20MB 预算下会把
+	// 快节点的整段下载都吞掉（25MB/s 时 0.8s 就下完了），使它们永远落不进稳态分支，
+	// 只能按"含爬坡的整段平均"记数；实测同一批节点把预算加大后中位数高 30%。
+	speedWarmupMinTime  = 200 * time.Millisecond
 	speedWarmupMinBytes = 128 * 1024
-	speedSteadyMinTime  = 500 * time.Millisecond
+	// 稳态窗口读满即收尾，并固定为 1.5s：实测 0.85s 窗口对 ≥10MB/s 的节点系统性低估约
+	// 30%（同一批节点把窗口拉到 1.6s 后中位 23.7 → 27.5、p75 29 → 52），窗口再长则逼近
+	// 长时间平均但流量翻倍。固定成同一把尺子，跨节点数值才有可比性；读满即停也不会再
+	// 把剩余预算下完（中低速节点从"读满 20MB / 4s"降到约 1.7s 一次）。
+	speedSteadyMinTime  = 1500 * time.Millisecond
 	speedSteadyMinBytes = 256 * 1024
 )
+
+// errSteadyWindowReached 表示"稳态窗口已读满"的主动收尾，和网络错误、
+// 字节预算耗尽一样属于可接受的成功结束。
+var errSteadyWindowReached = errors.New("speed: steady window reached")
 
 func speedHeaderTimeout(timeout time.Duration) time.Duration {
 	if timeout <= 0 {
@@ -2013,7 +2024,7 @@ func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *prox
 	}
 	maxBytes := int64(dlMB) * 1024 * 1024
 	if maxBytes <= 0 {
-		maxBytes = 20 * 1024 * 1024
+		maxBytes = int64(config.DefaultConfig().SpeedTest.DownloadMB) * 1024 * 1024
 	}
 	timeoutSec := r.cfg.SpeedTest.TimeoutSec
 	if timeoutSec > config.MaxSpeedTimeoutSec {
@@ -2312,17 +2323,28 @@ func (r *Runner) tryDownloadStreamsDetailed(
 						break
 					}
 				}
+				if readErr == nil && warmDone.Load() {
+					// 稳态窗口已读满：主动收尾，避免把剩余预算全下载完再算平均。
+					timingMu.Lock()
+					ws := warmStart
+					timingMu.Unlock()
+					if !ws.IsZero() && time.Since(ws) >= speedSteadyMinTime {
+						readErr = errSteadyWindowReached
+					}
+				}
 				if readErr != nil {
 					break
 				}
 			}
 
-			// 只有干净 EOF、达到字节预算，或明确由本站 own timeout 导致的截止
-			// 才能接受该流。父级取消和普通网络超时/重置都不是成功证据。
+			// 只有干净 EOF、达到字节预算、稳态窗口读满，或明确由本站 own timeout
+			// 导致的截止才能接受该流。父级取消和普通网络超时/重置都不是成功证据。
 			switch {
 			case outcome.bytes >= perStreamBytes:
 				outcome.accepted = outcome.bytes > 0
 			case errors.Is(readErr, io.EOF):
+				outcome.accepted = outcome.bytes > 0
+			case errors.Is(readErr, errSteadyWindowReached):
 				outcome.accepted = outcome.bytes > 0
 			case readErr != nil && ownDeadlineExpired():
 				outcome.accepted = outcome.bytes > 0
