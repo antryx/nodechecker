@@ -114,6 +114,11 @@ type NodeReport struct {
 	// （例如 IPv6 不可用 / DNS 无记录 / TLS 握手被重置，译文可能都写成「连接失败」）。
 	rawErr string
 
+	// fallbackNote 记录冷启动失败后「备用探测地址」的结果（仅 -debug 诊断展示）。
+	// 备用探测存在的意义是排除「单站点被出口屏蔽」，但它对真死节点是纯等待；
+	// 记下来才能用数据判断这条路径救回了多少节点、又空耗了多少秒。
+	fallbackNote string
+
 	// 失败自动重测
 	Attempts    int    // 实际尝试次数（含首次）
 	Retried     bool   // 是否发生过自动重测
@@ -1401,6 +1406,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 			return nil, "", false, hasHTTPResponse(cold.StatusCode)
 		}
 		// 冷启动失败时，换用备用探测地址再确认 1 次（既排除单站点偶发阻断，又避免死节点重复空耗超时）
+		coldPrimaryMs := cold.Ms
 		altURL := r.cfg.Latency.FallbackProbeURL
 		if altURL == "" {
 			altURL = targetURL
@@ -1409,6 +1415,9 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 		if alt.OK {
 			cold = alt
 			ttfbMs, ok, targetURL = alt.Ms, true, altURL
+			if r.debug {
+				rep.fallbackNote = fmt.Sprintf("首源失败 %.1fs 后备用探测成功", coldPrimaryMs/1000)
+			}
 		} else {
 			if errors.Is(ctx.Err(), context.Canceled) {
 				rep.Alive = false
@@ -1430,6 +1439,9 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 				rep.rawErr = cold.RawErr
 			}
 			rep.ColdTiming = cold.Timing
+			if r.debug {
+				rep.fallbackNote = fmt.Sprintf("首源失败 %.1fs 后备用探测也失败", coldPrimaryMs/1000)
+			}
 			return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
 		}
 	}
@@ -1734,6 +1746,12 @@ func stage1Detail(rep *NodeReport) string {
 			detail += "｜"
 		}
 		detail += "原始错误 " + rep.rawErr
+	}
+	if rep.fallbackNote != "" {
+		if detail != "" {
+			detail += "｜"
+		}
+		detail += rep.fallbackNote
 	}
 	t := rep.ColdTiming
 	if t.TunnelMs <= 0 && t.TLSMs <= 0 && t.FirstByteMs <= 0 {
