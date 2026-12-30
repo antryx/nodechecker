@@ -1960,6 +1960,11 @@ type speedMeasureResult struct {
 	connectMs  float64
 	transferMs float64
 	steady     bool
+	// 命中第几个测速源（1 起）与源总数；failedMs 是命中前在失败源上耗掉的毫秒数。
+	// 只用于诊断链路，让"回退惩罚"和"节点间用了不同 CDN"这两件事可以被量出来。
+	sourceIdx   int
+	sourceCount int
+	failedMs    float64
 }
 
 const (
@@ -1970,6 +1975,9 @@ const (
 	// 判定"稳态"至少要有 500ms 窗口（更短会被单个 TCP 窗口的抖动带偏）。这是门槛不是目标：
 	// 把它抬到 1.5s 会把 13~20MB/s 的节点打回"含爬坡的整段平均"，实测数值反而低 22%。
 	speedSteadyMinTime = 500 * time.Millisecond
+	// 单个测速源跑不起来（750ms 内连预热需要的 128KB 都拿不到，即 <0.17MB/s）时
+	// 直接放弃它去试下一个源，不再把单源预算耗满。回退链本身一个不少。
+	speedHopelessSourceAfter = 750 * time.Millisecond
 	// 目标测量窗口：读满 1.5s 即收尾，既拿到足够长的样本，也不把剩余预算下完。
 	// 同一作业内对照（215 节点、3 条订阅、32 并发）：墙钟 -11%~-18%、测速阶段 -16%、
 	// 流量 -15%；<2MB/s 的慢节点数值 +14%~+58%（不再被"含爬坡的 4s 截断窗口"压低）。
@@ -1986,7 +1994,9 @@ func speedHeaderTimeout(timeout time.Duration) time.Duration {
 		return 0
 	}
 	if timeout >= 6*time.Second {
-		return 4 * time.Second
+		// 4s 会让"主源被屏蔽"的节点白等 4 秒才换源；3s 仍覆盖绝大多数代理的
+		// 建连+响应头（实测整轮 -1s/节点级别的浪费，且不至于误杀慢源）。
+		return 3 * time.Second
 	}
 	return timeout
 }
@@ -1998,6 +2008,12 @@ func formatSpeedStageDetail(sr speedMeasureResult, queued time.Duration) string 
 		meta = append(meta, fmt.Sprintf("排队 %.1fs", queued.Seconds()))
 	}
 	if sr.ok {
+		if sr.sourceCount > 0 && sr.sourceIdx > 0 {
+			meta = append(meta, fmt.Sprintf("源 %d/%d", sr.sourceIdx, sr.sourceCount))
+		}
+		if sr.failedMs >= 1000 {
+			meta = append(meta, fmt.Sprintf("先失败 %.1fs", sr.failedMs/1000))
+		}
 		if sr.connectMs > 0 {
 			meta = append(meta, fmt.Sprintf("启动等待 %.0fms", sr.connectMs))
 		}
@@ -2056,6 +2072,7 @@ func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *prox
 
 	streams, perStreamBytes := downloadStreamBudget(maxBytes, streams)
 	deadline, hasDeadline := speedCtx.Deadline()
+	var failedMs float64
 	for i, dlURL := range urls {
 		if speedCtx.Err() != nil {
 			return speedMeasureResult{}
@@ -2084,11 +2101,16 @@ func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *prox
 			}
 		}
 		adjusted := adjustCloudflareBytesParam(dlURL, perStreamBytes)
+		attemptStart := time.Now()
 		res := r.tryDownloadStreamsDetailed(speedCtx, pClient, adjusted, perStreamBytes, streams, attemptTimeout, attemptHeaderTimeout)
 		if res.ok {
 			res.mbps = math.Round(res.mbps*100) / 100
+			res.sourceIdx = i + 1
+			res.sourceCount = len(urls)
+			res.failedMs = failedMs
 			return res
 		}
+		failedMs += float64(time.Since(attemptStart).Milliseconds())
 	}
 	return speedMeasureResult{}
 }
@@ -2210,6 +2232,7 @@ func (r *Runner) tryDownloadStreamsDetailed(
 		bodyStarted     bool
 		bodyStart       time.Time
 		wireAtBodyStart uint64
+
 		warmDone        atomic.Bool
 		warmStart       time.Time
 		wireAtWarm      uint64
@@ -2217,6 +2240,17 @@ func (r *Runner) tryDownloadStreamsDetailed(
 		lastAcceptedEnd time.Time
 		wireAtLastEnd   uint64
 	)
+
+	// 看门狗：单源若在 750ms 内连 128KB 都吐不出来（<0.17MB/s），放弃该源换下一个。
+	// 这类源即便读满预算也凑不出稳态窗口，只是在拖时间。
+	if ownDeadline {
+		wd := time.AfterFunc(speedHopelessSourceAfter, func() {
+			if copiedTotal.Load() < speedWarmupMinBytes {
+				cancel()
+			}
+		})
+		defer wd.Stop()
+	}
 
 	for streamIdx := range streams {
 		wg.Add(1)
