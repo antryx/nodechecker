@@ -1468,7 +1468,6 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 	return httpCli, targetURL, true, false
 }
 
-
 func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, targetURL string, rep *NodeReport) {
 	pingTimeout := config.LatencyTimeoutDuration(r.cfg.Latency.TimeoutMS)
 	totalCount := r.cfg.Latency.PingCount
