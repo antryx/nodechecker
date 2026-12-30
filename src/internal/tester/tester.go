@@ -1380,6 +1380,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 
 	targetURL := r.cfg.Latency.ProbeURL
 	// 第 0 次：冷启动连接（包含代理握手 + TLS 握手 + HTTP 首字节响应 -> TTFB）
+	probeStarted := time.Now()
 	cold := probeHTTPOnceTimed(ctx, httpCli, targetURL, pingTimeout, true)
 	ttfbMs, ok, firstErr := cold.Ms, cold.OK, cold.Err
 	if !ok {
@@ -1411,7 +1412,16 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 		if altURL == "" {
 			altURL = targetURL
 		}
-		alt := probeHTTPOnceTimed(ctx, httpCli, altURL, pingTimeout, true)
+		// 备用探测与首源共享同一份超时预算：首源已经把 latency.timeout_ms 耗光时，
+		// 再发起备用探测只是把同一个超时白等第二遍（实测 221 节点里有 60 个走到这里，
+		// 两次都失败、合计 183s，其中 15 个各烧 10s，救回 0 个）。
+		// 首源快速失败（认证错误 / 连接被拒 / 握手失败）时仍有剩余预算，备用探测照常做第二意见。
+		var alt probeOutcome
+		if remaining := pingTimeout - time.Since(probeStarted); remaining > 0 {
+			alt = probeHTTPOnceTimed(ctx, httpCli, altURL, remaining, true)
+		} else if r.debug {
+			rep.fallbackNote = fmt.Sprintf("首源已耗光 %.1fs 预算，未再发起备用探测", pingTimeout.Seconds())
+		}
 		if alt.OK {
 			cold = alt
 			ttfbMs, ok, targetURL = alt.Ms, true, altURL

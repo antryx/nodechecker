@@ -403,3 +403,59 @@ func TestP5LatencySkipsFallbackOnAuthFailure(t *testing.T) {
 		t.Fatalf("expected fallback probe skipped on auth failure (1 hit), got %d", got)
 	}
 }
+
+// TestP5LatencyFallbackSharesTotalBudget 守住「备用探测共享首源超时预算」：
+// 首源把 timeout_ms 全耗光（挂起）时不再发起第二次完整超时的探测——实测 221 节点里
+// 60 个走这条路，两次都失败、合计 183s，救回 0 个。首源快速失败时仍会做第二意见。
+func TestP5LatencyFallbackSharesTotalBudget(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hang" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	pHost, pPort := startLocalHTTPProxy(t)
+
+	cfg := config.DefaultConfig()
+	cfg.Latency.ProbeURL = target.URL + "/hang"
+	cfg.Latency.FallbackProbeURL = target.URL + "/ok"
+	cfg.Latency.PingCount = 1
+	cfg.Latency.TimeoutMS = 500
+	cfg.SpeedTest.Enabled = false
+	cfg.Unlock.Enabled = false
+	cfg.Advanced.Retry.Enabled = false
+
+	start := time.Now()
+	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
+	elapsed := time.Since(start)
+
+	if rep.Alive {
+		t.Fatalf("首源挂起应判不可达（备用探测不再续命），got %+v", rep)
+	}
+	if elapsed > 900*time.Millisecond {
+		t.Fatalf("elapsed=%v，备用探测多等了一个完整超时（预算未共享）", elapsed)
+	}
+
+	// 首源快速失败（连接被拒）时，剩余预算足够，备用探测仍应救回节点。
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer fast.Close()
+	cfg2 := config.DefaultConfig()
+	cfg2.Latency.ProbeURL = "http://127.0.0.1:1/unreachable" // 立即拒绝
+	cfg2.Latency.FallbackProbeURL = fast.URL
+	cfg2.Latency.PingCount = 1
+	cfg2.Latency.TimeoutMS = 2000
+	cfg2.SpeedTest.Enabled = false
+	cfg2.Unlock.Enabled = false
+	cfg2.Advanced.Retry.Enabled = false
+	rep2 := NewRunner(cfg2).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
+	if !rep2.Alive {
+		t.Fatalf("首源快速失败时备用探测应救回节点，got %+v", rep2)
+	}
+}
