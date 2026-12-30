@@ -13,11 +13,11 @@ import (
 )
 
 // TestP5RTTSamplesRunInParallel 守住「RTT 采样两路并发」这条优化：
-// 探测服务端每个请求固定睡 60ms，20 次采样串行需要 1.2s，
-// 两路并发应接近 0.6s。若有人把采样改回串行，这里会立刻变慢并失败。
+// 探测服务端每个请求固定睡 60ms，26 次采样串行需要 1.56s，
+// 两路并发应接近 0.8s（其中 2 个样本来自新建连接，会被按冷启动剔除）。若有人把采样改回串行，这里会立刻变慢并失败。
 func TestP5RTTSamplesRunInParallel(t *testing.T) {
 	const delay = 60 * time.Millisecond
-	const count = 20
+	const count = 26
 	var inFlight, maxInFlight atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := inFlight.Add(1)

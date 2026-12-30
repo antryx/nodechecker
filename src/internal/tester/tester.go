@@ -1742,6 +1742,17 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 // stage1Detail 阶段 1 的诊断明细：失败原因 + 冷启动分段耗时（有数据时才附上）
 func stage1Detail(rep *NodeReport) string {
 	detail := rep.ErrorMsg
+	if rep.P95Samples > 0 {
+		sample := fmt.Sprintf("RTT 样本 %d", rep.P95Samples)
+		if rep.P95Samples < MinP95Samples {
+			sample += "（不足 20，P95 记为 -）"
+		}
+		if detail != "" {
+			detail += "｜" + sample
+		} else {
+			detail = sample
+		}
+	}
 	if rep.rawErr != "" {
 		if detail != "" {
 			detail += "｜"
