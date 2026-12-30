@@ -204,7 +204,7 @@ func DefaultConfig() *Config {
 				"https://ash-speed.hetzner.com/100MB.bin",
 				"https://proof.ovh.net/files/100Mb.dat",
 			},
-			DownloadMB:          64,
+			DownloadMB:          20,
 			TimeoutSec:          10,
 			Streams:             1,
 			TotalSpeedLimitMiBS: 0,
