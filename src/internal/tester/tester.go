@@ -2239,18 +2239,17 @@ func (r *Runner) tryDownloadStreamsDetailed(
 		copiedAtWarm    int64
 		lastAcceptedEnd time.Time
 		wireAtLastEnd   uint64
-	)
 
-	// 看门狗：单源若在 750ms 内连 128KB 都吐不出来（<0.17MB/s），放弃该源换下一个。
-	// 这类源即便读满预算也凑不出稳态窗口，只是在拖时间。
-	if ownDeadline {
-		wd := time.AfterFunc(speedHopelessSourceAfter, func() {
-			if copiedTotal.Load() < speedWarmupMinBytes {
-				cancel()
-			}
-		})
-		defer wd.Stop()
-	}
+		// 看门狗：正文开始流动后 speedHopelessSourceAfter 内连 128KB 都吐不出来
+		//（<0.17MB/s），放弃该源换下一个——这类源读满预算也凑不出稳态窗口。
+		hopelessTimer *time.Timer
+	)
+	defer func() {
+		if hopelessTimer != nil {
+			hopelessTimer.Stop()
+		}
+	}()
+
 
 	for streamIdx := range streams {
 		wg.Add(1)
@@ -2335,6 +2334,15 @@ func (r *Runner) tryDownloadStreamsDetailed(
 							bodyStarted = true
 							bodyStart = outcome.firstBodyAt
 							wireAtBodyStart = outcome.wireAtFirstBody
+							// 看门狗只能在"正文开始流动"之后启动：建连与握手本身可能就要
+							// 几百毫秒，从请求发起时刻计时会把正常节点误杀。
+							if ownDeadline && hopelessTimer == nil {
+								hopelessTimer = time.AfterFunc(speedHopelessSourceAfter, func() {
+									if copiedTotal.Load() < speedWarmupMinBytes {
+										cancel()
+									}
+								})
+							}
 						}
 						timingMu.Unlock()
 					}
