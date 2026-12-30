@@ -135,7 +135,7 @@ type SpeedTestConfig struct {
 	FallbackURLs        []string `yaml:"fallback_urls"`           // 主测速地址不可达时的备用测速 CDN
 	DownloadMB          int      `yaml:"download_mb"`             // 单次尝试读满"预热+稳态窗口"所需字节的安全上限（MB）；正常节点读到窗口即停，远小于此值
 	TimeoutSec          int      `yaml:"timeout_sec"`             // 单节点测速超时时间（秒）
-	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
+	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 2：单条 TCP 流会被 cwnd/RTT 卡住，实测 2 流会让快节点读数高 7%~20%）
 	TotalSpeedLimitMiBS float64  `yaml:"total_speed_limit_mib_s"` // 全局总带宽限速（MiB/s，0 表示不限速）
 	SkipIfDead          bool     `yaml:"skip_if_dead"`            // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
 	RandomSpeedURL      bool     `yaml:"random_speed_url"`        // 为每个节点从 download_url + fallback_urls 池中随机选一个测速源，避免整批节点压同一 CDN（失败后仍按原回退链）
@@ -206,7 +206,7 @@ func DefaultConfig() *Config {
 			},
 			DownloadMB:          20,
 			TimeoutSec:          10,
-			Streams:             1,
+			Streams:             2,
 			TotalSpeedLimitMiBS: 0,
 			RandomSpeedURL:      false,
 			SkipIfDead:          true,
