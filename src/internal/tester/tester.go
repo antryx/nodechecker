@@ -1440,19 +1440,6 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 	return httpCli, targetURL, true, false
 }
 
-// rttSampleInFlight 是一次 RTT 采样的在途请求数。
-//
-// 单次采样只量「请求→首字节」的一个 RTT，串行采 30 次在 130ms 的跨境链路上就是 4 秒纯等待，
-// 而这段时间里节点什么都没算，只是排队等下一个 RTT。改成两路并发后，同样 30 个样本只需一半墙钟。
-// 并发数不能再往上加：更多在途请求会让样本互相排队，P95 会变成「排队延迟」而不是链路 RTT。
-const rttSampleInFlight = 2
-
-// rttSample 是一次 Keep-Alive RTT 采样的结果。
-type rttSample struct {
-	ms     float64
-	ok     bool
-	reused bool
-}
 
 func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, targetURL string, rep *NodeReport) {
 	pingTimeout := config.LatencyTimeoutDuration(r.cfg.Latency.TimeoutMS)
@@ -1472,32 +1459,21 @@ func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, t
 	consecutiveFailures := 0
 	discardedCold := 0
 	maxColdDiscards := min(max(totalCount/5, 3), 10)
-	for remaining := totalCount; remaining > 0 && ctx.Err() == nil; {
-		batch := min(rttSampleInFlight, remaining)
-		remaining -= batch
-		round := make([]rttSample, batch)
-		var wg sync.WaitGroup
-		for i := range batch {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				rtt, ok, reused := probeKeepAliveOnce(ctx, httpCli, targetURL, pingTimeout)
-				round[i] = rttSample{ms: rtt, ok: ok, reused: reused}
-			}()
+	for range totalCount {
+		if ctx.Err() != nil {
+			break
 		}
-		wg.Wait()
-		for _, one := range round {
-			if !one.ok {
-				consecutiveFailures++
-				continue
-			}
+		rtt, pingOK, reused := probeKeepAliveOnce(ctx, httpCli, targetURL, pingTimeout)
+		if pingOK {
 			consecutiveFailures = 0
-			if !one.reused && discardedCold < maxColdDiscards {
+			if !reused && discardedCold < maxColdDiscards {
 				discardedCold++
 				continue
 			}
-			samples = append(samples, one.ms)
+			samples = append(samples, rtt)
+			continue
 		}
+		consecutiveFailures++
 		if consecutiveFailures >= 3 {
 			break
 		}
