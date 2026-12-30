@@ -1963,20 +1963,21 @@ type speedMeasureResult struct {
 }
 
 const (
-	// 预热只需盖住 TCP/代理慢启动的一两个 RTT。原来的 500ms 在 20MB 预算下会把
-	// 快节点的整段下载都吞掉（25MB/s 时 0.8s 就下完了），使它们永远落不进稳态分支，
-	// 只能按"含爬坡的整段平均"记数；实测同一批节点把预算加大后中位数高 30%。
+	// 预热只需盖住 TCP/代理慢启动的一两个 RTT。原来的 500ms 在 20MB 预算下会把部分快节点
+	// 的整段下载都吞掉，使它们落不进稳态分支、只能按含爬坡的整段平均记数。
 	speedWarmupMinTime  = 200 * time.Millisecond
 	speedWarmupMinBytes = 128 * 1024
-	// 稳态窗口读满即收尾，并固定为 1.5s：实测 0.85s 窗口对 ≥10MB/s 的节点系统性低估约
-	// 30%（同一批节点把窗口拉到 1.6s 后中位 23.7 → 27.5、p75 29 → 52），窗口再长则逼近
-	// 长时间平均但流量翻倍。固定成同一把尺子，跨节点数值才有可比性；读满即停也不会再
-	// 把剩余预算下完（中低速节点从"读满 20MB / 4s"降到约 1.7s 一次）。
-	speedSteadyMinTime  = 1500 * time.Millisecond
+	// 判定"稳态"至少要有 500ms 窗口（更短会被单个 TCP 窗口的抖动带偏）。这是门槛不是目标：
+	// 把它抬到 1.5s 会把 13~20MB/s 的节点打回"含爬坡的整段平均"，实测数值反而低 22%。
+	speedSteadyMinTime = 500 * time.Millisecond
+	// 目标测量窗口：读满 1.5s 即收尾，既拿到足够长的样本，也不把剩余预算下完。
+	// 同一作业内对照（215 节点、3 条订阅、32 并发）：墙钟 -11%~-18%、测速阶段 -16%、
+	// 流量 -15%；<2MB/s 的慢节点数值 +14%~+58%（不再被"含爬坡的 4s 截断窗口"压低）。
+	speedSteadyTarget   = 1500 * time.Millisecond
 	speedSteadyMinBytes = 256 * 1024
 )
 
-// errSteadyWindowReached 表示"稳态窗口已读满"的主动收尾，和网络错误、
+// errSteadyWindowReached 表示"目标测量窗口已读满"的主动收尾，和网络错误、
 // 字节预算耗尽一样属于可接受的成功结束。
 var errSteadyWindowReached = errors.New("speed: steady window reached")
 
@@ -2324,11 +2325,11 @@ func (r *Runner) tryDownloadStreamsDetailed(
 					}
 				}
 				if readErr == nil && warmDone.Load() {
-					// 稳态窗口已读满：主动收尾，避免把剩余预算全下载完再算平均。
+					// 目标窗口已读满：主动收尾，避免把剩余预算全下载完再算平均。
 					timingMu.Lock()
 					ws := warmStart
 					timingMu.Unlock()
-					if !ws.IsZero() && time.Since(ws) >= speedSteadyMinTime {
+					if !ws.IsZero() && time.Since(ws) >= speedSteadyTarget {
 						readErr = errSteadyWindowReached
 					}
 				}
