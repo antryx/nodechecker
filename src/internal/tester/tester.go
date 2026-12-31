@@ -1593,6 +1593,7 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 	defer cancel()
 	if traceTTFB {
 		reqCtx = httptrace.WithClientTrace(reqCtx, col.trace())
+	}
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
