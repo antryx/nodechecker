@@ -436,7 +436,6 @@ func TestB3SharedNodeBudgetAcrossRetryDead(t *testing.T) {
 	cfg.Latency.ProbeURL = srv.URL
 	cfg.Latency.FallbackProbeURL = srv.URL
 	cfg.Latency.TimeoutMS = 5000
-	cfg.Latency.PingCount = 1
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = true

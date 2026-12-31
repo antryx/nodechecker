@@ -148,7 +148,6 @@ func budgetTestConfig(target *httptest.Server) *config.Config {
 	cfg.Latency.Enabled = true
 	cfg.Latency.ProbeURL = target.URL + "/generate_204"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_204"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 1500
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = target.URL + "/down"
@@ -297,7 +296,6 @@ func TestNodeBudgetCutDuringColdProbeIsNotReportedDead(t *testing.T) {
 
 	cfg := budgetTestConfig(srv)
 	cfg.Latency.TimeoutMS = 5000
-	cfg.Latency.PingCount = 1
 	cfg.SpeedTest.Enabled = false
 	cfg.Network.NodeTimeoutSec = 1
 

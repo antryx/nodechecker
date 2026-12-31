@@ -113,7 +113,6 @@ func TestP6HeavySemSkipsDeadAndExcludesQueueWait(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Network.Concurrent = 2
 	cfg.Latency.TimeoutMS = 300
-	cfg.Latency.PingCount = 3
 	cfg.SpeedTest.Enabled = false
 	cfg.SpeedTest.SkipIfDead = true
 	cfg.Unlock.Enabled = false
@@ -168,7 +167,6 @@ func TestP6HeavySemSkipsDeadAndExcludesQueueWait(t *testing.T) {
 	cfg.Latency.ProbeURL = liveTarget.URL + "/ok"
 	cfg.Latency.FallbackProbeURL = liveTarget.URL + "/ok"
 	cfg.Network.NodeTimeoutSec = 1
-	cfg.Latency.PingCount = 3
 	runner2 := NewRunner(cfg)
 	for range cap(runner2.heavySem) {
 		runner2.heavySem <- struct{}{}
@@ -195,7 +193,7 @@ func TestP6HeavySemSkipsDeadAndExcludesQueueWait(t *testing.T) {
 	if ctx2.Err() != nil {
 		t.Fatalf("queue-wait check reached its test deadline: %v", ctx2.Err())
 	}
-	if !rep2.Alive || rep2.P95Samples != 3 || rep2.Truncated {
-		t.Fatalf("queue wait ate node budget or failed: alive=%v samples=%d truncated=%v err=%q", rep2.Alive, rep2.P95Samples, rep2.Truncated, rep2.ErrorMsg)
+	if !rep2.Alive || rep2.Truncated {
+		t.Fatalf("queue wait ate node budget or failed: alive=%v truncated=%v err=%q", rep2.Alive, rep2.Truncated, rep2.ErrorMsg)
 	}
 }

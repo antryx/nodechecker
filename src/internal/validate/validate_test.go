@@ -3,7 +3,6 @@ package validate
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -48,7 +47,6 @@ latency:
   enabled: true
   probe_url: "https://cp.cloudflare.com/generate_204"
   fallback_probe_url: "https://www.gstatic.com/generate_204"
-  ping_count: 30
   timeout_ms: 5000
 speedtest:
   enabled: true
@@ -102,7 +100,6 @@ latency:
   enabled: false
   probe_url: "cp.cloudflare.com/generate_204"
   fallback_probe_url: "https://www.gstatic.com/generate_204"
-  ping_count: 2
   timeout_ms: 200
 speedtest:
   enabled: true
@@ -233,42 +230,6 @@ func TestRemovedConfigFieldsAreRejected(t *testing.T) {
 	}
 }
 
-// P95 需要足够样本量：ping_count < 20 时必须给出警告（否则该列每次运行都会大幅跳动）
-func TestValidatePingCountTooLowForP95(t *testing.T) {
-	body := func(pingCount int) string {
-		return `
-inputs:
-  manual_nodes:
-    - "vless://uuid@example.com:443?security=tls&sni=example.com#N1"
-latency:
-  enabled: true
-  probe_url: "https://cp.cloudflare.com/generate_204"
-  ping_count: ` + strconv.Itoa(pingCount) + `
-  timeout_ms: 5000
-output:
-  csv_file: "result.csv"
-`
-	}
-
-	// ping_count=10 → 必须报「采样次数偏少」
-	res := validateConfigFile(writeTemp(t, body(10)))
-	is := findIssue(res.Issues, "latency.ping_count")
-	if is == nil {
-		t.Fatalf("ping_count=10 应报 P95 样本不足，实际无相关 issue：%+v", res.Issues)
-	}
-	if is.Level != LevelWarn {
-		t.Errorf("应为 LevelWarn，got %s", is.Level)
-	}
-	if !strings.Contains(is.Suggestion, "P95") {
-		t.Errorf("建议里应说明 P95 的样本量要求，got %q", is.Suggestion)
-	}
-
-	// ping_count=30 → 不应再报任何 ping_count 问题
-	res = validateConfigFile(writeTemp(t, body(30)))
-	if is := findIssue(res.Issues, "latency.ping_count"); is != nil {
-		t.Errorf("ping_count=30 不应报问题，got %s: %s", is.Level, is.Problem)
-	}
-}
 func TestEmptyYAMLNotSyntaxErrorAndNoValidationDirectoryCreation(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "empty.yaml")
 	if e := os.WriteFile(p, []byte("# empty\n"), 0600); e != nil {
@@ -315,22 +276,22 @@ func TestReviewWarningsUseOriginalConfig(t *testing.T) {
 	p := writeTemp(t, `inputs:
   subscriptions: ["https://example.com/a b"]
 latency:
-  ping_count: 2
+  timeout_ms: 900
 advanced:
   retry:
     enabled: true
     max_attempts: 5
 `)
 	r := validateConfigFile(p)
-	space, ping, retry := 0, 0, 0
+	space, timeout, retry := 0, 0, 0
 	for _, i := range r.Issues {
 		if strings.Contains(i.Problem, "订阅链接包含空格") {
 			space++
 		}
-		if i.Field == "latency.ping_count" {
-			ping++
-			if !strings.Contains(i.Suggestion, "20") {
-				t.Fatal("P95 lower bound omitted")
+		if i.Field == "latency.timeout_ms" {
+			timeout++
+			if i.Level != LevelWarn || !strings.Contains(i.Suggestion, "3000") {
+				t.Fatal("latency timeout clamp warning missing")
 			}
 		}
 		if i.Field == "advanced.retry.max_attempts" {
@@ -340,8 +301,8 @@ advanced:
 			}
 		}
 	}
-	if space != 1 || ping != 1 || retry != 1 {
-		t.Fatalf("space=%d ping=%d retry=%d", space, ping, retry)
+	if space != 1 || timeout != 1 || retry != 1 {
+		t.Fatalf("space=%d timeout=%d retry=%d", space, timeout, retry)
 	}
 }
 

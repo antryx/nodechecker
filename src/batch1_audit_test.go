@@ -47,8 +47,8 @@ func TestPrintRunSummaryBatch1(t *testing.T) {
 	// 这些数值不是充分必要条件的死亡哨兵：存活零带宽与正带宽 TTFB=0
 	// 都必须保留，汇总也要单独计数零带宽存活行。
 	reports = []tester.NodeReport{
-		{Alive: true, BandwidthMBps: 0, SpeedFailed: true, TTFBMs: 601, P95Samples: 1},
-		{Alive: true, BandwidthMBps: 3.75, TTFBMs: 0, P95Samples: 30},
+		{Alive: true, BandwidthMBps: 0, SpeedFailed: true, TTFBMs: 601},
+		{Alive: true, BandwidthMBps: 3.75, TTFBMs: 0},
 		{Alive: false, FailureKind: "timeout"},
 	}
 	outSpeed := capture(func() {

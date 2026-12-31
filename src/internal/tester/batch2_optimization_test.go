@@ -46,61 +46,6 @@ func TestComputeSpeedPipeCap(t *testing.T) {
 	}
 }
 
-func TestSampleKeepAliveRTTDiscardsReconnectOutliers(t *testing.T) {
-	t.Run("discards_single_cold_reconnect", func(t *testing.T) {
-		var calls atomic.Int32
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			n := calls.Add(1)
-			if n == 1 {
-				// 强制断开冷启动连接，使 sampleKeepAliveRTT 的第 1 次探测必走重连（Reused=false）。
-				w.Header().Set("Connection", "close")
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-			if n == 2 {
-				time.Sleep(80 * time.Millisecond)
-			}
-			w.WriteHeader(http.StatusNoContent)
-		}))
-		defer srv.Close()
-
-		cfg := config.DefaultConfig()
-		cfg.Latency.ProbeURL = srv.URL
-		cfg.Latency.PingCount = 21
-		pc := &proxyclient.Client{Transport: &http.Transport{}}
-		defer pc.Transport.CloseIdleConnections()
-
-		var rep NodeReport
-		(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), pc, &rep)
-		if !rep.Alive || rep.P95Samples != 20 {
-			t.Fatalf("got alive=%v samples=%d, want true/20 (calls=%d)", rep.Alive, rep.P95Samples, calls.Load())
-		}
-		if rep.P95Ms >= 50 {
-			t.Fatalf("cold reconnect outlier leaked into P95: %.1fms", rep.P95Ms)
-		}
-	})
-
-	t.Run("falls_back_when_server_never_reuses", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Connection", "close")
-			w.WriteHeader(http.StatusNoContent)
-		}))
-		defer srv.Close()
-
-		cfg := config.DefaultConfig()
-		cfg.Latency.ProbeURL = srv.URL
-		cfg.Latency.PingCount = 22
-		pc := &proxyclient.Client{Transport: &http.Transport{}}
-		defer pc.Transport.CloseIdleConnections()
-
-		var rep NodeReport
-		(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), pc, &rep)
-		// PingCount=22 → maxColdDiscards=min(max(22/5,3),10)=4 → 其余 18 个样本必须回退计入。
-		if !rep.Alive || rep.P95Samples != 18 {
-			t.Fatalf("got alive=%v samples=%d, want true/18", rep.Alive, rep.P95Samples)
-		}
-	})
-}
 
 func TestMeasureDownloadSpeedReservesFallbackBudget(t *testing.T) {
 	payload := bytes.Repeat([]byte("F"), 1024*1024)

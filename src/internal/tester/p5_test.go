@@ -67,7 +67,6 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = target.URL + "/generate_24"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_24"
-	cfg.Latency.PingCount = 3
 	cfg.Latency.TimeoutMS = 1200
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = target.URL + "/down"
@@ -107,8 +106,8 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	if !rep.Retried || rep.Attempts != 2 || rep.RetryReason != "带宽为 0" {
 		t.Fatalf("unexpected retry metadata: retried=%v attempts=%d reason=%q", rep.Retried, rep.Attempts, rep.RetryReason)
 	}
-	if got := probeHits.Load(); got != int32(1+cfg.Latency.PingCount) {
-		t.Fatalf("latency stage should run once (%d hits), got %d", 1+cfg.Latency.PingCount, got)
+	if got := probeHits.Load(); got != 1 {
+		t.Fatalf("latency stage should run exactly one TTFB probe, got %d", got)
 	}
 	if got, want := downHits.Load(), 2*streams; got != want {
 		t.Fatalf("speed stage should run twice (%d down hits), got %d", want, got)
@@ -151,7 +150,6 @@ func TestP5RetryZeroSpeedRespectsMaxAttempts3(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = target.URL + "/generate_24"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_24"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 1200
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = target.URL + "/down"
@@ -391,11 +389,10 @@ func TestP5LatencySkipsFallbackOnAuthFailure(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = "http://probe.invalid/1"
 	cfg.Latency.FallbackProbeURL = "http://probe.invalid/2"
-	cfg.Latency.PingCount = 3
 	cfg.Latency.TimeoutMS = 500
 
 	var rep NodeReport
-	(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), &proxyclient.Client{Transport: tr}, &rep)
+	(&Runner{cfg: cfg}).probeColdConnect(context.Background(), &proxyclient.Client{Transport: tr}, &rep)
 	if rep.Alive || rep.FailureKind != "network" || rep.ErrorMsg != "认证失败（密码 / UUID 错误）" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
@@ -424,7 +421,6 @@ func TestP5LatencyFallbackSharesTotalBudget(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = target.URL + "/hang"
 	cfg.Latency.FallbackProbeURL = target.URL + "/ok"
-	cfg.Latency.PingCount = 1
 	cfg.Latency.TimeoutMS = 500
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false
@@ -449,7 +445,6 @@ func TestP5LatencyFallbackSharesTotalBudget(t *testing.T) {
 	cfg2 := config.DefaultConfig()
 	cfg2.Latency.ProbeURL = "http://127.0.0.1:1/unreachable" // 立即拒绝
 	cfg2.Latency.FallbackProbeURL = fast.URL
-	cfg2.Latency.PingCount = 1
 	cfg2.Latency.TimeoutMS = 2000
 	cfg2.SpeedTest.Enabled = false
 	cfg2.Unlock.Enabled = false

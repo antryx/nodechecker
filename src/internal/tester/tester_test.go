@@ -176,7 +176,6 @@ func TestEndToEndRunnerStrictCountAndMetrics(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = targetSrv.URL + "/generate_204"
 	cfg.Latency.FallbackProbeURL = targetSrv.URL + "/generate_204"
-	cfg.Latency.PingCount = 20
 	cfg.Latency.TimeoutMS = 1500
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = targetSrv.URL + "/down"
@@ -236,8 +235,8 @@ func TestEndToEndRunnerStrictCountAndMetrics(t *testing.T) {
 	if !reports[1].Alive {
 		t.Fatalf("expected live proxy report[1] to be Alive, got error: %s", reports[1].ErrorMsg)
 	}
-	if reports[1].TTFBMs <= 0 || reports[1].P95Ms <= 0 {
-		t.Errorf("expected positive latency metrics on live proxy, got %+v", reports[1])
+	if reports[1].TTFBMs <= 0 {
+		t.Errorf("expected positive TTFB on live proxy, got %+v", reports[1])
 	}
 	if reports[1].BandwidthMBps <= 0 {
 		t.Errorf("expected positive download bandwidth MB/s on local proxy, got %.2f", reports[1].BandwidthMBps)
@@ -260,7 +259,6 @@ func TestRegionAssignmentAndFailureKind(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = target.URL + "/generate_204"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_204"
-	cfg.Latency.PingCount = 3
 	cfg.Latency.TimeoutMS = 1200
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false
@@ -335,7 +333,6 @@ func TestRetryZeroSpeed(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = target.URL + "/generate_204"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_204"
-	cfg.Latency.PingCount = 3
 	cfg.Latency.TimeoutMS = 1200
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = target.URL + "/down"
@@ -392,7 +389,6 @@ func TestRetryDisabledNoExtraAttempt(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = target.URL + "/generate_204"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_204"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 800
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false

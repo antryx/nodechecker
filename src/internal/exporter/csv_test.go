@@ -29,7 +29,6 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 			Alive:         true,
 			BandwidthMBps: 12.34,
 			TTFBMs:        185,
-			P95Ms:         99,
 			Region:        "JP",
 			Unlocks: map[string]unlock.Result{
 				"ip_native":   {RawValue: "原生"},
@@ -72,7 +71,6 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 	}
 
 	headers := rows[0]
-	// 注意：P95(ms) 现已是正式列（替换原「抖动(ms)」），故不再列入禁止项。
 	// 禁止项只保留「曾从主表移除且不应回归」的列。
 	forbidden := []string{"延迟(ms)", "P50(ms)", "P90(ms)", "IP纯净度", "IP风险", "抖动(ms)", "丢包率(%)"}
 	for _, col := range forbidden {
@@ -81,7 +79,7 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 		}
 	}
 
-	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "P95(ms)", "地区", "核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号", "核验覆盖", "ChatGPT网页"}
+	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "地区", "核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号", "核验覆盖", "ChatGPT网页"}
 	for i, want := range wantPrefix {
 		if i >= len(headers) {
 			t.Fatalf("header[%d] missing, want %q (len=%d, full headers: %v)", i, want, len(headers), headers)
@@ -290,7 +288,7 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	}
 	metaCols := map[string]bool{
 		"节点": true, "协议": true, "入口地址": true, "带宽(MB/s)": true,
-		"TTFB(ms)": true, "P95(ms)": true, "地区": true, "落地IP": true,
+		"TTFB(ms)": true, "地区": true, "落地IP": true,
 		"核心归属": true, "接入用途": true, "网段特征": true, "匿名属性": true,
 		"滥用信号": true, "核验覆盖": true, "ASN/机构": true,
 	}

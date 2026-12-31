@@ -73,7 +73,7 @@ func TestLatencyDisabledGeoFailureDoesNotImplyDead(t *testing.T) {
 	cfg.Unlock.Enabled = false
 	cfg.SpeedTest.Enabled = false
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
-	if !rep.Alive || rep.TTFBMs != 0 || rep.P95Samples != 0 {
+	if !rep.Alive || rep.TTFBMs != 0 {
 		t.Fatalf("successful connectivity probe must not be treated as dead or latency sampled: %+v", rep)
 	}
 }

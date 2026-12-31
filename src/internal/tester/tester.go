@@ -1,4 +1,4 @@
-// Package tester 负责单节点检测：代理拨号、延迟采样（TTFB / P95）、落地识别、
+// Package tester 负责单节点检测：代理拨号、TTFB 探测、落地识别、
 // 媒体/AI 解锁检测、带宽测速、失败自动重测与单节点总预算，产出与输入严格 1:1 的 NodeReport。
 package tester
 
@@ -16,7 +16,6 @@ import (
 	"net/http/httptrace"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -71,7 +70,7 @@ const retryBackoffStep = 700 * time.Millisecond
 // 仍然声称复用了延迟、落地或解锁结论。
 func retryReuseDetail(rep NodeReport) string {
 	var reused []string
-	if rep.TTFBMs > 0 || rep.P95Ms > 0 || rep.P95Samples > 0 {
+	if rep.TTFBMs > 0 {
 		reused = append(reused, "延迟")
 	}
 	if rep.LandingIP != "" && rep.LandingIP != "-" {
@@ -86,9 +85,6 @@ func retryReuseDetail(rep NodeReport) string {
 	return "仅重测带宽；复用已获得的" + strings.Join(reused, "、") + "结果"
 }
 
-// MinP95Samples 是 P95 被认为有统计意义的最小样本数；exporter 据此决定是否输出 P95。
-const MinP95Samples = 20
-
 // NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）
 type NodeReport struct {
 	Index         int
@@ -102,8 +98,6 @@ type NodeReport struct {
 	Region        string  // 落地国家/地区二位码（如 US / JP / HK / TW / SG），失败为 "-"
 	BandwidthMBps float64 // 下载带宽 MB/s
 	TTFBMs        float64 // 首包响应耗时 ms（冷启动连接）
-	P95Ms         float64 // 成功样本的 95 分位 RTT（优先剔除冷重连；若持续 Connection: close 超上限则回退计入；失败样本不计入）
-	P95Samples    int     // 成功采样数；不足 20 时 P95 不可用
 	Unlocks       map[string]unlock.Result
 
 	// 冷启动探测的分段耗时（仅 -debug 诊断链路展示，不进 CSV / 控制台）
@@ -606,8 +600,6 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 
 	// 阶段 1a：轻量冷启动探活（不占用 heavySem，使死节点快速排空）
 	var (
-		latHTTPCli       *http.Client
-		latTarget        string
 		coldElapsed      time.Duration
 		coldStart        time.Time
 		tunnelProvenHTTP bool
@@ -615,7 +607,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	if r.cfg.Latency.Enabled {
 		coldStart = time.Now()
 		latCtx, cancelLat := budget.context(ctx)
-		latHTTPCli, latTarget, _, tunnelProvenHTTP = r.probeColdConnect(latCtx, pClient, &rep)
+		_, tunnelProvenHTTP = r.probeColdConnect(latCtx, pClient, &rep)
 		cancelLat()
 		coldElapsed = time.Since(coldStart)
 		budget.settle(coldElapsed)
@@ -625,7 +617,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			rep.ErrorMsg = "任务已取消"
 			rep.FailureReason = ReasonNone
 			if r.cfg.Latency.Enabled {
-				addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, false, stage1Detail(&rep))
+				addStage(tr, "阶段1 TTFB 探测", coldStart, false, stage1Detail(&rep))
 			}
 			return rep, attemptCountry, attemptUnlock
 		}
@@ -636,14 +628,14 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			rep.FailureKind = "budget"
 		}
 		if (rep.Alive || rep.FailureKind == "budget") && budget.exhausted() {
-			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
+			addStage(tr, "阶段1 TTFB 探测", coldStart, rep.Alive, stage1Detail(&rep))
 			budget.markTruncated(&rep, "延迟采样", tr, coldStart)
 			return rep, attemptCountry, attemptUnlock
 		}
 		// 已收到任何 HTTP 响应（包括非 2xx）都证明请求到达了 HTTP 层；
 		// 非 2xx 仍不算可用延迟，但应继续用独立证据判断，而不是直接按死节点早退。
 		if !rep.Alive && r.cfg.SpeedTest.SkipIfDead && !tunnelProvenHTTP {
-			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
+			addStage(tr, "阶段1 TTFB 探测", coldStart, rep.Alive, stage1Detail(&rep))
 			return rep, attemptCountry, attemptUnlock
 		}
 	}
@@ -656,7 +648,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			defer func() { <-r.speedPipeSem }()
 		case <-ctx.Done():
 			if r.cfg.Latency.Enabled {
-				addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
+				addStage(tr, "阶段1 TTFB 探测", coldStart, rep.Alive, stage1Detail(&rep))
 			}
 			if !rep.Alive {
 				rep.FailureKind = "cancelled"
@@ -666,7 +658,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		}
 	}
 
-	// 进入重阶段（Keep-Alive RTT 采样 → 落地识别 → 解锁检测）：严格受 concurrent 并发位限制，
+	// 进入重阶段（落地识别 → 解锁检测）：严格受 concurrent 并发位限制，
 	// 排队时间不计入单节点预算，且在进入阶段 4 测速前释放 heavySem。
 	earlyExit := false
 	releaseHeavy := func() {}
@@ -676,7 +668,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			releaseHeavy = func() { <-r.heavySem }
 		case <-ctx.Done():
 			if r.cfg.Latency.Enabled {
-				addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
+				addStage(tr, "阶段1 TTFB 探测", coldStart, rep.Alive, stage1Detail(&rep))
 			}
 			if !rep.Alive {
 				rep.FailureKind = "cancelled"
@@ -689,29 +681,9 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	func() {
 		defer releaseHeavy()
 
-		// 阶段 1b：Keep-Alive 连续 RTT 采样（P95）
-		if r.cfg.Latency.Enabled && rep.Alive && latHTTPCli != nil {
-			rttStart := time.Now()
-			rttCtx, cancelRTT := budget.context(ctx)
-			r.sampleKeepAliveRTT(rttCtx, latHTTPCli, latTarget, &rep)
-			cancelRTT()
-			latHTTPCli.CloseIdleConnections()
-			rttElapsed := time.Since(rttStart)
-			budget.settle(rttElapsed)
-			if tr != nil {
-				tr.Stages = append(tr.Stages, debuglog.Stage{
-					Name:    "阶段1 延迟采样（TTFB / P95）",
-					Elapsed: roundMs(coldElapsed + rttElapsed),
-					OK:      rep.Alive,
-					Detail:  stage1Detail(&rep),
-				})
-			}
-			if budget.markTruncated(&rep, "延迟采样", tr, rttStart) {
-				earlyExit = true
-				return
-			}
-		} else if r.cfg.Latency.Enabled {
-			addStage(tr, "阶段1 延迟采样（TTFB / P95）", coldStart, rep.Alive, stage1Detail(&rep))
+		// 阶段 1 只有一次 TTFB 冷启动探测，结果在这里落进诊断链路。
+		if r.cfg.Latency.Enabled {
+			addStage(tr, "阶段1 TTFB 探测", coldStart, rep.Alive, stage1Detail(&rep))
 		}
 
 		// 阶段 2：识别落地 IP 与国家/地区码；关闭时仍可用独立的延迟/连通探测判断存活。
@@ -1351,14 +1323,6 @@ func (r *Runner) shouldSkipFallbackProbe(proto, server, firstErr string) bool {
 	return r.preflightHints.NoAnswer[host] || r.preflightHints.Unreachable[host]
 }
 
-// measureLatencySuite 执行首包冷启动探测 (TTFB) + PingCount 轮 Keep-Alive 延迟采样
-func (r *Runner) measureLatencySuite(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) {
-	httpCli, targetURL, ok, _ := r.probeColdConnect(ctx, pClient, rep)
-	if !ok {
-		return
-	}
-	r.sampleKeepAliveRTT(ctx, httpCli, targetURL, rep)
-}
 
 // hasHTTPResponse 只判断是否已经收到 HTTP 响应。非 2xx 不能作为可用延迟样本，
 // 但它仍证明请求到达了 HTTP 层，后续应使用独立的落地、解锁和测速证据，而不是直接判死。
@@ -1373,13 +1337,13 @@ func hasHTTPResponse(code int) bool {
 // 因此剩余不足这个值时直接判不可达；首源快速失败时剩余预算通常有几秒，第二意见照常保留。
 const minFallbackProbeBudget = 500 * time.Millisecond
 
-func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) (*http.Client, string, bool, bool) {
+func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Client, rep *NodeReport) (bool, bool) {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		rep.Alive = false
 		rep.ErrorMsg = "任务已取消"
 		rep.FailureKind = "cancelled"
 		rep.FailureReason = ReasonNone
-		return nil, "", false, false
+		return false, false
 	}
 	pingTimeout := config.LatencyTimeoutDuration(r.cfg.Latency.TimeoutMS)
 	httpCli := pClient.HTTPClient(pingTimeout, 3)
@@ -1395,7 +1359,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 			rep.ErrorMsg = "任务已取消"
 			rep.FailureKind = "cancelled"
 			rep.FailureReason = ReasonNone
-			return nil, "", false, hasHTTPResponse(cold.StatusCode)
+			return false, hasHTTPResponse(cold.StatusCode)
 		}
 		if r.shouldSkipFallbackProbe(rep.Type, rep.Server, firstErr) {
 			rep.Alive = false
@@ -1410,7 +1374,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 				rep.rawErr = cold.RawErr
 			}
 			rep.ColdTiming = cold.Timing
-			return nil, "", false, hasHTTPResponse(cold.StatusCode)
+			return false, hasHTTPResponse(cold.StatusCode)
 		}
 		// 冷启动失败时，换用备用探测地址再确认 1 次（既排除单站点偶发阻断，又避免死节点重复空耗超时）
 		coldPrimaryMs := cold.Ms
@@ -1440,7 +1404,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 				rep.ErrorMsg = "任务已取消"
 				rep.FailureKind = "cancelled"
 				rep.FailureReason = ReasonNone
-				return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
+				return false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
 			}
 			rep.Alive = false
 			rep.ErrorMsg = "连接超时或握手不可达"
@@ -1458,68 +1422,17 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 			if r.debug && !strings.Contains(rep.fallbackNote, "未再发起备用探测") {
 				rep.fallbackNote = fmt.Sprintf("首源失败 %.1fs 后备用探测也失败", coldPrimaryMs/1000)
 			}
-			return nil, "", false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
+			return false, hasHTTPResponse(cold.StatusCode) || hasHTTPResponse(alt.StatusCode)
 		}
 	}
 
 	rep.Alive = true
 	rep.TTFBMs = math.Round(ttfbMs)
 	rep.ColdTiming = cold.Timing
-	return httpCli, targetURL, true, false
+	return true, false
 }
 
-func (r *Runner) sampleKeepAliveRTT(ctx context.Context, httpCli *http.Client, targetURL string, rep *NodeReport) {
-	pingTimeout := config.LatencyTimeoutDuration(r.cfg.Latency.TimeoutMS)
-	totalCount := r.cfg.Latency.PingCount
-	if totalCount > config.MaxLatencyPingCount {
-		totalCount = config.MaxLatencyPingCount
-	}
-	if totalCount < 0 {
-		totalCount = 0
-	}
-	samples := make([]float64, 0, totalCount)
 
-	// 在 Keep-Alive 连接上执行 PingCount 轮 RTT 采样。
-	// 若偶发连接重建（Reused=false），剔除冷启动握手样本以免拉高 P95；
-	// 若持续出现非复用响应超过剔除上限（如服务端始终返回 Connection: close），则回退计入后续样本以避免样本归零。
-	// 连续 3 轮全失败则提前跳出，避免死节点空耗超时。
-	consecutiveFailures := 0
-	discardedCold := 0
-	maxColdDiscards := min(max(totalCount/5, 3), 10)
-	for range totalCount {
-		if ctx.Err() != nil {
-			break
-		}
-		rtt, pingOK, reused := probeKeepAliveOnce(ctx, httpCli, targetURL, pingTimeout)
-		if pingOK {
-			consecutiveFailures = 0
-			if !reused && discardedCold < maxColdDiscards {
-				discardedCold++
-				continue
-			}
-			samples = append(samples, rtt)
-			continue
-		}
-		consecutiveFailures++
-		if consecutiveFailures >= 3 {
-			break
-		}
-	}
-
-	// 调用点（probeColdConnect 成功、生产路径的 rep.Alive 守卫）已保证节点可达，这里只记样本。
-	rep.P95Samples = len(samples)
-	if len(samples) < MinP95Samples {
-		return
-	}
-
-	slices.Sort(samples)
-	rep.P95Ms = math.Round(calcPercentile(samples, 95))
-}
-
-func probeKeepAliveOnce(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration) (float64, bool, bool) {
-	out := probeHTTPOnceTimedOpts(parentCtx, cli, targetURL, timeout, false, true)
-	return out.Ms, out.OK, out.Reused
-}
 
 // probeHTTPOnceDetail 发一次探测请求，返回耗时 / 成功与否 / 失败原因（用于 -debug 诊断链路）
 func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool, string) {
@@ -1544,7 +1457,6 @@ type ProbeTiming struct {
 type probeOutcome struct {
 	Ms         float64
 	OK         bool
-	Reused     bool
 	StatusCode int
 	Err        string
 	Reason     FailureReason // Err 的稳定分类，与 Err 由同一次 classifyRequestError 产出
@@ -1670,27 +1582,17 @@ func roundMs(d time.Duration) float64 {
 // probeHTTPOnceTimed 发一次探测请求，返回耗时 / 成功与否 / 中文失败原因 / 冷启动分段计时。
 // traceTTFB 为 true 时耗时取首字节（TTFB），否则取整个请求耗时。
 func probeHTTPOnceTimed(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) probeOutcome {
-	return probeHTTPOnceTimedOpts(parentCtx, cli, targetURL, timeout, traceTTFB, false)
+	return probeHTTPOnceTimedOpts(parentCtx, cli, targetURL, timeout, traceTTFB)
 }
 
-func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB, trackReused bool) probeOutcome {
+func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) probeOutcome {
 	start := time.Now()
 	col := newTimingCollector(start)
-	var reused atomic.Bool
 
 	reqCtx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 	if traceTTFB {
 		reqCtx = httptrace.WithClientTrace(reqCtx, col.trace())
-	} else if trackReused {
-		reqCtx = httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{
-			GotConn: func(info httptrace.GotConnInfo) {
-				if info.Reused {
-					reused.Store(true)
-				}
-			},
-		})
-	}
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -1739,23 +1641,12 @@ func probeHTTPOnceTimedOpts(parentCtx context.Context, cli *http.Client, targetU
 	if ms < 1 {
 		ms = 1
 	}
-	return probeOutcome{StatusCode: statusCode, Ms: ms, OK: true, Reused: reused.Load(), Timing: timing}
+	return probeOutcome{StatusCode: statusCode, Ms: ms, OK: true, Timing: timing}
 }
 
 // stage1Detail 阶段 1 的诊断明细：失败原因 + 冷启动分段耗时（有数据时才附上）
 func stage1Detail(rep *NodeReport) string {
 	detail := rep.ErrorMsg
-	if rep.P95Samples > 0 {
-		sample := fmt.Sprintf("RTT 样本 %d", rep.P95Samples)
-		if rep.P95Samples < MinP95Samples {
-			sample += "（不足 20，P95 记为 -）"
-		}
-		if detail != "" {
-			detail += "｜" + sample
-		} else {
-			detail = sample
-		}
-	}
 	if rep.rawErr != "" {
 		if detail != "" {
 			detail += "｜"
@@ -1871,23 +1762,6 @@ func sanitizeServerFromError(msg, server string) string {
 	return msg
 }
 
-func calcPercentile(sorted []float64, p float64) float64 {
-	n := len(sorted)
-	if n == 0 {
-		return 0
-	}
-	if n == 1 {
-		return sorted[0]
-	}
-	pos := (p / 100.0) * float64(n-1)
-	loIdx := int(math.Floor(pos))
-	hiIdx := int(math.Ceil(pos))
-	if loIdx == hiIdx {
-		return sorted[loIdx]
-	}
-	weight := pos - float64(loIdx)
-	return sorted[loIdx]*(1-weight) + sorted[hiIdx]*weight
-}
 
 func isValidISO2Country(cc string) bool {
 	return unlock.IsValidISO2Country(cc)

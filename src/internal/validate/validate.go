@@ -177,7 +177,6 @@ func checkNormalizedNegativeValues(res *Result, raw, effective *config.Config) {
 		{"network.concurrent", raw.Network.Concurrent, effective.Network.Concurrent},
 		{"network.speed_concurrent", raw.Network.SpeedConcurrent, effective.Network.SpeedConcurrent},
 		{"network.node_timeout_sec", raw.Network.NodeTimeoutSec, effective.Network.NodeTimeoutSec},
-		{"latency.ping_count", raw.Latency.PingCount, effective.Latency.PingCount},
 		{"latency.timeout_ms", raw.Latency.TimeoutMS, effective.Latency.TimeoutMS},
 		{"speedtest.download_mb", raw.SpeedTest.DownloadMB, effective.SpeedTest.DownloadMB},
 		{"speedtest.timeout_sec", raw.SpeedTest.TimeoutSec, effective.SpeedTest.TimeoutSec},
@@ -390,20 +389,7 @@ func checkNetwork(res *Result, cfg *config.Config) {
 func checkLatency(res *Result, cfg *config.Config) {
 	l := cfg.Latency
 	if !l.Enabled {
-		res.add(LevelInfo, "latency.enabled", "已关闭延迟检测，TTFB / P95 将无法反映真实情况", "除非只需解锁结果，否则建议开启")
-	}
-	// 安全上限必须无条件校验：运行时对超限 ping_count 是硬报错（见 main.go），
-	// 只在启用时报错会让「关闭延迟检测 + 超限」在 -validate 放行、正式运行时退出。
-	// 调优警告（过多/偏少）仍只在启用时给出（CON16）。
-	if l.PingCount > config.MaxLatencyPingCount {
-		res.add(LevelError, "latency.ping_count", fmt.Sprintf("采样次数超出安全上限（%d，最大 %d）", l.PingCount, config.MaxLatencyPingCount),
-			fmt.Sprintf("请设为 1~%d；30~50 次通常已足够", config.MaxLatencyPingCount))
-	} else if l.Enabled && l.PingCount > 100 {
-		res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数过多（%d）", l.PingCount), "30~50 次已足够，再多只增加耗时")
-	}
-	if l.Enabled && l.PingCount < 20 {
-		res.add(LevelWarn, "latency.ping_count", fmt.Sprintf("采样次数偏少（%d）", l.PingCount),
-			"有效样本不足 20 个时不会显示 P95（导出为 -）；建议设 30")
+		res.add(LevelInfo, "latency.enabled", "已关闭延迟检测，TTFB 将无法反映真实情况", "除非只需解锁结果，否则建议开启")
 	}
 	if l.TimeoutMS > config.MaxLatencyTimeoutMS {
 		res.add(LevelError, "latency.timeout_ms", fmt.Sprintf("单次探测超时超出安全上限（%d ms，最大 %d）", l.TimeoutMS, config.MaxLatencyTimeoutMS),

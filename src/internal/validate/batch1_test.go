@@ -134,14 +134,13 @@ inputs:
 	t.Run("CON16_disabled_latency_and_speed_suppress_tuning_warns", func(t *testing.T) {
 		cfg := config.DefaultConfig()
 		cfg.Latency.Enabled = false
-		cfg.Latency.PingCount = 2
 		cfg.SpeedTest.Enabled = false
 		cfg.Network.SpeedConcurrent = 16
 		res := &Result{}
 		checkNetwork(res, cfg)
 		checkLatency(res, cfg)
-		if is := findIssue(res.Issues, "latency.ping_count"); is != nil {
-			t.Fatalf("unexpected latency.ping_count warning when latency disabled: %+v", is)
+		if is := findIssue(res.Issues, "latency.timeout_ms"); is != nil {
+			t.Fatalf("unexpected latency.timeout_ms warning when latency disabled: %+v", is)
 		}
 		if is := findIssue(res.Issues, "network.speed_concurrent"); is != nil {
 			t.Fatalf("unexpected speed_concurrent warning when speedtest disabled: %+v", is)

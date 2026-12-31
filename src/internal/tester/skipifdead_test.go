@@ -29,7 +29,6 @@ func skipIfDeadConfig(skipIfDead bool) *config.Config {
 	cfg.Latency.Enabled = true
 	cfg.Latency.ProbeURL = "http://probe.invalid/generate_204"
 	cfg.Latency.FallbackProbeURL = "http://probe.invalid/generate_204"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 1500
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = "http://speed.invalid/down"

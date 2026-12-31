@@ -17,7 +17,7 @@ func unlockedReport(name, region string) tester.NodeReport {
 	rep := tester.NodeReport{
 		Index: 1, Name: name, Type: "ss", Server: "1.2.3.4:8388",
 		Alive: true, Region: region,
-		BandwidthMBps: 1.5, TTFBMs: 50, P95Samples: 30, P95Ms: 40,
+		BandwidthMBps: 1.5, TTFBMs: 50,
 	}
 	rep.Unlocks = map[string]unlock.Result{
 		"chatgpt_web": {

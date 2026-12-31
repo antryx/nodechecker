@@ -18,7 +18,6 @@ func TestFixedBaselineUnsafeRuntimeBoundsAreErrors(t *testing.T) {
 		field string
 	}{
 		{name: "timeout overflow", yaml: fmt.Sprintf("latency:\n  timeout_ms: %d\n", maxInt), field: "latency.timeout_ms"},
-		{name: "ping allocation", yaml: fmt.Sprintf("latency:\n  ping_count: %d\n", maxInt), field: "latency.ping_count"},
 		{name: "speed limit infinity", yaml: fmt.Sprintf("speedtest:\n  total_speed_limit_mib_s: %g\n", math.MaxFloat64), field: "speedtest.total_speed_limit_mib_s"},
 		{name: "download bytes", yaml: fmt.Sprintf("speedtest:\n  download_mb: %d\n", maxInt), field: "speedtest.download_mb"},
 		{name: "speed duration", yaml: fmt.Sprintf("speedtest:\n  timeout_sec: %d\n", maxInt), field: "speedtest.timeout_sec"},

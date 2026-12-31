@@ -23,36 +23,16 @@ func TestFixedBaselineUser05TimeoutMSOverflowDoesNotFailHealthyProbe(t *testing.
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = srv.URL
 	cfg.Latency.FallbackProbeURL = srv.URL
-	cfg.Latency.PingCount = 1
 	cfg.Latency.TimeoutMS = int(^uint(0) >> 1)
 	pc := &proxyclient.Client{Transport: &http.Transport{}}
 	defer pc.Transport.CloseIdleConnections()
 	rep := NodeReport{}
-	(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), pc, &rep)
+	(&Runner{cfg: cfg}).probeColdConnect(context.Background(), pc, &rep)
 	if !rep.Alive {
 		t.Fatalf("MaxInt timeout_ms overflowed and failed a healthy local probe: %+v", rep)
 	}
 }
 
-func TestFixedBaselineUser06HugePingCountDoesNotPanic(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Latency.PingCount = int(^uint(0) >> 1)
-	cfg.Latency.TimeoutMS = 100
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-	var recovered any
-	var rep NodeReport
-	func() {
-		defer func() { recovered = recover() }()
-		(&Runner{cfg: cfg}).sampleKeepAliveRTT(context.Background(), &http.Client{Transport: transport}, "http://127.0.0.1:1", &rep)
-	}()
-	if recovered != nil {
-		t.Fatalf("huge ping_count caused panic: %v", recovered)
-	}
-	if rep.P95Samples > config.MaxLatencyPingCount {
-		t.Fatalf("sample count exceeds hard limit: %d", rep.P95Samples)
-	}
-}
 
 func TestFixedBaselineUser07MaxFloatSpeedLimitDoesNotPanic(t *testing.T) {
 	cfg := config.DefaultConfig()
