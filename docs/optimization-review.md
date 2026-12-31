@@ -455,6 +455,21 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 6. `unlock` 包 8588 行生产代码里，`ip_quality.go` 2640 行 + `media_disney.go` 1837 行 = 52%，对应的是上表里信息量最低的 5 列。
 7. 配置面：`speedtest.total_speed_limit_mib_s`（默认 0，从未实测）、`speedtest.random_speed_url`（默认 false）、`output.include_server_column` / `include_ip_column` / `show_unlock_region`（默认全关）、`advanced.debug_keep_mihomo_logs` / `debug_log_max_per_node`（默认关）。都是"能用但没人开"的旋钮，删掉不改变默认行为，只减少要维护和要解释的东西。
 
+**三之补：落地结果（12-29，`refactor(unlock)!`）**
+
+按用户决定，只删 Netflix / Disney+ / Gemini 三个平台，IP 五列全部保留：
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 默认平台数 | 10 | **7**（5 项 IP + ChatGPT + Claude） |
+| CSV 列数 | 15 | **12** |
+| 阶段3 累计（65 节点） | 349s | **215s（−38%）** |
+| 阶段3 单节点中位 | 3.90s | **2.10s** |
+| 代码行数 | — | **−6757 行**（`core_media.go` / `media_disney.go` 整体删除 + `core_ai.go` 的 Gemini 段） |
+| 单测耗时（unlock 包） | 29.3s | **14.1s** |
+
+`go build ./... && go vet ./... && gofmt -l . && go test ./...` 全绿；5 订阅实跑 152 行、JSON/CSV 正常。
+
 **四、这些判断的边界**
 
 - 样本是 5 条公开**免费**订阅（机房 IP 为主）。换成住宅/移动线路池，`网段特征` 的「ISP段托管」「非住宅子段」等档位可能出现，那列就不再恒定 —— 结论要跟着样本走。
