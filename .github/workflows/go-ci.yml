@@ -153,10 +153,8 @@ jobs:
         if: ${{ !cancelled() }}
         run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags='-s -w' -o "$RUNNER_TEMP/node-checker-windows-amd64.exe" .
 
-      - name: Run tests
-        if: ${{ !cancelled() }}
-        run: go test ./... -count=1 2>&1 | tee "$RUNNER_TEMP/ci-tests.txt"
-
+      # -race 会跑同一批用例，再跑一次不带 -race 的 go test 只是把同一套测试做两遍
+      #（实测 119.9s + 153.6s）。只保留 -race 这一遍即可，失败信息仍然完整。
       - name: Race-check all packages
         if: ${{ !cancelled() }}
         run: go test -race ./... -count=1 2>&1 | tee "$RUNNER_TEMP/ci-race.txt"
@@ -174,7 +172,7 @@ jobs:
               [ -f "$file" ] || continue
               base="$(basename "$file")"
               printf '\n### %s\n\n```text\n' "$base"
-              if [ "$base" = "ci-tests.txt" ] || [ "$base" = "ci-race.txt" ]; then
+              if [ "$base" = "ci-race.txt" ]; then
                 grep -v 'http: TLS handshake error' "$file" | tail -150
               else
                 tail -150 "$file"

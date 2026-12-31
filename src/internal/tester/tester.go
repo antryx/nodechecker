@@ -1175,6 +1175,13 @@ func isNonRetryableDeadError(cur NodeReport) bool {
 	if cur.ErrorMsg == msgProxyAuth || cur.ErrorMsg == msgIPv6Disabled {
 		return true
 	}
+	// 重测只对「可能自己恢复」的故障有意义：超时、连接重置、提前关闭。
+	// 实测 65 次重测里 0 次转活、白花 77s 节点时间（docs/optimization-review.md §3.4）；
+	// DNS 无结果 / 拒绝连接 / TLS 握手失败 / QUIC 失败 / 认证失败都是确定性故障，重试必然重复同一结果。
+	switch cur.FailureReason {
+	case ReasonRefused, ReasonDNS, ReasonTLS, ReasonQUIC, ReasonAuth:
+		return true
+	}
 	return false
 }
 

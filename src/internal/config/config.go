@@ -324,49 +324,52 @@ func LoadBytes(data []byte) (*Config, error) {
 
 // Normalize 修正边界值
 func (c *Config) Normalize() {
+	// 兜底值一律取自 DefaultConfig()：写死字面量会在改默认值时留下「配置里改了、这里没改」的漂移
+	// （典型例子：speedtest.streams 的默认值从 1 调到 2 后，这里的 0→1 兜底仍停在旧值）。
+	d := DefaultConfig()
 	if c.Network.Concurrent <= 0 {
-		c.Network.Concurrent = 12
+		c.Network.Concurrent = d.Network.Concurrent
 	}
 	if c.Network.SpeedConcurrent <= 0 {
-		c.Network.SpeedConcurrent = 4
+		c.Network.SpeedConcurrent = d.Network.SpeedConcurrent
 	}
 	// 单节点总预算：0 表示不限制（显式关闭），负值视为配置笔误同样关闭
 	if c.Network.NodeTimeoutSec < 0 {
 		c.Network.NodeTimeoutSec = 0
 	}
 	if c.Inputs.SubTimeoutSec <= 0 {
-		c.Inputs.SubTimeoutSec = 25
+		c.Inputs.SubTimeoutSec = d.Inputs.SubTimeoutSec
 	}
 	if strings.TrimSpace(c.Inputs.SubUserAgent) == "" {
 		c.Inputs.SubUserAgent = DefaultSubUserAgent
 	}
 	if trimmed := strings.TrimSpace(c.Latency.ProbeURL); trimmed == "" {
-		c.Latency.ProbeURL = "https://cp.cloudflare.com/generate_204"
+		c.Latency.ProbeURL = d.Latency.ProbeURL
 	} else {
 		c.Latency.ProbeURL = trimmed
 	}
 	if trimmed := strings.TrimSpace(c.Latency.FallbackProbeURL); trimmed == "" {
-		c.Latency.FallbackProbeURL = "https://www.gstatic.com/generate_204"
+		c.Latency.FallbackProbeURL = d.Latency.FallbackProbeURL
 	} else {
 		c.Latency.FallbackProbeURL = trimmed
 	}
 	if c.Latency.TimeoutMS <= 0 {
-		c.Latency.TimeoutMS = 5000
+		c.Latency.TimeoutMS = d.Latency.TimeoutMS
 	}
 	if c.SpeedTest.DownloadMB <= 0 {
-		c.SpeedTest.DownloadMB = DefaultConfig().SpeedTest.DownloadMB
+		c.SpeedTest.DownloadMB = d.SpeedTest.DownloadMB
 	}
 	if c.SpeedTest.TimeoutSec <= 0 {
-		c.SpeedTest.TimeoutSec = 10
+		c.SpeedTest.TimeoutSec = d.SpeedTest.TimeoutSec
 	}
 	if c.SpeedTest.Streams <= 0 {
-		c.SpeedTest.Streams = 1
+		c.SpeedTest.Streams = d.SpeedTest.Streams
 	}
 	if c.Unlock.Concurrent <= 0 {
-		c.Unlock.Concurrent = 8
+		c.Unlock.Concurrent = d.Unlock.Concurrent
 	}
 	if c.Unlock.TimeoutSec <= 0 {
-		c.Unlock.TimeoutSec = 10
+		c.Unlock.TimeoutSec = d.Unlock.TimeoutSec
 	}
 	if c.Unlock.Retries < 0 {
 		c.Unlock.Retries = 0
