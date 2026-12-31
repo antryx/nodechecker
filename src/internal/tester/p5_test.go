@@ -178,8 +178,8 @@ func TestP5RetryZeroSpeedRespectsMaxAttempts3(t *testing.T) {
 	if !rep.Alive || !rep.Retried || rep.Attempts != 3 || !rep.SpeedFailed || rep.RetryReason != "带宽为 0" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
-	if want := 3 * int32(config.DefaultConfig().SpeedTest.Streams); probeHits.Load() != 3 || downHits.Load() != want {
-		t.Fatalf("probeHits=%d downHits=%d, want 3 and %d", probeHits.Load(), downHits.Load(), want)
+	if want := 3 * int32(config.DefaultConfig().SpeedTest.Streams); probeHits.Load() != 1 || downHits.Load() != want {
+		t.Fatalf("probeHits=%d downHits=%d, want 1（重测只跑带宽阶段）and %d", probeHits.Load(), downHits.Load(), want)
 	}
 }
 
