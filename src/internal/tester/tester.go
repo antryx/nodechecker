@@ -1323,7 +1323,6 @@ func (r *Runner) shouldSkipFallbackProbe(proto, server, firstErr string) bool {
 	return r.preflightHints.NoAnswer[host] || r.preflightHints.Unreachable[host]
 }
 
-
 // hasHTTPResponse 只判断是否已经收到 HTTP 响应。非 2xx 不能作为可用延迟样本，
 // 但它仍证明请求到达了 HTTP 层，后续应使用独立的落地、解锁和测速证据，而不是直接判死。
 // 拨号/代理握手失败等没有响应的错误仍由 StatusCode==0 表示，会走 skip_if_dead 的快速判死。
@@ -1431,8 +1430,6 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 	rep.ColdTiming = cold.Timing
 	return true, false
 }
-
-
 
 // probeHTTPOnceDetail 发一次探测请求，返回耗时 / 成功与否 / 失败原因（用于 -debug 诊断链路）
 func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL string, timeout time.Duration, traceTTFB bool) (float64, bool, string) {
@@ -1762,7 +1759,6 @@ func sanitizeServerFromError(msg, server string) string {
 	}
 	return msg
 }
-
 
 func isValidISO2Country(cc string) bool {
 	return unlock.IsValidISO2Country(cc)

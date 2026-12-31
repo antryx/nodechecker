@@ -88,31 +88,31 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 			t.Fatalf("header[%d] = %q, want %q (full headers: %v)", i, headers[i], want, headers)
 		}
 	}
-	if rows[1][6] != "原生" {
+	if rows[1][5] != "原生" {
 		t.Errorf("核心归属 cell: got %q", rows[1][6])
 	}
-	if rows[1][7] != "住宅" {
+	if rows[1][6] != "住宅" {
 		t.Errorf("接入用途 cell: got %q", rows[1][7])
 	}
-	if rows[1][8] != "正常" {
+	if rows[1][7] != "正常" {
 		t.Errorf("网段特征 cell: got %q", rows[1][8])
 	}
-	if rows[1][9] != "无" {
+	if rows[1][8] != "无" {
 		t.Errorf("匿名属性 cell 无命中时应为「无」，got %q", rows[1][9])
 	}
-	if rows[1][10] != "无" {
+	if rows[1][9] != "无" {
 		t.Errorf("滥用信号 cell 无命中时应为「无」，got %q", rows[1][10])
 	}
-	if rows[1][11] != "5/5源" {
+	if rows[1][10] != "5/5源" {
 		t.Errorf("核验覆盖 cell: got %q", rows[1][11])
 	}
-	if rows[2][6] != "-" {
+	if rows[2][5] != "-" {
 		t.Errorf("dead node 核心归属 cell should be '-', got %q", rows[2][6])
 	}
-	if rows[1][5] != "🇯🇵 JP" {
+	if rows[1][4] != "🇯🇵 JP" {
 		t.Errorf("地区 cell 应为国旗+码，got %q", rows[1][5])
 	}
-	if rows[1][12] != "√" {
+	if rows[1][11] != "√" {
 		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][12])
 	}
 }
@@ -153,8 +153,8 @@ func TestCSVIPCoverageConfig(t *testing.T) {
 			if (col >= 0) != tc.want {
 				t.Fatalf("coverage column=%d, want %v: %v", col, tc.want, rows[0])
 			}
-			if tc.name == "default" && (len(rows[0]) != 16 || slices.Contains(rows[0], "IPPure分") || slices.Contains(rows[0], "Scam分")) {
-				t.Fatalf("default CSV should have 16 columns without raw score columns: %v", rows[0])
+			if tc.name == "default" && (len(rows[0]) != 15 || slices.Contains(rows[0], "IPPure分") || slices.Contains(rows[0], "Scam分")) {
+				t.Fatalf("default CSV should have 15 columns without raw score columns: %v", rows[0])
 			}
 			if tc.want && rows[1][col] != "5/5源" {
 				t.Fatalf("coverage cell=%q", rows[1][col])

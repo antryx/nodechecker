@@ -63,7 +63,6 @@ func TestAuditGeoKeepsIPAndCountryTogether(t *testing.T) {
 	}
 }
 
-
 func TestAuditCloudflareByteParameterPreservesOtherParameters(t *testing.T) {
 	got := adjustCloudflareBytesParam("https://speed.cloudflare.com/__down?bytes=100&foo=bar#frag", 42)
 	if got != "https://speed.cloudflare.com/__down?bytes=42&foo=bar#frag" {

@@ -46,7 +46,6 @@ func TestComputeSpeedPipeCap(t *testing.T) {
 	}
 }
 
-
 func TestMeasureDownloadSpeedReservesFallbackBudget(t *testing.T) {
 	payload := bytes.Repeat([]byte("F"), 1024*1024)
 	var fastHits atomic.Int32

@@ -33,7 +33,6 @@ func TestFixedBaselineUser05TimeoutMSOverflowDoesNotFailHealthyProbe(t *testing.
 	}
 }
 
-
 func TestFixedBaselineUser07MaxFloatSpeedLimitDoesNotPanic(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.SpeedTest.TotalSpeedLimitMiBS = math.MaxFloat64

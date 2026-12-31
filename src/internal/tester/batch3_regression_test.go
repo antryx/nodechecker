@@ -49,7 +49,7 @@ func TestB3ProbeColdConnectTargetHTTPBlockStatus(t *testing.T) {
 		cfg.Latency.TimeoutMS = 1000
 		pc := &proxyclient.Client{Transport: &http.Transport{}}
 		var rep NodeReport
-		_, _, ok, proven := (&Runner{cfg: cfg}).probeColdConnect(context.Background(), pc, &rep)
+		ok, proven := (&Runner{cfg: cfg}).probeColdConnect(context.Background(), pc, &rep)
 		pc.Transport.CloseIdleConnections()
 		srv.Close()
 		if ok || proven != tc.want {
@@ -66,7 +66,7 @@ func TestB3ProbeColdConnectNoHTTPResponseDoesNotProveTunnel(t *testing.T) {
 	pc := &proxyclient.Client{Transport: &http.Transport{}}
 	defer pc.Transport.CloseIdleConnections()
 	var rep NodeReport
-	_, _, ok, proven := (&Runner{cfg: cfg}).probeColdConnect(context.Background(), pc, &rep)
+	ok, proven := (&Runner{cfg: cfg}).probeColdConnect(context.Background(), pc, &rep)
 	if ok || proven {
 		t.Fatalf("connection failure must not prove an HTTP tunnel: ok=%v proven=%v rep=%+v", ok, proven, rep)
 	}
