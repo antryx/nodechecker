@@ -52,7 +52,6 @@ type Result struct {
 // FormatCellWithRegion 在 showRegion 为 true 时，对「解锁且地区来自平台访问者证据」的结果
 // 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(无会员) DE"）。
 // "地区支持"、"风控未验证" 是诊断信息，不作为 CSV 单元格备注输出；
-// "仅自制" 是 Netflix 是否只能使用自有片单的实质限定，必须保留在单元格中。
 // × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
 func (r Result) FormatCellWithRegion(showRegion bool) string {
 	if r.RawValue != "" || r.AllowEmpty {
@@ -87,18 +86,13 @@ func (r Result) FormatCellWithRegion(showRegion bool) string {
 }
 
 // csvViewerRegion 仅接受「平台响应直接给出访问者国家」的来源，并归一为严格 ISO-2：
-//   - 接受：OpenAI 合规接口与 ChatGPT 服务边缘、Claude bootstrap statsig / 服务边缘、Gemini 页面政策地区（ISO-3 精确转 ISO-2）、
-//     Netflix 页面请求国家或同源地区 URL、Disney+ BAM 匿名设备会话自报国家（含同次签发的匿名授权）。
+//   - 接受：OpenAI 合规接口与 ChatGPT 服务边缘、Claude bootstrap statsig / 服务边缘。
 //   - 排除：未注明来源的历史结果、旧版 Claude API 落地国（anthropic_api）、
 //     UK/XX/AN/LAX 等非严格 ISO 码。
 func (r Result) csvViewerRegion() string {
 	switch r.RegionSource {
 	case "openai_compliance", "chatgpt_trace",
-		"claude_bootstrap", "claude_trace",
-		"gemini_page",
-		"netflix_request_country", "netflix_country_name",
-		"netflix_originating_url", "netflix_final_url", "netflix_redirect",
-		"disney_bam_session", "disney_bam_session+pub", "disney_bam_session+web", "disney_bam_session+pub+web":
+		"claude_bootstrap", "claude_trace":
 	default:
 		return ""
 	}
@@ -233,7 +227,7 @@ type PlatformDef struct {
 const (
 	// CategoryRisk 风险/归属类（IP类型、核心归属…），非媒体解锁项
 	CategoryRisk = "Risk"
-	// CategoryAI AI 平台类（ChatGPT / Gemini 等）
+	// CategoryAI AI 平台类（ChatGPT / Claude 等）
 	CategoryAI = "AI"
 )
 

@@ -79,7 +79,7 @@
 - 两源都设为 `"off"` 时，IP 相关列会退化成 `未知` / `未核全`，其余检测不受影响。
 - `核验覆盖` 不再是公开检测项或默认 CSV 列。`-debug` 会在已有 IP 情报项的 `evidence` 中记录 `coverage=有效源数/总数`（IPv4 通常为 `/5`，IPv6 通常为 `/3`；有额外适用源时分母可增加）。它不是纯净度，不触发额外请求；没有有效出口 IP 或来源冲突时不报告覆盖。
 - 如需 CSV 列，在 `unlock.platforms` 显式列出 `ip_coverage`，或用 `-platforms ip_coverage`；它不出现在 `-list-platforms`。不输出该列不会减少其他 IP 列共享的情报请求。
-- 平台只接受正式 ID；例如 ChatGPT 写 `chatgpt_web`、Disney+ 写 `disney`、接入用途写 `ip_usage`。大小写和首尾空白不影响识别，但不接受其他别名。
+- 平台只接受正式 ID；例如 ChatGPT 写 `chatgpt_web`、接入用途写 `ip_usage`。大小写和首尾空白不影响识别，但不接受其他别名。
 - 原始评分不提供 CSV 列；底层 IPPure（0~100，IPv6 不覆盖）与 Scamalytics（0~100）评分仍参与风险判定，`-debug` 的 IP 证据中仍可看到 `ippure(fraud=...)`、`scamalytics(fraud=...)`。`ip_asn` 仍是公开可选项。
 - `unlock.retries` 对 IP 风险数据源按失败源生效；成功源不重复，IP 情报列共享同一画像，不按列放大请求。明确 HTTP 状态（如 429/503）不盲目重试。
 - 这些结果只代表**测试那一刻**的匿名探测情况，不等同于账号实际登录、订阅或播放一定没问题。

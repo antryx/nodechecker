@@ -19,9 +19,9 @@ func TestAuditUnknownRegionExport(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.UTF8BOM = false
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"netflix"}
+	cfg.Unlock.Platforms = []string{"claude"}
 	p := filepath.Join(t.TempDir(), "x.csv")
-	reports := []tester.NodeReport{{Index: 1, Name: "unknown", Alive: true, Region: "-", TTFBMs: 120, Unlocks: map[string]unlock.Result{"netflix": {Status: unlock.StatusUnlocked}}}, {Index: 2, Name: "known", Alive: true, Region: "US", TTFBMs: 240, Unlocks: map[string]unlock.Result{"netflix": {Status: unlock.StatusUnlocked}}}}
+	reports := []tester.NodeReport{{Index: 1, Name: "unknown", Alive: true, Region: "-", TTFBMs: 120, Unlocks: map[string]unlock.Result{"claude": {Status: unlock.StatusUnlocked}}}, {Index: 2, Name: "known", Alive: true, Region: "US", TTFBMs: 240, Unlocks: map[string]unlock.Result{"claude": {Status: unlock.StatusUnlocked}}}}
 	if _, err := WriteCSVToPath(cfg, reports, p); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestAuditUnknownRegionExport(t *testing.T) {
 	for _, x := range []struct {
 		row       int
 		col, want string
-	}{{1, "地区", "-"}, {1, "Netflix", "√"}, {2, "Netflix", "√"}, {2, "TTFB(ms)", "240"}} {
+	}{{1, "地区", "-"}, {1, "Claude", "√"}, {2, "Claude", "√"}, {2, "TTFB(ms)", "240"}} {
 		colIdx, ok := index[x.col]
 		if !ok {
 			t.Fatalf("missing column %q in headers %v", x.col, rows[0])

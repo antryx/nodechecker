@@ -189,7 +189,7 @@ func TestRiskColumnsFollowRegion(t *testing.T) {
 	for _, includeIP := range []bool{false, true} {
 		cfg := config.DefaultConfig()
 		cfg.Unlock.Enabled = true
-		cfg.Unlock.Platforms = []string{"chatgpt_web", "gemini", "claude", "netflix", "disney", "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"}
+		cfg.Unlock.Platforms = []string{"chatgpt_web", "claude", "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"}
 		cfg.Output.IncludeIPColumn = includeIP
 		cfg.Output.CSVFile = filepath.Join(t.TempDir(), "all.csv")
 
@@ -234,7 +234,7 @@ func TestNoDuplicateColumns(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "dup.csv")
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"ip_native", "ip_native", "netflix", "netflix", "netflix"}
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_native", "claude", "claude", "claude"}
 
 	written, err := WriteCSVToPath(cfg, []tester.NodeReport{{Index: 1, Name: "n1", Alive: true, Region: "JP"}}, cfg.Output.CSVFile)
 	if err != nil {
@@ -472,7 +472,7 @@ func TestWriteCSVDeduplicatesCanonicalPlatformIDs(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "alias.csv")
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"chatgpt", "chatgpt_web", "ChatGPT_WEB", "Netflix", "netflix"}
+	cfg.Unlock.Platforms = []string{"chatgpt", "chatgpt_web", "ChatGPT_WEB", "Claude", "claude"}
 
 	p, err := WriteCSVToPath(cfg, []tester.NodeReport{{Name: "n", Type: "ss", Alive: true, Region: "US"}}, cfg.Output.CSVFile)
 	if err != nil {
@@ -490,7 +490,7 @@ func TestWriteCSVDeduplicatesCanonicalPlatformIDs(t *testing.T) {
 	for _, h := range rows[0] {
 		counts[h]++
 	}
-	for _, col := range []string{"ChatGPT网页", "Netflix"} {
+	for _, col := range []string{"ChatGPT网页", "Claude"} {
 		if counts[col] != 1 {
 			t.Errorf("column %q appeared %d times, want 1 (headers: %v)", col, counts[col], rows[0])
 		}
@@ -498,26 +498,22 @@ func TestWriteCSVDeduplicatesCanonicalPlatformIDs(t *testing.T) {
 }
 
 func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
-	platforms := []string{"ip_native", "chatgpt_web", "gemini", "claude", "netflix", "disney"}
+	platforms := []string{"ip_native", "chatgpt_web", "claude"}
 	reports := []tester.NodeReport{
 		{
 			Index: 1, Name: "de-evidenced", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 3.2,
 			Unlocks: map[string]unlock.Result{
 				"ip_native":   {Status: unlock.StatusUnlocked, RawValue: "原生"},
 				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance"},
-				"gemini":      {Status: unlock.StatusUnlocked, Region: "DEU", RegionSource: "gemini_page"},
-				"claude":      {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "anthropic_api", Note: "风控未验证"},
-				"netflix":     {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "netflix_request_country", Note: "仅自制"},
-				"disney":      {Status: unlock.StatusLocked},
+				"claude":      {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "claude_bootstrap"},
 			},
 		},
 		{
 			Index: 2, Name: "it-mixed", Type: "vless", Alive: true, Region: "IT", BandwidthMBps: 1.1,
 			Unlocks: map[string]unlock.Result{
-				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "IT", RegionSource: "openai_compliance", Note: "风控未验证"},
-				"gemini":      {Status: unlock.StatusError, Reason: "bot_detected"},
-				"netflix":     {Status: unlock.StatusUnlocked, Note: "仅自制"},
-				"disney":      {Status: unlock.StatusError, Reason: "insufficient_evidence"},
+				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "IT", RegionSource: "openai_compliance"},
+				// anthropic_api 不在「访问者地区」白名单里：只出符号，不带地区。
+				"claude": {Status: unlock.StatusUnlocked, Region: "IT", RegionSource: "anthropic_api"},
 			},
 		},
 		{
@@ -559,23 +555,15 @@ func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
 	wantOn := map[string][3]string{
 		"ip_native":   {"原生", "-", "-"},
 		"chatgpt_web": {"√ DE", "√ IT", "-"},
-		"gemini":      {"√ DE", "-", "-"},
-		"claude":      {"√", "-", "-"},
-		"netflix":     {"√(仅自制) DE", "√(仅自制)", "-"},
-		"disney":      {"×", "-", "-"},
+		"claude":      {"√ DE", "√", "-"},
 	}
 	wantOff := map[string][3]string{
 		"ip_native":   {"原生", "-", "-"},
 		"chatgpt_web": {"√", "√", "-"},
-		"gemini":      {"√", "-", "-"},
-		"claude":      {"√", "-", "-"},
-		"netflix":     {"√(仅自制)", "√(仅自制)", "-"},
-		"disney":      {"×", "-", "-"},
+		"claude":      {"√", "√", "-"},
 	}
 	header := map[string]string{
-		"ip_native": "核心归属", "chatgpt_web": "ChatGPT网页",
-		"gemini": "Gemini", "claude": "Claude",
-		"netflix": "Netflix", "disney": "Disney+",
+		"ip_native": "核心归属", "chatgpt_web": "ChatGPT网页", "claude": "Claude",
 	}
 	if slices.Contains(rowsOn[0], "状态备注") {
 		t.Fatalf("CSV must not include the status notes column: %v", rowsOn[0])

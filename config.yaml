@@ -185,12 +185,7 @@ unlock:
     # ChatGPT 网页版：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；
     # 会话探测未通过但首页文档壳可达仍为 √；两源国家冲突为 -；网页被 403 / 验证 / 限流为 -(风控)；两条链路都超时/报错/外跳为 -
     - "chatgpt_web"    # ChatGPT 网页版（判定规则见 docs/config.md「ChatGPT 网页版」）
-    - "gemini"         # Gemini
     - "claude"         # Claude
-
-    # --- 流媒体与综合平台 ---
-    - "netflix"        # Netflix
-    - "disney"         # Disney+
 
 # ------------------------------------------------------------------------------
 # 6. 高级功能：失败自动重测 / 崩溃日志 / 实时进度条
@@ -266,6 +261,6 @@ output:
   # 每个订阅链接 / 本地文件始终单独导出一份 CSV，不生成合并总表。
 
   # 解锁成功时是否附带平台访问者证据支持的两位国家码（如 "√ US"）。
-  # 仅展示 ChatGPT 网页 / Claude（bootstrap statsig 或 trace） / Gemini / Netflix / Disney+ 等响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
+  # 仅展示 ChatGPT 网页 / Claude（bootstrap statsig 或 trace）等响应确认的访问者地区；×、-、IP 风险列及无独立地区来源的项不变。
   # 设为 false 可恢复只输出 √ / √(备注) / × / -。
   show_unlock_region: true

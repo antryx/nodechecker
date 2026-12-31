@@ -78,42 +78,6 @@ func TestDetectClaudeWebWithTraceRunsInParallelAndReportsTruncated(t *testing.T)
 	})
 }
 
-func TestEvaluateGeminiPagesCrossCheckRunsInParallel(t *testing.T) {
-	googleArrived := make(chan struct{})
-	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Host {
-		case "chatgpt.com":
-			// 若 getChatGPTTrace 与 getGoogleCountryEvidence 串行执行，此处会超时。
-			select {
-			case <-googleArrived:
-			case <-r.Context().Done():
-				w.WriteHeader(http.StatusRequestTimeout)
-				return
-			}
-			_, _ = io.WriteString(w, "loc=US\n")
-		case "policies.google.com":
-			close(googleArrived)
-			_, _ = io.WriteString(w, `1,2,200,"USA"`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-
-	app := geminiPageOutcome{
-		result: Result{Status: StatusUnlocked, Reason: "parsed"},
-		alt:    geminiRegionMatches{first: "USA", matches: 1, distinct: 1, codes: []string{"USA"}},
-	}
-	root := geminiPageOutcome{
-		result: Result{Status: StatusError, Reason: "no_region"},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	got := evaluateGeminiPages(ctx, &SharedEnv{BaseTransport: tr, LandingCountry: "DE"}, app, root)
-	if !strings.Contains(got.Evidence, "cf=US") || !strings.Contains(got.Evidence, "gpol=US") {
-		t.Fatalf("expected parallel cross-check evidence gpol=US & cf=US, got %+v", got)
-	}
-}
-
 func TestDetectClaudeBootstrapGraceWindow(t *testing.T) {
 	t.Run("slow_bootstrap_cut_by_grace", func(t *testing.T) {
 		var bootCanceled atomic.Bool
@@ -182,44 +146,3 @@ func TestDetectClaudeBootstrapGraceWindow(t *testing.T) {
 	})
 }
 
-func TestDetectDisneyWebGraceWindow(t *testing.T) {
-	var webCanceled atomic.Bool
-	webCancelObserved := make(chan struct{}, 1)
-	tr := newRoutedTLSTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Host {
-		case "www.disneyplus.com":
-			select {
-			case <-r.Context().Done():
-				webCanceled.Store(true)
-				webCancelObserved <- struct{}{}
-			case <-time.After(4 * time.Second):
-			}
-		case "disney.api.edge.bamgrid.com":
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = io.WriteString(w, `{"errors":[{"message":"forbidden-location","extensions":{"code":"forbidden-location"}}]}`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	start := time.Now()
-	got := detectDisney(context.Background(), &SharedEnv{BaseTransport: tr, LandingCountry: "DE"})
-	elapsed := time.Since(start)
-	if got.Status != StatusLocked || got.Reason != "forbidden_location" {
-		t.Fatalf("got %+v, want locked/forbidden_location", got)
-	}
-	if elapsed > 2800*time.Millisecond {
-		t.Fatalf("disney web grace window did not cut slow web page: elapsed=%v", elapsed)
-	}
-	// The client may receive cancellation before the server handler is
-	// scheduled to observe it. Wait for that observation instead of assuming
-	// the two goroutines complete in a deterministic order.
-	select {
-	case <-webCancelObserved:
-		if !webCanceled.Load() {
-			t.Fatal("Disney web cancellation notification was not backed by the observed flag")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("expected slow disney web request to be canceled")
-	}
-}

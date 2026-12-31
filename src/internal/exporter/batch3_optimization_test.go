@@ -39,7 +39,7 @@ func TestBatch3PlatformOptionalBlankMetadata(t *testing.T) {
 	want := map[string]bool{
 		"ip_asn":    true,
 		"ip_native": false,
-		"netflix":   false,
+		"claude":    false,
 	}
 	for id, expected := range want {
 		p, ok := unlock.GetPlatform(id)

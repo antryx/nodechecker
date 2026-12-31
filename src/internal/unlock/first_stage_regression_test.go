@@ -129,8 +129,8 @@ func TestFirstStageChatGPTSharedTraceRetriesAfterFailure(t *testing.T) {
 func TestFirstStageCanceledPlatformIsSkipped(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	results := RunAllTraced(ctx, &SharedEnv{}, []string{"netflix"}, 1, 1, 0, nil)
-	got, ok := results["netflix"]
+	results := RunAllTraced(ctx, &SharedEnv{}, []string{"claude"}, 1, 1, 0, nil)
+	got, ok := results["claude"]
 	if !ok || (got.Outcome() != "skipped" && !errors.Is(got.Err, context.Canceled)) {
 		t.Fatalf("unexpected canceled result: %+v", results)
 	}

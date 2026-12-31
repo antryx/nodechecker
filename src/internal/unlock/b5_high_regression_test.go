@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -152,52 +151,6 @@ func TestB5ChatGPTTruncatedHomeShellIsNotDocumentOnly(t *testing.T) {
 	}
 }
 
-func TestB5NetflixWaveDoesNotShareTitleRegion(t *testing.T) {
-	aFinal := make(chan struct{})
-	var aOnce sync.Once
-	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/title/70143836":
-			http.Redirect(w, r, "https://www.netflix.com/us-en/title/70143836", http.StatusMovedPermanently)
-		case "/us-en/title/70143836":
-			// The redirect callback has already run by the time the final
-			// request reaches the server. Hold the sibling until this point so
-			// the old shared redirectRegion bug is exercised deterministically.
-			aOnce.Do(func() { close(aFinal) })
-			_, _ = io.WriteString(w, netflixTestTitleHTML("70143836"))
-		case "/title/81280792":
-			select {
-			case <-aFinal:
-			case <-r.Context().Done():
-				return
-			case <-time.After(2 * time.Second):
-				t.Error("timed out waiting for the first title redirect")
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-			body := strings.Replace(netflixTestTitleHTML("81280792"), "</body>", `<div data-uia="episodes">S1</div></body>`, 1)
-			_, _ = io.WriteString(w, body)
-		case "/title/80027042":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = io.WriteString(w, `<html><head></head><body>page-404</body></html>`)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-	defer cleanup()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	got := detectNetflix(ctx, env)
-	if got.Status != StatusUnlocked || got.Reason != "netflix_licensed_ok" {
-		t.Fatalf("expected the strong title to remain available: %+v", got)
-	}
-	// The strong title has no region of its own. It must not inherit the
-	// US region from the other title's redirect.
-	if got.Region != "" || got.RegionSource != "" {
-		t.Fatalf("region leaked across title probes: region=%q source=%q evidence=%s", got.Region, got.RegionSource, got.Evidence)
-	}
-}
-
 func TestB5IPProfileTimeoutIsNotCachedAndIsRetried(t *testing.T) {
 	const ip = "198.51.100.253"
 	const country = "US"
@@ -323,43 +276,3 @@ func TestB5ClaudeChallengeDoesNotWashRestrictedRegion(t *testing.T) {
 	}
 }
 
-func TestB5DisneyAuxiliary5xxIsNotLocationLock(t *testing.T) {
-	const (
-		accessToken = "0123456789abcdef0123456789abcdef"
-		assertion   = "CANARY_ASSERTION_abcdefghijabcdefghijabcd"
-	)
-	locationBody := `{"errors":[{"code":"forbidden-location"}]}`
-
-	t.Run("public graphql", func(t *testing.T) {
-		cli := &http.Client{Transport: b5RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return b5TestResponse(req, http.StatusServiceUnavailable, locationBody), nil
-		})}
-		got := probeDisneyPublic(context.Background(), cli, accessToken)
-		if got.code != "http_error" {
-			t.Fatalf("5xx body was upgraded to a location conclusion: %+v", got)
-		}
-	})
-
-	t.Run("legacy devices", func(t *testing.T) {
-		cli := &http.Client{Transport: b5RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			return b5TestResponse(req, http.StatusServiceUnavailable, locationBody), nil
-		})}
-		dev, _, _ := probeDisneyLegacy(context.Background(), cli, disneyBrowserPubKey, "builtin", disneyWebClientID)
-		if dev.code != "http_error" {
-			t.Fatalf("5xx devices body was upgraded to a location conclusion: %+v", dev)
-		}
-	})
-
-	t.Run("legacy token", func(t *testing.T) {
-		cli := &http.Client{Transport: b5RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Path == "/devices" {
-				return b5TestResponse(req, http.StatusOK, `{"assertion":"`+assertion+`"}`), nil
-			}
-			return b5TestResponse(req, http.StatusServiceUnavailable, locationBody), nil
-		})}
-		_, tok, _ := probeDisneyLegacy(context.Background(), cli, disneyBrowserPubKey, "builtin", disneyWebClientID)
-		if tok.code != "http_error" {
-			t.Fatalf("5xx token body was upgraded to a location conclusion: %+v", tok)
-		}
-	})
-}

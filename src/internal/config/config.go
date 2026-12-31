@@ -216,10 +216,7 @@ func DefaultConfig() *Config {
 			Retries:    2,
 			Platforms: []string{
 				"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse",
-				"chatgpt_web",
-				"gemini", "claude",
-				"netflix",
-				"disney",
+				"chatgpt_web", "claude",
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
 			IPApiURL: DefaultIPAPIURL,

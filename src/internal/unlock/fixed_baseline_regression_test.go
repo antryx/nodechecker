@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"syscall"
 	"testing"
@@ -144,18 +143,3 @@ func TestFixedBaselineH04IncompleteSourceCannotEnterProcessCache(t *testing.T) {
 	}
 }
 
-func TestFixedBaselineUser03LargeOrdinaryDisneyPageIsNotChallenge(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, strings.Repeat("normal Disney+ page content ", 4000)+"<script>cf_chl</script>")
-	}))
-	defer srv.Close()
-
-	res := disneyDoOnce(context.Background(), srv.Client(), http.MethodGet, srv.URL, nil, nil, maxDisneyWebBody)
-	if res.code == "challenge" {
-		t.Fatalf("ordinary large 200 page containing cf_chl was classified as challenge: %+v", res)
-	}
-	if res.truncated {
-		t.Fatalf("fixture should fit within the body limit: %+v", res)
-	}
-}

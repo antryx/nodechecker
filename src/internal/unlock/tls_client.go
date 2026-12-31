@@ -103,7 +103,7 @@ func (rt *browserRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 		}
 
 		// 对同一 addr 的首次 uTLS/ALPN 建连做单飞，直接复用 http2.ClientConn 多路复用，
-		// 避免并发请求（如 Gemini 的 /app 与 /）重复握手或触发 http2.Transport 内部并发重拨。
+		// 避免同一平台的并发请求重复握手或触发 http2.Transport 内部并发重拨。
 		flight := &h2Flight{done: make(chan struct{})}
 		if actual, loaded := rt.h2Flights.LoadOrStore(addr, flight); loaded {
 			f := actual.(*h2Flight)

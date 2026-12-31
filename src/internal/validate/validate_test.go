@@ -57,7 +57,7 @@ speedtest:
   streams: 1
 unlock:
   enabled: true
-  platforms: ["ip_usage", "chatgpt_web", "netflix"]
+  platforms: ["ip_usage", "chatgpt_web", "claude"]
 output:
   csv_file: "result.csv"
   utf8_bom: true
@@ -109,7 +109,7 @@ speedtest:
   streams: 8
 unlock:
   enabled: true
-  platforms: ["chatgpt", "netflx", "netflix", "netflix", ""]
+  platforms: ["chatgpt", "claud", "claude", "claude", ""]
   concurrent: 32
 output:
   csv_file: "res:ult*.csv"
@@ -143,8 +143,8 @@ advanced:
 		{"latency.probe_url", LevelError}, // 缺协议头
 		{"speedtest.download_url", LevelError},
 		{"speedtest.download_mb", LevelWarn},
-		{`unlock.platforms["1"]`, LevelError}, // netflx 拼错 → 给出建议
-		{`unlock.platforms["3"]`, LevelWarn},  // netflix 重复
+		{`unlock.platforms["1"]`, LevelError}, // claud 拼错 → 给出建议
+		{`unlock.platforms["3"]`, LevelWarn},  // claude 重复
 		{"output.csv_file", LevelError},       // 非法字符
 		{"output.utf8_bom", LevelWarn},
 		{"advanced.retry.enabled", LevelWarn},
@@ -168,8 +168,8 @@ advanced:
 	}
 
 	// 拼写错误应给出修正建议
-	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is != nil && !strings.Contains(is.Suggestion, "netflix") {
-		t.Errorf("建议中应包含 netflix, got %q", is.Suggestion)
+	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is != nil && !strings.Contains(is.Suggestion, "claude") {
+		t.Errorf("建议中应包含 claude, got %q", is.Suggestion)
 	}
 }
 

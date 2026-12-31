@@ -1,10 +1,7 @@
 package unlock
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -82,69 +79,3 @@ func TestDoRequestReadRejectsCorruptGzip(t *testing.T) {
 	}
 }
 
-func TestNetflixGzipContentLengthIsNotDecodedLength(t *testing.T) {
-	plain := `<html><head><meta property="og:title" content="Show"><meta property="og:url" content="https://www.netflix.com/title/70143836"></head><body>` +
-		strings.Repeat("x", 100*1024) + `This title isn't available to watch in your country.</body></html>`
-	var compressed bytes.Buffer
-	gz := gzip.NewWriter(&compressed)
-	if _, err := gz.Write([]byte(plain)); err != nil {
-		t.Fatal(err)
-	}
-	if err := gz.Close(); err != nil {
-		t.Fatal(err)
-	}
-	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("Content-Length", fmt.Sprint(compressed.Len()))
-		_, _ = w.Write(compressed.Bytes())
-	})
-	defer cleanup()
-	p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id: "70143836", kind: netflixLicensedTitle})
-	if p.status != http.StatusNotFound || p.code != "country_unavailable" {
-		t.Fatalf("negative marker beyond compressed length missed: %+v", p)
-	}
-}
-
-func TestNetflixStrongMarkerDoesNotHideLaterRestriction(t *testing.T) {
-	body := `<head><meta property="og:title" content="Show"><meta property="og:url" content="https://www.netflix.com/title/70143836"></head><body><div data-uia="episodes">S1</div>` +
-		strings.Repeat("x", minNetflixPositiveScan+64*1024) + `This title isn't available to watch in your country.</body></html>`
-	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, body)
-	})
-	defer cleanup()
-	p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id: "70143836", kind: netflixLicensedTitle})
-	if p.status != http.StatusNotFound || p.code != "country_unavailable" {
-		t.Fatalf("late negative evidence missed: %+v", p)
-	}
-}
-
-func TestNetflixTruncatedStrongMarkerIsUncertain(t *testing.T) {
-	body := `<head><meta property="og:title" content="Show"><meta property="og:url" content="https://www.netflix.com/title/70143836"></head><body><div data-uia="episodes">S1</div>` + strings.Repeat("x", maxNetflixBody)
-	code, status, _, _, stop := netflixBufferVerdict([]byte(body), "70143836", http.StatusOK, true, true)
-	if !stop || status != 0 || code != "truncated" {
-		t.Fatalf("incomplete positive must be uncertain: %s %d %v", code, status, stop)
-	}
-}
-
-func TestNetflixGzipInvalidChecksumNotPositive(t *testing.T) {
-	plain := `<html><head><meta property="og:title" content="Show"><meta property="og:url" content="https://www.netflix.com/title/70143836"></head><body><div data-uia="episodes">S1</div></body></html>`
-	var compressed bytes.Buffer
-	gz := gzip.NewWriter(&compressed)
-	if _, err := gz.Write([]byte(plain)); err != nil {
-		t.Fatal(err)
-	}
-	if err := gz.Close(); err != nil {
-		t.Fatal(err)
-	}
-	damaged := append([]byte(nil), compressed.Bytes()...)
-	damaged[len(damaged)-8] ^= 1
-	env, cleanup := netflixTestEnv(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Encoding", "gzip")
-		_, _ = w.Write(damaged)
-	})
-	defer cleanup()
-	p := probeNetflixTitle(context.Background(), env.NewClient(3), netflixTitleSpec{id: "70143836", kind: netflixLicensedTitle})
-	if p.status == http.StatusOK || p.code != "read_error" || p.err == nil {
-		t.Fatalf("corrupt gzip checksum accepted: %+v", p)
-	}
-}

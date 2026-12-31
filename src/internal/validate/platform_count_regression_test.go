@@ -57,7 +57,7 @@ func TestHiddenIPCoverageNotSuggested(t *testing.T) {
 func TestActivePlatformCountDeduplicatesCanonicalIDs(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"chatgpt", " ChatGPT_web ", "chatgpt_web", "netflix", "NETFLIX"}
+	cfg.Unlock.Platforms = []string{"chatgpt", " ChatGPT_web ", "chatgpt_web", "claude", "CLAUDE"}
 	if got := activePlatformCount(cfg); got != 2 {
 		t.Fatalf("actual distinct detectors = %d, want 2", got)
 	}

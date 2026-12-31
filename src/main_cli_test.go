@@ -22,7 +22,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 	cfg.Network.Concurrent = 6
 	cfg.SpeedTest.Enabled = true
 	cfg.Unlock.Enabled = false
-	cfg.Unlock.Platforms = []string{"netflix", "disney"}
+	cfg.Unlock.Platforms = []string{"claude", "chatgpt_web"}
 	cfg.Advanced.Retry.Enabled = true
 
 	commaPath := filepath.Join(t.TempDir(), "local,nodes.yaml")
@@ -74,12 +74,12 @@ func TestApplyCLIOverrides(t *testing.T) {
 	// -platforms：覆盖 platforms 列表并隐式启用解锁检测。
 	cfg = config.DefaultConfig()
 	cfg.Unlock.Enabled = false
-	cfg.Unlock.Platforms = []string{"netflix", "disney"}
-	applyCLIOverrides(cfg, cliOverrides{platforms: " Netflix ,, gemini ", nodeTimeout: -1})
+	cfg.Unlock.Platforms = []string{"claude", "chatgpt_web"}
+	applyCLIOverrides(cfg, cliOverrides{platforms: " Claude ,, chatgpt_web ", nodeTimeout: -1})
 	if !cfg.Unlock.Enabled {
 		t.Errorf("-platforms should enable unlock: %+v", cfg.Unlock)
 	}
-	if want := []string{"Netflix", "gemini"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
+	if want := []string{"Claude", "chatgpt_web"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms = %#v, want %#v", cfg.Unlock.Platforms, want)
 	}
 	if !cfg.Network.Preflight {
@@ -91,11 +91,11 @@ func TestApplyCLIOverrides(t *testing.T) {
 
 	// -no-unlock 仍然优先于 -platforms：平台列表被覆盖，但解锁检测保持关闭。
 	cfg = config.DefaultConfig()
-	applyCLIOverrides(cfg, cliOverrides{platforms: "netflix", noUnlock: true, nodeTimeout: -1})
+	applyCLIOverrides(cfg, cliOverrides{platforms: "claude", noUnlock: true, nodeTimeout: -1})
 	if cfg.Unlock.Enabled {
 		t.Error("-no-unlock should take precedence over -platforms")
 	}
-	if want := []string{"netflix"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
+	if want := []string{"claude"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms with -no-unlock = %#v, want %#v", cfg.Unlock.Platforms, want)
 	}
 }
@@ -132,7 +132,7 @@ func TestPlatformCatalogHidesOptInIPColumn(t *testing.T) {
 			t.Fatalf("hidden or removed column %q leaked into public platform catalog: %s", hidden, text)
 		}
 	}
-	for _, public := range []string{"11 项", "ip_abuse", "ip_asn", "netflix"} {
+	for _, public := range []string{"ip_abuse", "ip_asn", "claude"} {
 		if !strings.Contains(text, public) {
 			t.Fatalf("public platform %q missing from catalog: %s", public, text)
 		}
@@ -154,9 +154,9 @@ func TestCLIPlatformsExplicitCoverage(t *testing.T) {
 		t.Fatalf("explicit CLI coverage should remain in the list: %+v", cfg.Unlock)
 	}
 	cfg = config.DefaultConfig()
-	cfg.Unlock.Platforms = []string{"ip_coverage", "netflix"}
-	applyCLIOverrides(cfg, cliOverrides{platforms: "netflix", nodeTimeout: -1})
-	if !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"netflix"}) {
+	cfg.Unlock.Platforms = []string{"ip_coverage", "claude"}
+	applyCLIOverrides(cfg, cliOverrides{platforms: "claude", nodeTimeout: -1})
+	if !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"claude"}) {
 		t.Fatalf("explicit CLI list should replace configured platforms: %+v", cfg.Unlock)
 	}
 }

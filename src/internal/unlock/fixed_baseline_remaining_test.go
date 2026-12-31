@@ -13,23 +13,6 @@ import (
 	"time"
 )
 
-func TestFixedBaselineDisneyCloudFrontDenyVetoesPositiveSession(t *testing.T) {
-	positive := disneyAPIProbe{
-		attempted: true, code: "session_ok", httpCode: http.StatusOK,
-		sup: "t", cc: "US", ccState: "ok", minted: "acc", errKind: "none", keySrc: "test", bucket: "none",
-	}
-	cloudFront := disneyAPIProbe{
-		attempted: true, code: "cf_country", httpCode: http.StatusForbidden,
-		sup: "-", ccState: "empty", minted: "-", errKind: "none", keySrc: "test", bucket: "none",
-	}
-	got := evaluateDisney(context.Background(), disneyProbeSet{
-		web: emptyDisneyWeb("skip"), reg: positive, pub: cloudFront,
-	})
-	if got.Status != StatusLocked {
-		t.Fatalf("CloudFront country denial must veto a positive session: %+v", got)
-	}
-}
-
 func TestFixedBaselineMissingHostingIsNotExplicitFalse(t *testing.T) {
 	newProfile := func() *IPProfile {
 		return &IPProfile{

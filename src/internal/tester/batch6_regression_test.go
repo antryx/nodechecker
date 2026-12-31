@@ -83,7 +83,7 @@ func TestLatencyDisabledSkipFalseStillProbesUnlock(t *testing.T) {
 	cfg := skipIfDeadConfig(false)
 	cfg.Latency.Enabled = false
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
-	if _, ok := rep.Unlocks["netflix"]; !ok {
+	if _, ok := rep.Unlocks["claude"]; !ok {
 		t.Fatalf("skip_if_dead=false should continue unlock probes: %+v", rep)
 	}
 }
