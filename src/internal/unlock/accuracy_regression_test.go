@@ -37,64 +37,6 @@ func TestAccuracyClaudeBoundaries(t *testing.T) {
 	}
 }
 
-func TestAccuracyGeminiBoundaries(t *testing.T) {
-	wantReasons := map[string]string{
-		"partial flag": "contradictory_flags",
-		"contradictory flags on restricted region": "contradictory_flags",
-	}
-	for _, tc := range []struct {
-		name    string
-		landing string
-		body    string
-		want    Status
-	}{
-		{"empty", "US", "", StatusError},
-		{"region only", "US", `[1,null,null,1,2,"USA"]`, StatusUnlocked},
-		// 页面地区与独立落地国同属受限/支持且无跨源反驳时的基础三分。
-		{"static restricted region", "CN", `[1,null,null,1,2,"CHN"]`, StatusLocked},
-		{"restricted region partial flag", "CN", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"restricted region suspect flags", "CN", `[1,null,null,1,2,"CHN"][45700351,null,true,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"partial flag", "CN", `[1,null,null,1,2,"CHN"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"complete feature flag", "US", `[1,null,null,1,2,"USA"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
-		{"contradictory flags on restricted region", "CN", `[1,null,null,1,2,"CHN"][45700351,null,false,null,null,null,"edHLke"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"invalid country", "US", `[1,null,null,1,2,"ZZZ"][45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		{"challenge", "US", `Just a moment cf_chl [45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		// 落地国家为 US：备用正则提取到受限区代码但缺少第二独立源印证时保持不明确，不得误判 ×。
-		{"alt blocked region conflicts landing", "US", `x,2,1,200,"RUS"`, StatusError},
-		{"alt blocked region with flag conflicts landing", "US", `x,2,1,200,"CHN"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusError},
-		// 备用正则地区与落地国家一致（USA=US）且属支持范围时判可用。
-		{"alt allowed region agrees landing", "US", `x,2,1,200,"USA"[45631641,null,true,null,null,null,"XgpeRd"]`, StatusUnlocked},
-		// 2026-12 线上实测格式：JSON 映射表 \"id\":true（含转义引号）；旧数组格式仍须兼容。
-		{"json map flags plain", "US", `[1,null,null,1,2,"USA"]{"45700351":true,"45631641":true}`, StatusUnlocked},
-		{"json map flags escaped", "US", `[1,null,null,1,2,"USA"]{\"45700351\":true,\"45631641\":true}`, StatusUnlocked},
-		{"json map single flag true", "US", `[1,null,null,1,2,"USA"]{\"45631641\":true}`, StatusUnlocked},
-		{"json map flag false", "US", `[1,null,null,1,2,"USA"]{\"45700351\":false,\"45631641\":true}`, StatusUnlocked},
-		{"json map flags all false", "US", `[1,null,null,1,2,"USA"]{\"45700351\":false,\"45631641\":false}`, StatusUnlocked},
-		{"json map no flags", "US", `[1,null,null,1,2,"USA"]{"45700350":true,"45699667":true}`, StatusUnlocked},
-		{"json map restricted region blocked", "CN", `[1,null,null,1,2,"CHN"]{\"45700351\":false,\"45631641\":false}`, StatusLocked},
-		{"json map restricted region flags true", "CN", `[1,null,null,1,2,"CHN"]{\"45700351\":true,\"45631641\":true}`, StatusError},
-		// 关键回归（#213）：EU 等支持地区功能标为 false / 缺失属正常，不能据此卡掉 √。
-		{"eu landing with flags false", "IT", `[1,null,null,1,2,"ITA"]{\"45700351\":false,\"45631641\":false}`, StatusUnlocked},
-		{"eu landing flags missing", "DE", `[1,null,null,1,2,"DEU"]`, StatusUnlocked},
-		// 页面明确声明本地区不可用时直接判限制，即使地区代码不在名单。
-		{"explicit unavailability text", "US", `[1,null,null,1,2,"USA"]Gemini isn't available in your country`, StatusLocked},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env, cleanup := geminiTestEnv(t, geminiTestRoutes{
-				landing: tc.landing,
-				gemini: func(w http.ResponseWriter, r *http.Request) {
-					_, _ = io.WriteString(w, geminiTestDoc(tc.body))
-				},
-			})
-			defer cleanup()
-			wantReason := wantReasons[tc.name]
-			if got := detectGemini(context.Background(), env); got.Status != tc.want || (wantReason != "" && got.Reason != wantReason) {
-				t.Fatalf("got %+v want status=%v reason=%q", got, tc.want, wantReason)
-			}
-		})
-	}
-}
-
 // TestAccuracyClaudeAPIFallback 验证「网页被 Cloudflare 风控挡住时改用 API 端点判定」。
 // localEnv 把所有请求（含 claude.ai 与 api.anthropic.com）都指向同一个测试服务器，
 // 因此这里按「网页返回挑战页 / API 返回何种响应」的顺序模拟。
@@ -181,45 +123,6 @@ func TestAccuracyClaudeAPIFallback(t *testing.T) {
 			}
 			if tc.reason != "" && got.Reason != tc.reason {
 				t.Fatalf("got reason %q want %q", got.Reason, tc.reason)
-			}
-		})
-	}
-}
-
-func TestAccuracyNetflixRateLimitWithMarker(t *testing.T) {
-	env, close := localEnv(t, 429, "nsez-403")
-	defer close()
-	if got := detectNetflix(context.Background(), env); got.Status != StatusError {
-		t.Fatalf("got %+v", got)
-	}
-}
-
-func TestAccuracyForeignRedirects(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		detect func(context.Context, *SharedEnv) Result
-		body   string
-	}{
-		{"Claude", detectClaude, "<title>Claude</title><form>Sign in</form>"},
-		{"Gemini", detectGemini, `[45631641,null,true,null,null,null,"XgpeRd"]`},
-		{"Netflix", detectNetflix, `<meta property="og:title" content="title">70143836 81280792`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Host != "foreign.example" {
-					http.Redirect(w, r, "https://foreign.example/target", http.StatusFound)
-					return
-				}
-				_, _ = io.WriteString(w, tc.body)
-			}))
-			defer srv.Close()
-			tr := srv.Client().Transport.(*http.Transport).Clone()
-			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-			tr.DialContext = redirectToLocalServer(srv)
-			defer tr.CloseIdleConnections()
-			got := tc.detect(context.Background(), &SharedEnv{BaseTransport: tr})
-			if got.Status != StatusError {
-				t.Fatalf("foreign redirect returned %+v", got)
 			}
 		})
 	}

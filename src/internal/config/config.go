@@ -119,12 +119,11 @@ type NetworkConfig struct {
 	SkipGeo         bool     `yaml:"skip_geo"`         // 跳过基础落地 IP/地区探测，不关闭独立的 IP 风险情报（-no-geo）
 }
 
-// LatencyConfig TTFB 与 P95 延迟检测配置
+// LatencyConfig TTFB 延迟检测配置
 type LatencyConfig struct {
-	Enabled          bool   `yaml:"enabled"`            // 是否启用 TTFB / P95 检测
-	ProbeURL         string `yaml:"probe_url"`          // HTTPS 探测地址（首包测 TTFB，后续尽量复用连接采样 RTT 算 P95）
+	Enabled          bool   `yaml:"enabled"`            // 是否启用 TTFB 检测
+	ProbeURL         string `yaml:"probe_url"`          // 探测地址；冷启动测一次 TTFB（隧道建立 + TLS + 首字节）
 	FallbackProbeURL string `yaml:"fallback_probe_url"` // 主探测地址不可达时的备用探测地址
-	PingCount        int    `yaml:"ping_count"`         // 每个节点的延迟采样次数（≥20 时 P95 才有统计意义；默认 30）
 	TimeoutMS        int    `yaml:"timeout_ms"`         // 单次探测超时时间（毫秒）
 }
 
@@ -133,9 +132,9 @@ type SpeedTestConfig struct {
 	Enabled             bool     `yaml:"enabled"`                 // 是否启用下载带宽测速
 	DownloadURL         string   `yaml:"download_url"`            // 主测速文件地址
 	FallbackURLs        []string `yaml:"fallback_urls"`           // 主测速地址不可达时的备用测速 CDN
-	DownloadMB          int      `yaml:"download_mb"`             // 每次尝试单个测速地址的响应体预算（MB，换源和重测另计）
+	DownloadMB          int      `yaml:"download_mb"`             // 单次尝试读满"预热+稳态窗口"所需字节的安全上限（MB）；正常节点读到窗口即停，远小于此值
 	TimeoutSec          int      `yaml:"timeout_sec"`             // 单节点测速超时时间（秒）
-	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 1，大带宽专线可设为 2~4）
+	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 2：单条 TCP 流会被 cwnd/RTT 卡住，实测 2 流会让快节点读数高 7%~20%）
 	TotalSpeedLimitMiBS float64  `yaml:"total_speed_limit_mib_s"` // 全局总带宽限速（MiB/s，0 表示不限速）
 	SkipIfDead          bool     `yaml:"skip_if_dead"`            // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
 	RandomSpeedURL      bool     `yaml:"random_speed_url"`        // 为每个节点从 download_url + fallback_urls 池中随机选一个测速源，避免整批节点压同一 CDN（失败后仍按原回退链）
@@ -193,7 +192,6 @@ func DefaultConfig() *Config {
 			Enabled:          true,
 			ProbeURL:         "https://cp.cloudflare.com/generate_204",
 			FallbackProbeURL: "https://www.gstatic.com/generate_204",
-			PingCount:        30,
 			TimeoutMS:        5000,
 		},
 		SpeedTest: SpeedTestConfig{
@@ -206,7 +204,7 @@ func DefaultConfig() *Config {
 			},
 			DownloadMB:          20,
 			TimeoutSec:          10,
-			Streams:             1,
+			Streams:             2,
 			TotalSpeedLimitMiBS: 0,
 			RandomSpeedURL:      false,
 			SkipIfDead:          true,
@@ -218,10 +216,7 @@ func DefaultConfig() *Config {
 			Retries:    2,
 			Platforms: []string{
 				"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse",
-				"chatgpt_web",
-				"gemini", "claude",
-				"netflix",
-				"disney",
+				"chatgpt_web", "claude",
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
 			IPApiURL: DefaultIPAPIURL,
@@ -279,10 +274,6 @@ const MaxSpeedStreams = 64
 // 运行时也会夹紧，直接构造 Runner 的调用方不会把 MaxInt 回绕成负超时。
 const MaxLatencyTimeoutMS = int(math.MaxInt64 / int64(time.Millisecond))
 
-// MaxLatencyPingCount 是每次节点检测的 RTT 采样硬上限。普通配置仍只 warnings
-// 100 次以上，但异常值不能触发巨大 slice 分配或无限采样。
-const MaxLatencyPingCount = 1000
-
 // MaxTotalSpeedLimitMiBS 保证 MiB/s → 字节/秒以及容量换算都不溢出 int64，
 // 同时留在 juju/ratelimit 可构造的有限速率范围内。
 const MaxTotalSpeedLimitMiBS = float64(math.MaxInt64/5) / (1024 * 1024)
@@ -333,52 +324,52 @@ func LoadBytes(data []byte) (*Config, error) {
 
 // Normalize 修正边界值
 func (c *Config) Normalize() {
+	// 兜底值一律取自 DefaultConfig()：写死字面量会在改默认值时留下「配置里改了、这里没改」的漂移
+	// （典型例子：speedtest.streams 的默认值从 1 调到 2 后，这里的 0→1 兜底仍停在旧值）。
+	d := DefaultConfig()
 	if c.Network.Concurrent <= 0 {
-		c.Network.Concurrent = 12
+		c.Network.Concurrent = d.Network.Concurrent
 	}
 	if c.Network.SpeedConcurrent <= 0 {
-		c.Network.SpeedConcurrent = 4
+		c.Network.SpeedConcurrent = d.Network.SpeedConcurrent
 	}
 	// 单节点总预算：0 表示不限制（显式关闭），负值视为配置笔误同样关闭
 	if c.Network.NodeTimeoutSec < 0 {
 		c.Network.NodeTimeoutSec = 0
 	}
 	if c.Inputs.SubTimeoutSec <= 0 {
-		c.Inputs.SubTimeoutSec = 25
+		c.Inputs.SubTimeoutSec = d.Inputs.SubTimeoutSec
 	}
 	if strings.TrimSpace(c.Inputs.SubUserAgent) == "" {
 		c.Inputs.SubUserAgent = DefaultSubUserAgent
 	}
 	if trimmed := strings.TrimSpace(c.Latency.ProbeURL); trimmed == "" {
-		c.Latency.ProbeURL = "https://cp.cloudflare.com/generate_204"
+		c.Latency.ProbeURL = d.Latency.ProbeURL
 	} else {
 		c.Latency.ProbeURL = trimmed
 	}
 	if trimmed := strings.TrimSpace(c.Latency.FallbackProbeURL); trimmed == "" {
-		c.Latency.FallbackProbeURL = "https://www.gstatic.com/generate_204"
+		c.Latency.FallbackProbeURL = d.Latency.FallbackProbeURL
 	} else {
 		c.Latency.FallbackProbeURL = trimmed
 	}
-	if c.Latency.PingCount <= 0 {
-		c.Latency.PingCount = 30
-	}
 	if c.Latency.TimeoutMS <= 0 {
-		c.Latency.TimeoutMS = 5000
+		c.Latency.TimeoutMS = d.Latency.TimeoutMS
 	}
 	if c.SpeedTest.DownloadMB <= 0 {
-		c.SpeedTest.DownloadMB = 20
+		c.SpeedTest.DownloadMB = d.SpeedTest.DownloadMB
 	}
 	if c.SpeedTest.TimeoutSec <= 0 {
-		c.SpeedTest.TimeoutSec = 10
+		c.SpeedTest.TimeoutSec = d.SpeedTest.TimeoutSec
 	}
 	if c.SpeedTest.Streams <= 0 {
-		c.SpeedTest.Streams = 1
+		c.SpeedTest.Streams = d.SpeedTest.Streams
 	}
 	if c.Unlock.Concurrent <= 0 {
-		c.Unlock.Concurrent = 8
+		c.Unlock.Concurrent = d.Unlock.Concurrent
 	}
 	if c.Unlock.TimeoutSec <= 0 {
-		c.Unlock.TimeoutSec = 10
+		c.Unlock.TimeoutSec = d.Unlock.TimeoutSec
 	}
 	if c.Unlock.Retries < 0 {
 		c.Unlock.Retries = 0

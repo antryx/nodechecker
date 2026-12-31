@@ -62,7 +62,6 @@ func TestP7AuthFailureSkipsRetryDeadWhileTimeoutRetries(t *testing.T) {
 	cfg.Latency.ProbeURL = target.URL + "/ok"
 	cfg.Latency.FallbackProbeURL = target.URL + "/ok2"
 	cfg.Latency.TimeoutMS = 500
-	cfg.Latency.PingCount = 3
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = true

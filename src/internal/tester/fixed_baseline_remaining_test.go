@@ -42,7 +42,7 @@ func TestFixedBaselineRetryBudgetAndReuseText(t *testing.T) {
 	if got := retryReuseDetail(NodeReport{}); got != "仅重测带宽；前置阶段未获得可复用结果" {
 		t.Fatalf("empty retry must not claim reused stages: %q", got)
 	}
-	full := NodeReport{TTFBMs: 10, LandingIP: "192.0.2.1", Unlocks: map[string]unlock.Result{"netflix": {}}}
+	full := NodeReport{TTFBMs: 10, LandingIP: "192.0.2.1", Unlocks: map[string]unlock.Result{"claude": {}}}
 	if got := retryReuseDetail(full); got != "仅重测带宽；复用已获得的延迟、落地、解锁结果" {
 		t.Fatalf("unexpected reuse detail: %q", got)
 	}

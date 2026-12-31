@@ -15,14 +15,14 @@ import (
 func TestSkipIfDeadUnreachableReportWritesDashThroughCSV(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"netflix"}
+	cfg.Unlock.Platforms = []string{"claude"}
 	cfg.Output.UTF8BOM = false
 	outPath := filepath.Join(t.TempDir(), "skip-if-dead.csv")
 
 	report := tester.NodeReport{
 		Index: 1, Name: "dead", Type: "http", Alive: false, Region: "-",
 		Unlocks: map[string]unlock.Result{
-			"netflix": {PlatformID: "netflix", Status: unlock.StatusError, Err: errors.New("proxy refused"), Reason: "network error"},
+			"claude": {PlatformID: "claude", Status: unlock.StatusError, Err: errors.New("proxy refused"), Reason: "network error"},
 		},
 	}
 	if _, err := WriteCSVToPath(cfg, []tester.NodeReport{report}, outPath); err != nil {
@@ -40,9 +40,9 @@ func TestSkipIfDeadUnreachableReportWritesDashThroughCSV(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("generated CSV rows = %d, want header + one node", len(rows))
 	}
-	platform, ok := unlock.GetPlatform("netflix")
+	platform, ok := unlock.GetPlatform("claude")
 	if !ok {
-		t.Fatal("netflix platform definition missing")
+		t.Fatal("claude platform definition missing")
 	}
 	column := -1
 	for i, header := range rows[0] {
@@ -52,9 +52,9 @@ func TestSkipIfDeadUnreachableReportWritesDashThroughCSV(t *testing.T) {
 		}
 	}
 	if column < 0 || column >= len(rows[1]) {
-		t.Fatalf("Netflix column missing from header %v", rows[0])
+		t.Fatalf("Claude column missing from header %v", rows[0])
 	}
 	if got := rows[1][column]; got != "-" {
-		t.Fatalf("unreachable node exported Netflix cell %q, want '-'", got)
+		t.Fatalf("unreachable node exported Claude cell %q, want '-'", got)
 	}
 }

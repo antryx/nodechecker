@@ -38,7 +38,6 @@ func TestRunAllReusesIdenticalEndpointsOneToOne(t *testing.T) {
 	cfg.Network.NodeTimeoutSec = 30
 	cfg.Latency.ProbeURL = target.URL + "/generate_204"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_204"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 1500
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false
@@ -135,7 +134,6 @@ func TestRunAllWritesOneTracePerRow(t *testing.T) {
 	cfg.Network.NodeTimeoutSec = 20
 	cfg.Latency.ProbeURL = target.URL + "/generate_204"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_204"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 1000
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false

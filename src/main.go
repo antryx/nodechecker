@@ -110,7 +110,7 @@ func main() {
 	flag.StringVar(&cliOut, "o", "", "覆盖 CSV 输出文件路径（可含子目录及 {source}、{time} 占位符）")
 	flag.IntVar(&cliConcurrent, "n", 0, "覆盖节点检测并发数")
 	flag.IntVar(&cliNodeTimeout, "node-timeout", -1, "覆盖单节点整轮检测总预算（秒，0 表示不限制；默认取 config 的 network.node_timeout_sec）")
-	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB、P95 与解锁）")
+	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB 与解锁）")
 	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过流媒体/AI解锁与 ip_* 风险情报（基础落地 IP/地区仍测）")
 	flag.BoolVar(&noGeo, "no-geo", false, "跳过基础落地 IP/地区探测（不关闭 ip_* 风险情报；可与 -no-unlock 同用）")
 	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出公开内置解锁检测平台 ID 与对应 CSV 列名")
@@ -220,10 +220,6 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[错误] latency.timeout_ms (%d) 超出安全上限（最大 %d ms）\n", cfg.Latency.TimeoutMS, config.MaxLatencyTimeoutMS)
 		os.Exit(1)
 	}
-	if cfg.Latency.PingCount > config.MaxLatencyPingCount {
-		fmt.Fprintf(os.Stderr, "[错误] latency.ping_count (%d) 超出安全上限（最大 %d）\n", cfg.Latency.PingCount, config.MaxLatencyPingCount)
-		os.Exit(1)
-	}
 	if err := speedTestRuntimeBoundsError(cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "[错误] %v\n", err)
 		os.Exit(1)
@@ -320,10 +316,9 @@ func main() {
 		}
 	}
 	fmt.Printf("[导出模式] 按来源拆分：%d 个来源各自导出一份 CSV\n", len(groups))
-	fmt.Printf("[参数] 节点并发=%d | 测速并发=%d | 延迟采样=%d次 | 每次测速响应体预算=%dMB | 解锁平台=%d项 | 单节点总预算=%s\n",
+	fmt.Printf("[参数] 节点并发=%d | 测速并发=%d | 每次测速响应体预算=%dMB | 解锁平台=%d项 | 单节点总预算=%s\n",
 		cfg.Network.Concurrent,
 		cfg.Network.SpeedConcurrent,
-		cfg.Latency.PingCount,
 		cfg.SpeedTest.DownloadMB,
 		len(resolvedPlatforms),
 		nodeBudgetText(cfg.Network.NodeTimeoutSec),
@@ -404,17 +399,12 @@ func main() {
 			if rep.SpeedFailed {
 				retryMark += " [测速失败]"
 			}
-			p95 := "-"
-			if rep.P95Samples >= 20 {
-				p95 = fmt.Sprintf("%.0f", rep.P95Ms)
-			}
-			line := fmt.Sprintf("[%3d/%3d] √ %-24s (%-8s) | %6.2f MB/s | TTFB %4.0fms | P95 %4sms | 地区 %s%s",
+			line := fmt.Sprintf("[%3d/%3d] √ %-24s (%-8s) | %6.2f MB/s | TTFB %4.0fms | 地区 %s%s",
 				done, total,
 				truncateConsoleName(progressbar.SanitizeLine(redact.Text(rep.Name)), 24),
 				progressbar.SanitizeLine(rep.Type),
 				rep.BandwidthMBps,
 				rep.TTFBMs,
-				p95,
 				progressbar.SanitizeLine(rep.Region),
 				retryMark,
 			)

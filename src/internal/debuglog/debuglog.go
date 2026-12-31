@@ -408,7 +408,7 @@ type NodeTrace struct {
 	Kernel   []string          `json:"kernel_logs,omitempty"`
 	Unlock   []UnlockTraceLine `json:"unlock,omitempty"`
 
-	// LandingCountry 是落地 IP 识别出的 ISO-2 国家码，用于把 Gemini 页面自报
+	// LandingCountry 是落地 IP 识别出的 ISO-2 国家码，用于把平台页面自报
 	// 地区（page_region）与落地地区对照，判断「页面地区异常」是出口 IP
 	// 定位问题还是检测器解析问题。单独成组以保持上方字段的既有对齐。
 	LandingCountry string `json:"landing_country,omitempty"`

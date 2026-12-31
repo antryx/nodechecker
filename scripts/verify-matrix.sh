@@ -41,32 +41,56 @@ set -e
 
 echo
 echo "=== 覆盖率摘要 ==="
-# CSV 列不固定（协议/入口地址列可在配置里开关），按表头定位带宽与 TTFB 列
-printf '%-12s %6s %6s %8s %10s  %s\n' 来源 行数 存活 存活率 最高带宽 协议分布
-total_rows=0
-total_alive=0
-for f in csv/*.csv; do
-	[ -e "$f" ] || continue
-	name=$(basename "$f" | sed -E 's/_[0-9]{8}_[0-9]{6}\.csv$//')
-	read -r rows alive bwmax protos <<<"$(awk -F, '
-		FNR==1 { for (i=1;i<=NF;i++) { if ($i ~ /^带宽/) b=i; if ($i=="TTFB(ms)") t=i; if ($i=="协议") p=i } next }
-		{ rows++; if (t && $t+0 > 0) alive++; if (b && $b+0 > max) max=$b+0
-		  if (p) { n=$p; gsub(/"/, "", n); cnt[n]++ } }
-		END {
-			out = ""
-			for (k in cnt) out = out sprintf("%s:%d ", k, cnt[k])
-			printf "%d %d %.2f %s\n", rows, alive, max+0, out
-		}' "$f")"
-	total_rows=$((total_rows + rows))
-	total_alive=$((total_alive + alive))
-	pct=$(awk -v a="$alive" -v r="$rows" 'BEGIN { if (r>0) printf "%.0f%%", 100*a/r; else print "-" }')
-	[ "$bwmax" = "0.00" ] && bwmax="-"
-	printf '%-12s %6s %6s %8s %10s  %s\n' "$name" "$rows" "$alive" "$pct" "$bwmax" "$protos"
-done
-echo "------------------------------------------------------------------"
-printf '%-12s %6s %6s\n' 合计 "$total_rows" "$total_alive"
-echo -n "协议并集："
-awk -F, 'FNR>1 { print $2 }' csv/*.csv 2>/dev/null | sed 's/"//g' | sort -u | paste -sd, -
+# 用 csv 模块解析，而不是 awk -F,：节点名里带逗号（如 "D.C._01:1"）时 awk 的列会整体错位，
+# 之前就因此把存活数算错过（docs/optimization-review.md §3.3）。
+python3 - "$out" <<'PYSUM'
+import collections, csv, glob, os, re, sys
+
+root = sys.argv[1]
+files = sorted(glob.glob(os.path.join(root, "csv", "*.csv")))
+if not files:
+    print("（没有生成 CSV）")
+    raise SystemExit(0)
+
+print("%-12s %6s %6s %8s %10s  %s" % ("来源", "行数", "存活", "存活率", "最高带宽", "协议分布"))
+total_rows = total_alive = 0
+all_protos = set()
+for path in files:
+    name = re.sub(r"_\d{8}_\d{6}\.csv$", "", os.path.basename(path))
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    cols = list(rows[0].keys()) if rows else []
+    bw_col = next((c for c in cols if c.startswith("带宽")), None)
+    alive = 0
+    bwmax = 0.0
+    dist = collections.Counter()
+    for row in rows:
+        try:
+            if float(row.get("TTFB(ms)") or 0) > 0:
+                alive += 1
+        except ValueError:
+            pass
+        if bw_col:
+            try:
+                bwmax = max(bwmax, float(row.get(bw_col) or 0))
+            except ValueError:
+                pass
+        proto = (row.get("协议") or "").strip()
+        if proto:
+            dist[proto] += 1
+            all_protos.add(proto)
+    total_rows += len(rows)
+    total_alive += alive
+    pct = "%.0f%%" % (100.0 * alive / len(rows)) if rows else "-"
+    print("%-12s %6d %6d %8s %10s  %s" % (
+        name, len(rows), alive, pct,
+        "%.2f" % bwmax if bwmax else "-",
+        " ".join("%s:%d" % kv for kv in dist.most_common()),
+    ))
+print("-" * 66)
+print("%-12s %6d %6d" % ("合计", total_rows, total_alive))
+print("协议并集：" + ",".join(sorted(all_protos)))
+PYSUM
 grep -aE '^\[汇总|^\[失败分布|^\[诊断' matrix.log | tail -3 || true
 
 exit "$rc"

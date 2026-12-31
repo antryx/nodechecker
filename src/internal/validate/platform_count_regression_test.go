@@ -13,7 +13,7 @@ func TestRemovedIPScoreValidation(t *testing.T) {
 		count      int
 		errors     int
 	}{
-		{"default", "unlock: {}\n", 10, 0},
+		{"default", "unlock: {}\n", 7, 0},
 		{"explicit scores", "unlock:\n  platforms: [ip_native, ip_pure_score, ip_scam_score, ip_asn]\n", 2, 2},
 		{"old aliases", "unlock:\n  platforms: [pure_score, ippure_score, scam_score, scamalytics_score]\n", 0, 4},
 	} {
@@ -57,7 +57,7 @@ func TestHiddenIPCoverageNotSuggested(t *testing.T) {
 func TestActivePlatformCountDeduplicatesCanonicalIDs(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"chatgpt", " ChatGPT_web ", "chatgpt_web", "netflix", "NETFLIX"}
+	cfg.Unlock.Platforms = []string{"chatgpt", " ChatGPT_web ", "chatgpt_web", "claude", "CLAUDE"}
 	if got := activePlatformCount(cfg); got != 2 {
 		t.Fatalf("actual distinct detectors = %d, want 2", got)
 	}
@@ -74,8 +74,8 @@ func TestIPCoverageExplicitPlatformAffectsValidationCount(t *testing.T) {
 		count         int
 		hidden, empty bool
 	}{
-		{"default", "unlock: {}\n", 10, false, false},
-		{"unknown switch alone", "unlock:\n  show_ip_coverage: true\n", 10, false, false},
+		{"default", "unlock: {}\n", 7, false, false},
+		{"unknown switch alone", "unlock:\n  show_ip_coverage: true\n", 7, false, false},
 		{"unknown false does not suppress list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, ip_coverage]\n", 2, true, false},
 		{"explicit list", "unlock:\n  platforms: [ip_native, ip_coverage]\n", 2, true, false},
 		{"old aliases ignored", "unlock:\n  platforms: [ip_native, ip_cov, coverage, ip_coverage]\n", 2, true, false},

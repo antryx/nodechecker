@@ -1,6 +1,6 @@
 # node-checker
 
-一个放在 Windows 电脑上用的节点测速工具：检查代理节点**能不能连、有多快、IP 干净不干净、能不能用 ChatGPT / Gemini / Claude / Netflix / Disney+**，最后生成可以直接用 Excel / WPS 打开的 CSV 表格。
+一个放在 Windows 电脑上用的节点测速工具：检查代理节点**能不能连、有多快、IP 干净不干净、能不能用 ChatGPT / Claude**，最后生成可以直接用 Excel / WPS 打开的 CSV 表格。
 
 ## 快速开始（3 步）
 
@@ -26,13 +26,12 @@
 
 > ECH 的 `domain+DoH` / 纯 DoH resolver 在当前 Mihomo v1.19.35 中不可表达，会保留该节点槽位并标为 `Unsupported format` 解析失败，不会静默回退到系统 DNS；静态 Base64 ECH ConfigList 仍可使用。
 
-默认会测 **10 项**（CSV 共 **16 列**）：
+默认会测 **7 项**（CSV 共 **12 列**）：
 
-- **连接与速度**：延迟（TTFB / P95）、下载速度（MB/s）。延迟成功采样少于 20 次时 P95 显示 `-`。
-  `带宽=0.00`、`TTFB=0`、`P95=-` 是常见的失败、未测或样本不足占位值，**不是充分必要条件的“死亡哨兵”**：存活节点也可能出现它们。`TTFB=0` 表示未取得有效延迟值，不代表真实 0ms；控制台会单列存活但测速失败的节点数，CSV 的 `0.00` 不区分“未测得”与真实零速。请结合控制台摘要及 `-debug` trace 判断，不要仅凭单个数值把节点判死。
-- **5 个常用平台解锁**：`ChatGPT`、`Gemini`、`Claude`、`Netflix`、`Disney+`。
+- **连接与速度**：延迟（TTFB，冷启动一次）、下载速度（MB/s）。
+  `带宽=0.00`、`TTFB=0` 是常见的失败或未测占位值，**不是充分必要条件的“死亡哨兵”**：存活节点也可能出现它们。`TTFB=0` 表示未取得有效延迟值，不代表真实 0ms；控制台会单列存活但测速失败的节点数，CSV 的 `0.00` 不区分“未测得”与真实零速。请结合控制台摘要及 `-debug` trace 判断，不要仅凭单个数值把节点判死。
+- **2 个 AI 平台解锁**：`ChatGPT`、`Claude`。
   - `√`：本次探针通过，不代表账号登录、全部片库或其他功能已验证（如果测到了访问国家，会显示成 `√ US`、`√ JP` 这样；想只看勾叉可以在 `config.yaml` 把 `show_unlock_region` 改成 `false`）。`风控未验证` 等限定会保留在诊断 trace 中，CSV 不额外展开备注。
-  - `√(仅自制)`：Netflix 仅确认自有片单可用，不代表授权片库完整解锁；有地区证据时会显示为 `√(仅自制) TH`。
   - `×`：确认被锁 / 不可用
   - `-`：没测出来（节点连不上、超时、风控拦截或出错，**不代表一定被锁**）
 - **默认 5 列 IP 信息**（单列单义，方便在 Excel 里筛选）：
@@ -61,14 +60,14 @@ IP 信息列在节点未测或情报源不可用时也可能显示 `-`；这表�
 | `.\node-checker-windows-amd64.exe -c config.yaml -no-unlock` | 关闭媒体/AI 解锁和所有 `ip_*` 风险情报；仍探测基础落地 IP/地区 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -no-geo` | 跳过基础落地 IP/地区探测；不关闭 `ip_*` 风险情报（可与 `-no-unlock` 同用） |
 | `.\node-checker-windows-amd64.exe -list-platforms` | 查看公开检测项 ID |
-| `.\node-checker-windows-amd64.exe -c config.yaml -platforms chatgpt_web,netflix` | 只测指定的几个项目 |
+| `.\node-checker-windows-amd64.exe -c config.yaml -platforms chatgpt_web,claude` | 只测指定的几个项目 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -n 20` | 把并发数改成 20 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -debug` | 开启详细日志（保存到 `logs\`） |
 | `.\node-checker-windows-amd64.exe -u "订阅链接1" -u "订阅链接2"` | 临时用命令行追加订阅 |
 | `.\node-checker-windows-amd64.exe -version` | 查看软件版本 |
 
 更多开关（并发、超时、测速源、只输出某几列等）直接看 `config.yaml` 里的中文注释即可；
-各个判定规则与算法口径（P95 怎么采样、测速源怎么回退、解锁怎么判、日志目录怎么排）见 [`docs/config.md`](docs/config.md)。
+各个判定规则与算法口径（TTFB 怎么算、测速源怎么回退、解锁怎么判、日志目录怎么排）见 [`docs/config.md`](docs/config.md)。
 
 ## 注意事项（隐私与流量）
 

@@ -35,12 +35,12 @@ func TestActivePlatformIDs(t *testing.T) {
 		}
 	}
 
-	if got := ActivePlatformIDs(false, []string{"netflix"}); got != nil {
+	if got := ActivePlatformIDs(false, []string{"claude"}); got != nil {
 		t.Fatalf("解锁关闭时应返回 nil，got %#v", got)
 	}
 
-	platforms := []string{"netflix", "netflix", "bogus"}
-	if got := ActivePlatformIDs(true, platforms); len(got) != 3 || got[0] != "netflix" || got[2] != "bogus" {
+	platforms := []string{"claude", "claude", "bogus"}
+	if got := ActivePlatformIDs(true, platforms); len(got) != 3 || got[0] != "claude" || got[2] != "bogus" {
 		t.Fatalf("开启时应原样返回 platforms，got %#v", got)
 	}
 }
@@ -135,9 +135,7 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 	want := map[string]bool{
 		"ip_native": true, "ip_usage": true, "ip_subnet": true,
 		"ip_anon": true, "ip_abuse": true, "ip_asn": true,
-		"chatgpt_web": true,
-		"gemini":      true, "claude": true,
-		"netflix": true, "disney": true,
+		"chatgpt_web": true, "claude": true,
 	}
 	ids := AllPlatformIDs()
 	if len(ids) != len(want) {
@@ -179,8 +177,8 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 			t.Fatalf("hidden platform leaked into public definitions: %+v", def)
 		}
 	}
-	if len(MediaPlatformIDs()) != 5 {
-		t.Fatal("expected 5 media/AI detectors")
+	if len(MediaPlatformIDs()) != 2 {
+		t.Fatal("expected 2 media/AI detectors")
 	}
 	for _, id := range []string{"chatgpt_android", "chatgpt_ios", "copilot", "meta_ai", "steam", "youtube", "youtube_cdn", "tiktok", "bilibili_hkmctw", "bilibili_tw", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
 		if _, ok := GetPlatform(id); ok {

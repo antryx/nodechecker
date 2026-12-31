@@ -140,7 +140,6 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	headers = append(headers,
 		"带宽(MB/s)",
 		"TTFB(ms)",
-		"P95(ms)",
 		"地区",
 	)
 	if cfg.Output.IncludeIPColumn {
@@ -162,14 +161,9 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		if cfg.Output.IncludeServerColumn {
 			row = append(row, safeCSVText(emptyDash(rep.Server)))
 		}
-		p95 := "-"
-		if rep.P95Samples >= tester.MinP95Samples {
-			p95 = fmt.Sprintf("%.0f", rep.P95Ms)
-		}
 		row = append(row,
 			fmt.Sprintf("%.2f", rep.BandwidthMBps),
 			fmt.Sprintf("%.0f", rep.TTFBMs),
-			p95,
 			safeCSVText(formatRegion(rep.Region)),
 		)
 		if cfg.Output.IncludeIPColumn {

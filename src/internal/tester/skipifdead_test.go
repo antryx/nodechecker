@@ -29,7 +29,6 @@ func skipIfDeadConfig(skipIfDead bool) *config.Config {
 	cfg.Latency.Enabled = true
 	cfg.Latency.ProbeURL = "http://probe.invalid/generate_204"
 	cfg.Latency.FallbackProbeURL = "http://probe.invalid/generate_204"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 1500
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = "http://speed.invalid/down"
@@ -38,7 +37,7 @@ func skipIfDeadConfig(skipIfDead bool) *config.Config {
 	cfg.SpeedTest.TimeoutSec = 2
 	cfg.SpeedTest.SkipIfDead = skipIfDead
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"netflix"}
+	cfg.Unlock.Platforms = []string{"claude"}
 	cfg.Unlock.TimeoutSec = 2
 	cfg.Unlock.Retries = 0
 	cfg.Advanced.Retry.Enabled = false
@@ -50,7 +49,7 @@ func skipIfDeadConfig(skipIfDead bool) *config.Config {
 //
 // 为什么不能用 startLocalHTTPProxy：它会真的把请求转发出去，于是
 // detectLandingGeo 会打到真实 Cloudflare trace 拿到真实国家（把死节点标成
-// Alive=true），解锁请求也会打到真实 Netflix 拿到真实结论。整个用例就变成
+// Alive=true），解锁请求也会打到真实平台拿到真实结论。整个用例就变成
 // 「依赖外网的假通过/假失败」，还会污染 CI 网络。
 //
 // 用 502 而不是挂起：探测对非 2xx 立即判失败，用例是确定性的、不等待超时。
@@ -272,9 +271,9 @@ func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
 
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 
-	res, ok := rep.Unlocks["netflix"]
+	res, ok := rep.Unlocks["claude"]
 	if !ok {
-		t.Fatalf("SkipIfDead=false 时应继续执行解锁检测，却没有 netflix 结果；Unlocks=%v", rep.Unlocks)
+		t.Fatalf("SkipIfDead=false 时应继续执行解锁检测，却没有 claude 结果；Unlocks=%v", rep.Unlocks)
 	}
 	if res.Status == unlock.StatusLocked {
 		t.Fatalf("节点不可达时不能判为锁区（×）：%+v", res)

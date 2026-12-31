@@ -40,37 +40,6 @@ func TestAuditSpeedRejectHTMLAndFallBack(t *testing.T) {
 		t.Fatalf("fallback=%d speed=%.2f", fallback.Load(), got)
 	}
 }
-func TestAuditP95Requires20ActualSamples(t *testing.T) {
-	for _, n := range []int{0, 1, 19, 20, 30} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			var requests atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				k := int(requests.Add(1))
-				if k == 1 || k <= n+1 {
-					w.WriteHeader(http.StatusNoContent)
-				} else {
-					w.WriteHeader(http.StatusServiceUnavailable)
-				}
-			}))
-			defer srv.Close()
-			cfg := config.DefaultConfig()
-			cfg.Latency.ProbeURL = srv.URL
-			cfg.Latency.FallbackProbeURL = srv.URL
-			cfg.Latency.PingCount = 30
-			cfg.Latency.TimeoutMS = 500
-			pc := &proxyclient.Client{Transport: &http.Transport{}}
-			defer pc.Transport.CloseIdleConnections()
-			rep := NodeReport{}
-			(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), pc, &rep)
-			if !rep.Alive || rep.P95Samples != n {
-				t.Fatalf("report %+v", rep)
-			}
-			if n < 20 && rep.P95Ms != 0 {
-				t.Fatalf("insufficient P95 %+v", rep)
-			}
-		})
-	}
-}
 func TestAuditGeoKeepsIPAndCountryTogether(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Host {
@@ -91,29 +60,6 @@ func TestAuditGeoKeepsIPAndCountryTogether(t *testing.T) {
 	ip, country := (&Runner{}).detectLandingGeo(context.Background(), &proxyclient.Client{Transport: tr})
 	if ip != "203.0.113.2" || country != "US" {
 		t.Fatalf("got %s %s", ip, country)
-	}
-}
-
-func TestAuditLatencyStopsAfterThreeConsecutiveFailures(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := requests.Add(1)
-		if n <= 2 {
-			w.WriteHeader(http.StatusNoContent)
-		} else {
-			w.WriteHeader(http.StatusInternalServerError)
-		}
-	}))
-	defer srv.Close()
-	cfg := config.DefaultConfig()
-	cfg.Latency.ProbeURL = srv.URL
-	cfg.Latency.PingCount = 30
-	pc := &proxyclient.Client{Transport: &http.Transport{}}
-	defer pc.Transport.CloseIdleConnections()
-	var rep NodeReport
-	(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), pc, &rep)
-	if got := requests.Load(); got != 5 || rep.P95Samples != 1 {
-		t.Fatalf("requests=%d samples=%d", got, rep.P95Samples)
 	}
 }
 

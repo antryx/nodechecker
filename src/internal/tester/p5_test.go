@@ -41,6 +41,8 @@ func loadSingleTrace(t *testing.T, logDir string) debuglog.NodeTrace {
 
 func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	var probeHits, downHits atomic.Int32
+	// 阶段 4 每次尝试会并发 Streams 条流，首次尝试的全部流都要返回空体才算带宽为 0。
+	streams := int32(config.DefaultConfig().SpeedTest.Streams)
 	payload := bytes.Repeat([]byte("P"), 2*1024*1024)
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -48,8 +50,8 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 			probeHits.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		case "/down":
-			if downHits.Add(1) == 1 {
-				// 首次返回空体制造带宽为 0，触发仅重测阶段 4
+			if downHits.Add(1) <= streams {
+				// 首次尝试返回空体制造带宽为 0，触发仅重测阶段 4
 				w.WriteHeader(http.StatusOK)
 				return
 			}
@@ -65,7 +67,6 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = target.URL + "/generate_24"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_24"
-	cfg.Latency.PingCount = 3
 	cfg.Latency.TimeoutMS = 1200
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = target.URL + "/down"
@@ -105,11 +106,11 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	if !rep.Retried || rep.Attempts != 2 || rep.RetryReason != "带宽为 0" {
 		t.Fatalf("unexpected retry metadata: retried=%v attempts=%d reason=%q", rep.Retried, rep.Attempts, rep.RetryReason)
 	}
-	if got := probeHits.Load(); got != int32(1+cfg.Latency.PingCount) {
-		t.Fatalf("latency stage should run once (%d hits), got %d", 1+cfg.Latency.PingCount, got)
+	if got := probeHits.Load(); got != 1 {
+		t.Fatalf("latency stage should run exactly one TTFB probe, got %d", got)
 	}
-	if got := downHits.Load(); got != 2 {
-		t.Fatalf("speed stage should run twice, got %d", got)
+	if got, want := downHits.Load(), 2*streams; got != want {
+		t.Fatalf("speed stage should run twice (%d down hits), got %d", want, got)
 	}
 
 	tr := loadSingleTrace(t, sink.RunDir())
@@ -149,7 +150,6 @@ func TestP5RetryZeroSpeedRespectsMaxAttempts3(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = target.URL + "/generate_24"
 	cfg.Latency.FallbackProbeURL = target.URL + "/generate_24"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 1200
 	cfg.SpeedTest.Enabled = true
 	cfg.SpeedTest.DownloadURL = target.URL + "/down"
@@ -178,8 +178,8 @@ func TestP5RetryZeroSpeedRespectsMaxAttempts3(t *testing.T) {
 	if !rep.Alive || !rep.Retried || rep.Attempts != 3 || !rep.SpeedFailed || rep.RetryReason != "带宽为 0" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
-	if probeHits.Load() != 3 || downHits.Load() != 3 {
-		t.Fatalf("probeHits=%d downHits=%d, want 3 each", probeHits.Load(), downHits.Load())
+	if want := 3 * int32(config.DefaultConfig().SpeedTest.Streams); probeHits.Load() != 1 || downHits.Load() != want {
+		t.Fatalf("probeHits=%d downHits=%d, want 1（重测只跑带宽阶段）and %d", probeHits.Load(), downHits.Load(), want)
 	}
 }
 
@@ -249,7 +249,7 @@ func TestP5SpeedExcludesHandshakeAndUsesSteadyState(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			fl, _ := w.(http.Flusher)
 			w.WriteHeader(http.StatusOK)
-			// 先以低速吐 3×64KB ≈ 192KB（跨越 500ms 与 128KB 预热阈值）
+			// 先以低速吐 3×64KB ≈ 192KB（跨越 200ms 与 128KB 预热阈值）
 			for range 3 {
 				_, _ = w.Write(slowChunk)
 				if fl != nil {
@@ -257,8 +257,9 @@ func TestP5SpeedExcludesHandshakeAndUsesSteadyState(t *testing.T) {
 				}
 				time.Sleep(200 * time.Millisecond)
 			}
-			// 随后稳态约 3.2 MB/s（每 20ms 发 64KB，共 36 块 ≈ 2.25MB / 0.72s）
-			for range 36 {
+			// 随后稳态约 3.2 MB/s（每 20ms 发 64KB，共 90 块 ≈ 5.6MB / 1.8s）
+			// 1.8s 是为了让 1.5s 稳态窗口能在 EOF 之前读满（窗口固定为 1.5s）
+			for range 90 {
 				_, _ = w.Write(fastChunk)
 				if fl != nil {
 					fl.Flush()
@@ -270,7 +271,7 @@ func TestP5SpeedExcludesHandshakeAndUsesSteadyState(t *testing.T) {
 
 		pc := &proxyclient.Client{Transport: &http.Transport{}}
 		defer pc.Transport.CloseIdleConnections()
-		res := (&Runner{}).tryDownloadStreamsDetailed(context.Background(), pc, srv.URL, 4*1024*1024, 1, 5*time.Second, 0)
+		res := (&Runner{}).tryDownloadStreamsDetailed(context.Background(), pc, srv.URL, 8*1024*1024, 1, 10*time.Second, 0)
 		if !res.ok || !res.steady {
 			t.Fatalf("expected steady-state measurement, got %+v", res)
 		}
@@ -388,15 +389,68 @@ func TestP5LatencySkipsFallbackOnAuthFailure(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Latency.ProbeURL = "http://probe.invalid/1"
 	cfg.Latency.FallbackProbeURL = "http://probe.invalid/2"
-	cfg.Latency.PingCount = 3
 	cfg.Latency.TimeoutMS = 500
 
 	var rep NodeReport
-	(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), &proxyclient.Client{Transport: tr}, &rep)
+	(&Runner{cfg: cfg}).probeColdConnect(context.Background(), &proxyclient.Client{Transport: tr}, &rep)
 	if rep.Alive || rep.FailureKind != "network" || rep.ErrorMsg != "认证失败（密码 / UUID 错误）" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
 	if got := dialHits.Load(); got != 1 {
 		t.Fatalf("expected fallback probe skipped on auth failure (1 hit), got %d", got)
+	}
+}
+
+// TestP5LatencyFallbackSharesTotalBudget 守住「备用探测共享首源超时预算」：
+// 首源把 timeout_ms 全耗光（挂起）时不再发起第二次完整超时的探测——实测 221 节点里
+// 60 个走这条路，两次都失败、合计 183s，救回 0 个。首源快速失败时仍会做第二意见。
+func TestP5LatencyFallbackSharesTotalBudget(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hang" {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(10 * time.Second):
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	pHost, pPort := startLocalHTTPProxy(t)
+
+	cfg := config.DefaultConfig()
+	cfg.Latency.ProbeURL = target.URL + "/hang"
+	cfg.Latency.FallbackProbeURL = target.URL + "/ok"
+	cfg.Latency.TimeoutMS = 500
+	cfg.SpeedTest.Enabled = false
+	cfg.Unlock.Enabled = false
+	cfg.Advanced.Retry.Enabled = false
+
+	start := time.Now()
+	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
+	elapsed := time.Since(start)
+
+	if rep.Alive {
+		t.Fatalf("首源挂起应判不可达（备用探测不再续命），got %+v", rep)
+	}
+	if elapsed > 900*time.Millisecond {
+		t.Fatalf("elapsed=%v，备用探测多等了一个完整超时（预算未共享）", elapsed)
+	}
+
+	// 首源快速失败（连接被拒）时，剩余预算足够，备用探测仍应救回节点。
+	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer fast.Close()
+	cfg2 := config.DefaultConfig()
+	cfg2.Latency.ProbeURL = "http://127.0.0.1:1/unreachable" // 立即拒绝
+	cfg2.Latency.FallbackProbeURL = fast.URL
+	cfg2.Latency.TimeoutMS = 2000
+	cfg2.SpeedTest.Enabled = false
+	cfg2.Unlock.Enabled = false
+	cfg2.Advanced.Retry.Enabled = false
+	rep2 := NewRunner(cfg2).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
+	if !rep2.Alive {
+		t.Fatalf("首源快速失败时备用探测应救回节点，got %+v", rep2)
 	}
 }

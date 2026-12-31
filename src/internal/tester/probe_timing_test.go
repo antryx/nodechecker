@@ -46,11 +46,10 @@ func TestColdProbeTimingBreakdown(t *testing.T) {
 	cfg.Latency.Enabled = true
 	cfg.Latency.ProbeURL = "https://probe.invalid/generate_204"
 	cfg.Latency.FallbackProbeURL = "https://probe.invalid/generate_204"
-	cfg.Latency.PingCount = 2
 	cfg.Latency.TimeoutMS = 3000
 
 	var rep NodeReport
-	(&Runner{cfg: cfg}).measureLatencySuite(context.Background(), p, &rep)
+	(&Runner{cfg: cfg}).probeColdConnect(context.Background(), p, &rep)
 
 	if !rep.Alive {
 		t.Fatalf("expected live probe, got error: %s", rep.ErrorMsg)

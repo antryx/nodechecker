@@ -227,27 +227,6 @@ func TestIPProfileDoesNotRetryHTTPStatuses(t *testing.T) {
 	}
 }
 
-func TestNetflixWindowNeedsScanSkipsPositiveChunks(t *testing.T) {
-	if netflixWindowNeedsScan(`<head></head><div data-uia="episodes">isplayable og:video remind-me isupcoming`) {
-		t.Fatal("positive-only chunk past minNetflixPositiveScan must not trigger full-buffer rescan")
-	}
-	for _, tok := range []string{
-		"</html>",
-		"oh no!",
-		"nsez-403",
-		"page-404",
-		"cf_chl",
-		"just a moment",
-		"isn't available to watch in your country",
-		"not available in your current region",
-		"netflix error",
-	} {
-		if !netflixWindowNeedsScan("prefix " + tok + " suffix") {
-			t.Errorf("expected token %q to trigger scan", tok)
-		}
-	}
-}
-
 type funcRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f funcRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
