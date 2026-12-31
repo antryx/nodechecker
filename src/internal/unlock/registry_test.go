@@ -177,8 +177,8 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 			t.Fatalf("hidden platform leaked into public definitions: %+v", def)
 		}
 	}
-	if len(MediaPlatformIDs()) != 5 {
-		t.Fatal("expected 5 media/AI detectors")
+	if len(MediaPlatformIDs()) != 2 {
+		t.Fatal("expected 2 media/AI detectors")
 	}
 	for _, id := range []string{"chatgpt_android", "chatgpt_ios", "copilot", "meta_ai", "steam", "youtube", "youtube_cdn", "tiktok", "bilibili_hkmctw", "bilibili_tw", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
 		if _, ok := GetPlatform(id); ok {
