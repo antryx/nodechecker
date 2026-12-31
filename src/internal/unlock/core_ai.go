@@ -28,7 +28,6 @@ var claudeBlockedCountries = map[string]bool{
 	"IR": true, "KP": true, "SY": true, "CU": true,
 }
 
-)
 
 const (
 	chatGPTComplianceURL = "https://api.openai.com/compliance/cookie_requirements"
