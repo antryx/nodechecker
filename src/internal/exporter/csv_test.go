@@ -153,8 +153,8 @@ func TestCSVIPCoverageConfig(t *testing.T) {
 			if (col >= 0) != tc.want {
 				t.Fatalf("coverage column=%d, want %v: %v", col, tc.want, rows[0])
 			}
-			if tc.name == "default" && (len(rows[0]) != 15 || slices.Contains(rows[0], "IPPure分") || slices.Contains(rows[0], "Scam分")) {
-				t.Fatalf("default CSV should have 15 columns without raw score columns: %v", rows[0])
+			if tc.name == "default" && (len(rows[0]) != 12 || slices.Contains(rows[0], "IPPure分") || slices.Contains(rows[0], "Scam分")) {
+				t.Fatalf("default CSV should have 12 columns without raw score columns: %v", rows[0])
 			}
 			if tc.want && rows[1][col] != "5/5源" {
 				t.Fatalf("coverage cell=%q", rows[1][col])
