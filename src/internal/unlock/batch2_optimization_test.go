@@ -145,4 +145,3 @@ func TestDetectClaudeBootstrapGraceWindow(t *testing.T) {
 		}
 	})
 }
-

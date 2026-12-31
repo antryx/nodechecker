@@ -107,8 +107,8 @@ func TestNetworkSkipGeoConfig(t *testing.T) {
 
 func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
 	cfg := DefaultConfig()
-	if got, want := len(cfg.Unlock.Platforms), 10; got != want {
-		t.Fatalf("默认平台数 = %d，期望启用 10 项媒体、AI 与正交 IP 情报检测", got)
+	if got, want := len(cfg.Unlock.Platforms), 7; got != want {
+		t.Fatalf("默认平台数 = %d，期望启用 7 项（5 项 IP 情报 + 2 项 AI）", got)
 	}
 	for _, id := range []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"} {
 		found := false

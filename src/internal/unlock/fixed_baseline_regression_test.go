@@ -142,4 +142,3 @@ func TestFixedBaselineH04IncompleteSourceCannotEnterProcessCache(t *testing.T) {
 		t.Fatalf("same-node incomplete diagnosis was not reused: first=%p again=%p", profile, again)
 	}
 }
-

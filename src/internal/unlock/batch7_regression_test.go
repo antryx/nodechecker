@@ -78,4 +78,3 @@ func TestDoRequestReadRejectsCorruptGzip(t *testing.T) {
 		t.Fatalf("corrupt gzip not rejected: status=%d body=%q err=%v", status, body, err)
 	}
 }
-

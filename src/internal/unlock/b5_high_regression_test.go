@@ -275,4 +275,3 @@ func TestB5ClaudeChallengeDoesNotWashRestrictedRegion(t *testing.T) {
 		})
 	}
 }
-
