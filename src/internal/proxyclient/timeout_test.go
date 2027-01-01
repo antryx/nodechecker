@@ -12,7 +12,7 @@ import (
 )
 
 func TestTransportUsesRequestTimeout(t *testing.T) {
-	c, err := New(map[string]any{"name": "test", "type": "http", "server": "127.0.0.1", "port": 9}, nil)
+	c, err := New(map[string]any{"name": "test", "type": "http", "server": "127.0.0.1", "port": 9})
 	if err != nil {
 		t.Fatal(err)
 	}
