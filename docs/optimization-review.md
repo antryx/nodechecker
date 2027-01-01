@@ -472,6 +472,27 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 
 `go build ./... && go vet ./... && gofmt -l . && go test ./...` 全绿；5 订阅实跑 152 行、JSON/CSV 正常。
 
+### 3.15 落地（12-29，`refactor!`）：删掉 6 项「能用但没人开」
+
+按 §3.14 第一档 + 第三档 7 的清单，删掉 6 项。除 CSV 少两列外，默认行为不变。
+
+| 项 | 删了什么 | 净删 |
+| --- | --- | --- |
+| Mihomo 内核日志 | `kernellog` 包（head/tail 环形缓冲、按节点过滤）、`tester` 的采集链、`debuglog` 的 `trimKernelLogs` + `NodeTrace.Kernel`、`debug_log_max_per_node` / `debug_keep_mihomo_logs` 两个键、CI 的 kernel 审计段 | ~700 行 |
+| `ip_coverage` | 隐藏检测器本身；`coverage=x/y` 仍在其它 IP 列的 `-debug` 证据里（同一函数写入），属重复暴露。连带失效的 `PlatformDef.Hidden` 一并删除 | ~90 行 |
+| `ip_asn` | 可选列；ASN/机构在 `ip_usage` / `ip_native` 判定里已用完。连带失效的 `OptionalBlank` / `Result.AllowEmpty` 与 CSV 空单元格分支一并删除 | ~120 行 |
+| `random_speed_url` | 键 + 默认值 + 随机分支（`speedTestURLOrder` 回到单参） | ~40 行 |
+| hetzner 备用源 | 实测 100MB 直连 EOF，回退链里只是一次等待 | 1 行 |
+| `-diagnostics` | 纯别名（等价 `advanced.logs.enabled: true`），文档与 CI 输入改用 `-debug` | ~15 行 |
+
+合计 **净删 1355 行**（生产 go −523、测试 −729、非 go −103），38 个文件。
+
+`compile` / `test`（`-race` 全包）/ `windows-exporter` / `python-tests`（65 项）四个 job 全绿。
+
+**顺手修的两处**：删除区间过长把 `Sink.WriteNodeTrace` 整个函数带走了（`node-traces/` 会静默不产出）——已恢复并按 gofmt 重排；`debuglog.go` 的 `encoding/json` 去掉内核日志后一度变成未用导入。
+
+**边界**：`ip_coverage` / `ip_asn` 是「删列不省时间」的，只省 CSV 宽度与解释成本；内核日志与 `-diagnostics` 只减维护面；真正的速度收益仍是 §3.14 的 Netflix / Disney+ / Gemini。
+
 **四、这些判断的边界**
 
 - 样本是 5 条公开**免费**订阅（机房 IP 为主）。换成住宅/移动线路池，`网段特征` 的「ISP段托管」「非住宅子段」等档位可能出现，那列就不再恒定 —— 结论要跟着样本走。
@@ -494,7 +515,7 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 | 8 | ✅ **已落地** | `config.yaml`/`docs/config.md` 写清配对关系与窗口定义 | `timeout_sec=5` 时单源窗口只剩 1.25s，带宽中位 18→2.3 | 避免「配错后数值悄悄失真」 | — |
 | 9 | ✅ **已落地** | 测速「读满 1.5s 即停」 | 测速阶段 -13%、流量 -17%、墙钟 -9%，快节点数值 0.98 | 见 §3.8 | — |
 
-状态：1、3、5、6、7、8、9 已在本分支落地（含实测对照）；只剩 2（删 4 处不可达的 pending 单飞，约 100 行，需并发用例）和 4（`redact` 正则门，~40 行 + 差分测试）未动——两者与"更快更准更简洁"的主线无关，收益是可维护性，建议单独成 PR。
+状态：1、3、5、6、7、8、9 已在本分支落地（含实测对照）；§3.14 的清单另按「删了没影响」落地 6 项（见 §3.15）。只剩 2（删 4 处不可达的 pending 单飞，约 100 行，需并发用例）和 4（`redact` 正则门，~40 行 + 差分测试）未动——两者与"更快更准更简洁"的主线无关，收益是可维护性，建议单独成 PR。
 
 ---
 
