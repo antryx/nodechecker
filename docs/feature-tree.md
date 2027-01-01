@@ -27,7 +27,7 @@
 
 ```
 node-checker
-├── 入口层 main.go（1,035 行 / 18 个开关）
+├── 入口层 main.go（1,029 行 / 19 个开关）
 │   ├── CLI 解析与覆盖                → cliOverrides / applyCLIOverrides（-f / -u 可重复且支持逗号）
 │   ├── 配置定位                      → -c → exe 同级 config.yaml → 内置默认值
 │   ├── 静态校验                      → -validate（可选 -online 实拉订阅）
@@ -174,7 +174,7 @@ advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
 
 ---
 
-## 5. CLI 表面（18 个开关）
+## 5. CLI 表面（19 个开关）
 
 | 类别 | 开关 |
 | --- | --- |

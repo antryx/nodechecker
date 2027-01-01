@@ -28,7 +28,7 @@ import (
 	mihomolog "github.com/metacubex/mihomo/log"
 )
 
-const AppVersion = "v1.24.0 (Mihomo " + config.MihomoVersion + " Core)"
+const AppVersion = "v1.25.0 (Mihomo " + config.MihomoVersion + " Core)"
 
 type cliOverrides struct {
 	files       []string
