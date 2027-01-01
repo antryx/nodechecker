@@ -493,7 +493,7 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 
 **边界**：`ip_coverage` / `ip_asn` 是「删列不省时间」的，只省 CSV 宽度与解释成本；内核日志与 `-diagnostics` 只减维护面；真正的速度收益仍是 §3.14 的 Netflix / Disney+ / Gemini。
 
-**附：QuanX `[server_local]` 与 SSD（`ssd://`）的真实成本（本轮实测，尚未删）**
+**附：QuanX `[server_local]` 与 SSD（`ssd://`）——实测成本后决定保留**
 
 | 项 | 归属代码 | 行数 | 删了会怎样 |
 | --- | --- | --- | --- |
@@ -503,6 +503,8 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 关键点：此前估算的「QuanX 括号族 470 行」是**误读**——那 470 行是 Surge / Surfboard / Loon `[Proxy]` 与 QX 共用的括号解析器，QuanX 自己的边际成本只有上面 ~30 行。两项合计 ~115 行，占生产代码 0.6%。
 
 真实使用率**本轮测不到**：沙箱里没有任何订阅样本，出网白名单只有 GitHub / npm / pypi，订阅源不可达。能测到的只有生态侧存在性（GitHub code search，12-29：`ssd://` 命中 2,572 个文件、`[server_local]` 命中 2,040 个文件），它只能说明「这两个格式在公开订阅里确实有人用」，不能代替「**自己的**订阅有没有用」。要定这两项，需要一份脱敏订阅样本，或在本机对现有订阅文件做一次只读统计（`grep -c 'ssd://' *.txt`、`grep -c '\[server_local\]' *.conf`），全程不联网。
+
+**结论（12-29）**：两项**保留**。理由就是上表——合计只占 0.6% 代码，删了省不到 1%，却会让对应格式的订阅静默变成 0 节点；与「删了没有任何影响」的第一档不是一类东西。后续若真要收面，优先级应放在 §4 的第 2、4 项（不可达的 pending 单飞、`redact` 正则门）。
 
 **四、这些判断的边界**
 
