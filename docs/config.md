@@ -44,7 +44,6 @@
 
 - 主测速源是 `speedtest.download_url`；被目标节点屏蔽时按 `fallback_urls` 顺序回退。
 - 若用 Cloudflare 测速源，程序会自动把 `bytes=` 参数对齐到 `download_mb`。
-- `random_speed_url: true` 时，每个节点从「主源 + 回退源」池里随机挑一个源，把整批节点均摊到不同 CDN，避免压同一个边缘节点导致结果一起偏低；被选中的源失败后**仍按原回退链**继续尝试。
 - 带宽数值 = **500ms 预热之后、至多 1.5 秒窗口**内的平均速率，不含 TCP/代理/TLS 握手与响应头。窗口读满立即收尾，不再把单源预算下完。
   - 同一作业内的新旧对照（3 条订阅、215 节点、32 并发，5 次重复）：测速阶段 **-13%~-23%**、估算流量 **-17%**、整体墙钟 **-9%~-18%**。
   - 数值本身：≥10MB/s 的节点 **不变**（比值 0.98，构造上它们先读满 `download_mb`）；<2MB/s 的慢节点 **+27%**（原来被"含爬坡的 4s 截断窗口"压低）。
@@ -78,9 +77,8 @@
 - HTTPS 伴生源 `ipinfo.io`：匿名约 5 万次/月、无需 key，与 ip-api 并发双查互相印证。已知落地 IP 时自动改为 `/<ip>/json` 直查；`"off"` 只关闭 HTTPS 源，不会关闭明文源。
 - 两源都设为 `"off"` 时，IP 相关列会退化成 `未知` / `未核全`，其余检测不受影响。
 - `核验覆盖` 不再是公开检测项或默认 CSV 列。`-debug` 会在已有 IP 情报项的 `evidence` 中记录 `coverage=有效源数/总数`（IPv4 通常为 `/5`，IPv6 通常为 `/3`；有额外适用源时分母可增加）。它不是纯净度，不触发额外请求；没有有效出口 IP 或来源冲突时不报告覆盖。
-- 如需 CSV 列，在 `unlock.platforms` 显式列出 `ip_coverage`，或用 `-platforms ip_coverage`；它不出现在 `-list-platforms`。不输出该列不会减少其他 IP 列共享的情报请求。
 - 平台只接受正式 ID；例如 ChatGPT 写 `chatgpt_web`、接入用途写 `ip_usage`。大小写和首尾空白不影响识别，但不接受其他别名。
-- 原始评分不提供 CSV 列；底层 IPPure（0~100，IPv6 不覆盖）与 Scamalytics（0~100）评分仍参与风险判定，`-debug` 的 IP 证据中仍可看到 `ippure(fraud=...)`、`scamalytics(fraud=...)`。`ip_asn` 仍是公开可选项。
+- 原始评分不提供 CSV 列；底层 IPPure（0~100，IPv6 不覆盖）与 Scamalytics（0~100）评分仍参与风险判定，`-debug` 的 IP 证据中仍可看到 `ippure(fraud=...)`、`scamalytics(fraud=...)`。
 - `unlock.retries` 对 IP 风险数据源按失败源生效；成功源不重复，IP 情报列共享同一画像，不按列放大请求。明确 HTTP 状态（如 429/503）不盲目重试。
 - 这些结果只代表**测试那一刻**的匿名探测情况，不等同于账号实际登录、订阅或播放一定没问题。
 
@@ -92,14 +90,12 @@
 
 ```
 logs.enabled            = true    # 落盘
+logs.capture_panic      = true    # 崩溃堆栈
 logs.capture_node_error = true    # 失败明细
-debug_keep_mihomo_logs  = true    # 逐节点链路 + 内核日志
 ```
 
-- 只想单项控制就别开 `advanced.debug`，直接写 `logs.*` / `debug_keep_mihomo_logs`。
+- 只想单项控制就别开 `advanced.debug`，直接写 `logs.*`。只想留崩溃堆栈与失败原因（不写逐节点链路）时，把 `logs.enabled` 打开即可。
 - 命令行 `-debug` 优先级更高；两者任一为真即视为详细诊断。
-- `-diagnostics`（等价 `advanced.logs.enabled: true`）只记录崩溃堆栈与失败原因，**不写逐节点链路**。
-- 内核控制台输出始终静默，但内部日志流仍会被捕获；若内核直接以错误值返回而不打日志，内核日志可能为空。
 - 诊断链路含节点名、入口地址与订阅来源，分享前请自行脱敏。
 
 目录结构（`advanced.logs.dir`，默认 `logs`）：

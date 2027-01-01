@@ -40,7 +40,6 @@ func TestApplyCLIOverrides(t *testing.T) {
 		noUnlock:    true,
 		noPreflight: true,
 		noRetry:     true,
-		diagnostics: true,
 		debug:       true,
 		noProgress:  true,
 		noColor:     true,
@@ -64,7 +63,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 	if cfg.Network.Preflight {
 		t.Error("-no-preflight should disable the server preflight")
 	}
-	if cfg.Advanced.Retry.Enabled || !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError || !cfg.Advanced.DebugKeepMihomoLogs {
+	if cfg.Advanced.Retry.Enabled || !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError {
 		t.Errorf("retry/crash/debug overrides not applied: %+v", cfg.Advanced)
 	}
 	if cfg.Advanced.ProgressBar.Enabled || cfg.Advanced.ProgressBar.UseColor {
@@ -132,7 +131,7 @@ func TestPlatformCatalogHidesOptInIPColumn(t *testing.T) {
 			t.Fatalf("hidden or removed column %q leaked into public platform catalog: %s", hidden, text)
 		}
 	}
-	for _, public := range []string{"ip_abuse", "ip_asn", "claude"} {
+	for _, public := range []string{"ip_abuse", "ip_subnet", "claude"} {
 		if !strings.Contains(text, public) {
 			t.Fatalf("public platform %q missing from catalog: %s", public, text)
 		}
@@ -141,23 +140,9 @@ func TestPlatformCatalogHidesOptInIPColumn(t *testing.T) {
 
 func TestCLIPlatformOverrideKeepsInputForValidation(t *testing.T) {
 	cfg := config.DefaultConfig()
-	applyCLIOverrides(cfg, cliOverrides{platforms: "chatgpt_web,ip_asn", nodeTimeout: -1})
-	if !cfg.Unlock.Enabled || !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"chatgpt_web", "ip_asn"}) {
+	applyCLIOverrides(cfg, cliOverrides{platforms: "chatgpt_web,ip_subnet", nodeTimeout: -1})
+	if !cfg.Unlock.Enabled || !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"chatgpt_web", "ip_subnet"}) {
 		t.Fatalf("explicit platform IDs were not preserved: %+v", cfg.Unlock)
-	}
-}
-
-func TestCLIPlatformsExplicitCoverage(t *testing.T) {
-	cfg := config.DefaultConfig()
-	applyCLIOverrides(cfg, cliOverrides{platforms: "ip_coverage", nodeTimeout: -1})
-	if !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"ip_coverage"}) {
-		t.Fatalf("explicit CLI coverage should remain in the list: %+v", cfg.Unlock)
-	}
-	cfg = config.DefaultConfig()
-	cfg.Unlock.Platforms = []string{"ip_coverage", "claude"}
-	applyCLIOverrides(cfg, cliOverrides{platforms: "claude", nodeTimeout: -1})
-	if !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"claude"}) {
-		t.Fatalf("explicit CLI list should replace configured platforms: %+v", cfg.Unlock)
 	}
 }
 
@@ -240,17 +225,6 @@ func TestSpeedTestRuntimeBoundsRejectUnsafeValues(t *testing.T) {
 	cfg.SpeedTest.Streams = maxInt
 	if err := speedTestRuntimeBoundsError(cfg); err != nil {
 		t.Fatalf("disabled speed test should not execute unsafe speed settings: %v", err)
-	}
-}
-
-func TestDiagnosticsOverridesEnablePanicAndFailureCapture(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Advanced.Logs.Enabled = false
-	cfg.Advanced.Logs.CapturePanic = false
-	cfg.Advanced.Logs.CaptureNodeError = false
-	applyCLIOverrides(cfg, cliOverrides{diagnostics: true, nodeTimeout: -1})
-	if !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError {
-		t.Fatalf("-diagnostics must enable panic and failed-node capture: %+v", cfg.Advanced.Logs)
 	}
 }
 

@@ -185,7 +185,6 @@ func checkNormalizedNegativeValues(res *Result, raw, effective *config.Config) {
 		{"unlock.timeout_sec", raw.Unlock.TimeoutSec, effective.Unlock.TimeoutSec},
 		{"unlock.retries", raw.Unlock.Retries, effective.Unlock.Retries},
 		{"advanced.retry.max_attempts", raw.Advanced.Retry.MaxAttempts, effective.Advanced.Retry.MaxAttempts},
-		{"advanced.debug_log_max_per_node", raw.Advanced.DebugLogMaxPerNode, effective.Advanced.DebugLogMaxPerNode},
 	}
 	for _, v := range values {
 		if v.raw < 0 {
@@ -491,7 +490,6 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		res.add(LevelError, "unlock.platforms", "未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看公开可用 ID）")
 	}
 	seen := map[string]int{}
-	coverageWarned := false
 	for i, pid := range platforms {
 		field := quotedIndexField("unlock.platforms", i)
 		trimmed := strings.TrimSpace(pid)
@@ -510,11 +508,7 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		} else {
 			seen[def.ID] = i
 		}
-		if def.ID == "ip_coverage" && !coverageWarned {
-			res.add(LevelWarn, field, "核验覆盖未列入公开平台清单，当前已显式启用", "如只需诊断，可删除该项并用 -debug 查看 IP 情报源覆盖，不会增加额外请求")
-			coverageWarned = true
-		}
-		if def.Category == unlock.CategoryRisk && !def.Hidden {
+		if def.Category == unlock.CategoryRisk {
 			res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
 		}
 	}
@@ -622,11 +616,6 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 				res.add(LevelError, "advanced.logs.dir", "日志路径已存在且不是目录", "请选择一个目录")
 			} // 静态校验不创建目录；写权限以实际运行结果为准。
 		}
-	}
-
-	if a.DebugLogMaxPerNode > 2000 {
-		res.add(LevelWarn, "advanced.debug_log_max_per_node", fmt.Sprintf("单节点日志行数上限过大（%d）", a.DebugLogMaxPerNode),
-			"节点多时日志体积会很大，200~500 足够定位问题")
 	}
 }
 

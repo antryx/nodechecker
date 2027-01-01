@@ -14,7 +14,7 @@ import (
 
 func TestCancelledQueuedDuplicatesHaveIndependentTraces(t *testing.T) {
 	cfg := skipIfDeadConfig(true)
-	sink, err := debuglog.Init(debuglog.Options{Enabled: true, Dir: t.TempDir(), MaxLogLines: 20})
+	sink, err := debuglog.Init(debuglog.Options{Enabled: true, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

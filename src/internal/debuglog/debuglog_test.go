@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -36,7 +35,7 @@ func TestDisabledCreatesNoDir(t *testing.T) {
 
 func TestEnabledWritesArtifacts(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true, MaxLogLines: 5})
+	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -48,13 +47,12 @@ func TestEnabledWritesArtifacts(t *testing.T) {
 		t.Errorf("缺少文件 env.txt: %v", statErr)
 	}
 
-	// 节点链路（含内核日志裁剪）
+	// 节点链路
 	tr := &NodeTrace{
 		Index:  7,
 		Name:   "香港/华丽:名称*带|非法字符",
 		Type:   "vless",
 		Server: "1.2.3.4:443",
-		Kernel: []string{"l1", "l2", "l3", "l4", "l5", "l6"},
 		Stages: []Stage{{Name: "阶段1", Elapsed: 12.5, OK: true, Detail: "ok"}},
 	}
 	if err := s.WriteNodeTrace(tr); err != nil {
@@ -72,8 +70,8 @@ func TestEnabledWritesArtifacts(t *testing.T) {
 		t.Errorf("文件名应带三位序号前缀, got %s", base)
 	}
 	data, _ := os.ReadFile(traces[0])
-	if strings.Count(string(data), `"l`) != 5 {
-		t.Errorf("内核日志应按 MaxLogLines=5 裁剪，实际内容:\n%s", data)
+	if !strings.Contains(string(data), "阶段1") {
+		t.Errorf("节点链路缺少阶段记录:\n%s", data)
 	}
 
 	if err := s.AppendFailed([]string{"#1 nodeA", "#2 nodeB"}); err != nil {
@@ -100,7 +98,7 @@ func TestEnabledWritesArtifacts(t *testing.T) {
 
 func TestWritePanicCreatesFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true, MaxLogLines: 10})
+	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -120,17 +118,6 @@ func TestWritePanicCreatesFile(t *testing.T) {
 	if !strings.Contains(content, "模拟崩溃") || !strings.Contains(content, "goroutine") {
 		t.Errorf("panic.txt 内容不完整:\n%s", content)
 	}
-}
-
-func TestInitMaxLogLinesDefault(t *testing.T) {
-	s, err := Init(Options{Enabled: true, Dir: filepath.Join(t.TempDir(), "l"), MaxLogLines: 0})
-	if err != nil {
-		t.Fatalf("Init: %v", err)
-	}
-	if s.opts.MaxLogLines != 200 {
-		t.Errorf("MaxLogLines 默认应为 200, got %d", s.opts.MaxLogLines)
-	}
-	_ = time.Now()
 }
 
 func TestDiagnosticRedactsURLs(t *testing.T) {
@@ -160,15 +147,15 @@ func TestDiagnosticRedactsURLs(t *testing.T) {
 	}
 }
 func TestWriteNodeTraceDoesNotMutateInput(t *testing.T) {
-	s, e := Init(Options{Enabled: true, Dir: t.TempDir(), MaxLogLines: 1})
+	s, e := Init(Options{Enabled: true, Dir: t.TempDir()})
 	if e != nil {
 		t.Fatal(e)
 	}
-	tr := &NodeTrace{Index: 1, Name: "x", Kernel: []string{"first", "second"}}
+	tr := &NodeTrace{Index: 1, Name: "x", Stages: []Stage{{Name: "a", Detail: "first"}}}
 	if e = s.WriteNodeTrace(tr); e != nil {
 		t.Fatal(e)
 	}
-	if len(tr.Kernel) != 2 || tr.Kernel[0] != "first" {
+	if tr.Name != "x" || len(tr.Stages) != 1 || tr.Stages[0].Detail != "first" {
 		t.Fatal("original trace mutated")
 	}
 }
@@ -181,7 +168,7 @@ func TestRegisteredSecretsAreRedactedInDiagnostics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = sink.WriteNodeTrace(&NodeTrace{Index: 1, Name: "node " + secret, Stages: []Stage{{Detail: "bare " + secret}}, Unlock: []UnlockTraceLine{{Evidence: secret, RegionSource: secret}}, Kernel: []string{"credential " + secret}}); err != nil {
+	if err = sink.WriteNodeTrace(&NodeTrace{Index: 1, Name: "node " + secret, Stages: []Stage{{Detail: "bare " + secret}}, Unlock: []UnlockTraceLine{{Evidence: secret, RegionSource: secret}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err = sink.AppendFailed([]string{"bare " + secret}); err != nil {
@@ -384,17 +371,3 @@ func TestCloseDoesNotPromiseMissingEnvTxt(t *testing.T) {
 	}
 }
 
-func TestTrimKernelLogsGroupsAttemptsWithoutOrphans(t *testing.T) {
-	lines := []string{"--- 第 1 次尝试 ---", "a1-ev", "--- 第 2 次尝试 ---", "a2-ev"}
-	if got := trimKernelLogs(lines, 3); !reflect.DeepEqual(got, []string{"--- 第 2 次尝试 ---", "a2-ev"}) {
-		t.Fatalf("max=3 got %v", got)
-	}
-	single := []string{"--- 第 1 次尝试 ---", "real-event"}
-	if got := trimKernelLogs(single, 1); !reflect.DeepEqual(got, []string{"real-event"}) {
-		t.Fatalf("max=1 got %v", got)
-	}
-	longOne := []string{"--- 第 1 次尝试 ---", "e1", "e2", "e3"}
-	if got := trimKernelLogs(longOne, 3); !reflect.DeepEqual(got, []string{"--- 第 1 次尝试 ---", "e2", "e3"}) {
-		t.Fatalf("long single attempt max=3 got %v", got)
-	}
-}

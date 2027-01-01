@@ -22,7 +22,6 @@ func TestWindowsRestrictDirACL(t *testing.T) {
 		Enabled:      true,
 		Dir:          rootDir,
 		CapturePanic: true,
-		MaxLogLines:  10,
 	})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -32,7 +31,6 @@ func TestWindowsRestrictDirACL(t *testing.T) {
 		Name:   "n1",
 		Type:   "ss",
 		Server: "example.com:443",
-		Kernel: []string{"line1"},
 	}); err != nil {
 		t.Fatalf("WriteNodeTrace: %v", err)
 	}

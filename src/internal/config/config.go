@@ -53,11 +53,9 @@ type AdvancedConfig struct {
 	Retry               RetryConfig       `yaml:"retry"`                  // 失败节点自动重测
 	Logs                LogsConfig        `yaml:"logs"`                   // 诊断日志（崩溃堆栈 + 失败明细；键名与目录名统一为 logs）
 	ProgressBar         ProgressBarConfig `yaml:"progress_bar"`           // 实时进度条
-	DebugLogMaxPerNode  int               `yaml:"debug_log_max_per_node"` // 单个节点日志最多记录的内核日志行数
-	DebugKeepMihomoLogs bool              `yaml:"debug_keep_mihomo_logs"` // 是否保留（并写入日志）Mihomo 内核自身的日志
 	// Debug 是「详细诊断」总开关，等价于命令行的 -debug：开启后展开成
-	// logs.enabled + logs.capture_node_error + debug_keep_mihomo_logs，
-	// 即逐节点链路、内核日志、失败明细一次性打开。想要单项控制就别开它，直接写下面的键。
+	// logs.enabled + logs.capture_node_error，
+	// 即逐节点链路与失败明细一次性打开。想要单项控制就别开它，直接写下面的键。
 	Debug bool `yaml:"debug"`
 }
 
@@ -137,7 +135,6 @@ type SpeedTestConfig struct {
 	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 2：单条 TCP 流会被 cwnd/RTT 卡住，实测 2 流会让快节点读数高 7%~20%）
 	TotalSpeedLimitMiBS float64  `yaml:"total_speed_limit_mib_s"` // 全局总带宽限速（MiB/s，0 表示不限速）
 	SkipIfDead          bool     `yaml:"skip_if_dead"`            // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
-	RandomSpeedURL      bool     `yaml:"random_speed_url"`        // 为每个节点从 download_url + fallback_urls 池中随机选一个测速源，避免整批节点压同一 CDN（失败后仍按原回退链）
 }
 
 // UnlockConfig 媒体与 AI 解锁检测配置
@@ -199,14 +196,12 @@ func DefaultConfig() *Config {
 			DownloadURL: "https://speed.cloudflare.com/__down?bytes=20971520",
 			FallbackURLs: []string{
 				"https://cachefly.cachefly.net/100mb.test",
-				"https://ash-speed.hetzner.com/100MB.bin",
 				"https://proof.ovh.net/files/100Mb.dat",
 			},
 			DownloadMB:          20,
 			TimeoutSec:          10,
 			Streams:             2,
 			TotalSpeedLimitMiBS: 0,
-			RandomSpeedURL:      false,
 			SkipIfDead:          true,
 		},
 		Unlock: UnlockConfig{
@@ -240,8 +235,6 @@ func DefaultConfig() *Config {
 				Enabled:  true,
 				UseColor: true,
 			},
-			DebugLogMaxPerNode:  200,
-			DebugKeepMihomoLogs: false,
 		},
 		Output: OutputConfig{
 			CSVFile:             DefaultCSVFile,
@@ -405,13 +398,10 @@ func (c *Config) Normalize() {
 	if strings.TrimSpace(c.Advanced.Logs.Dir) == "" {
 		c.Advanced.Logs.Dir = DefaultLogDir
 	}
-	if c.Advanced.DebugLogMaxPerNode <= 0 {
-		c.Advanced.DebugLogMaxPerNode = 200
-	}
 	c.ApplyDebugBundle()
 }
 
-// ApplyDebugBundle 把 Advanced.Debug 展开成三个具体开关（幂等）。
+// ApplyDebugBundle 把 Advanced.Debug 展开成两个具体开关（幂等）。
 // 命令行 -debug 与配置文件 advanced.debug 走同一个展开点，避免两处各写一遍后漂移。
 func (c *Config) ApplyDebugBundle() {
 	if !c.Advanced.Debug {
@@ -420,7 +410,6 @@ func (c *Config) ApplyDebugBundle() {
 	c.Advanced.Logs.Enabled = true
 	c.Advanced.Logs.CapturePanic = true
 	c.Advanced.Logs.CaptureNodeError = true
-	c.Advanced.DebugKeepMihomoLogs = true
 }
 
 // IsWindowsReservedName 判断路径段或文件名主干是否为 Windows 保留设备名

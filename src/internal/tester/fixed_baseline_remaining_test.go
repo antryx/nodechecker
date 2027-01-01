@@ -2,31 +2,11 @@ package tester
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
-	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/unlock"
 )
-
-func TestFixedBaselineRandomSpeedURLKeepsFallbackChain(t *testing.T) {
-	cfg := config.SpeedTestConfig{
-		DownloadURL:    "https://main.test/speed",
-		FallbackURLs:   []string{"https://a.test/f1", "https://b.test/f2"},
-		RandomSpeedURL: true,
-	}
-	shuffle := func(n int, swap func(i, j int)) {
-		for i := 0; i < n-1; i++ {
-			swap(i, i+1)
-		}
-	}
-	got := speedTestURLOrder(cfg, shuffle)
-	want := []string{"https://a.test/f1", "https://main.test/speed", "https://b.test/f2"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("random first source must preserve the remaining original chain: got %v want %v", got, want)
-	}
-}
 
 func TestFixedBaselineRetryBudgetAndReuseText(t *testing.T) {
 	budget := newNodeBudget(time.Second)

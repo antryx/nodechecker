@@ -122,7 +122,6 @@ advanced:
   logs:
     enabled: true
     dir: "bad*dir"
-  debug_log_max_per_node: 5000
 `)
 	res := validateConfigFile(path)
 	if res.OK() {
@@ -149,7 +148,6 @@ advanced:
 		{"output.utf8_bom", LevelWarn},
 		{"advanced.retry.enabled", LevelWarn},
 		{"advanced.logs.dir", LevelError}, // Windows 非法字符
-		{"advanced.debug_log_max_per_node", LevelWarn},
 	}
 	for _, c := range checks {
 		is := findIssue(res.Issues, c.field)

@@ -45,7 +45,6 @@ type Result struct {
 	RegionSource string // 地区证据来源
 	PageRegion   string // 诊断用：页面自报地区码（仅写入 trace，不参与 CSV 输出）
 	RawValue     string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
-	AllowEmpty   bool   // 为 true 时允许 RawValue=="" 原样导出为空单元格（如可选元数据），不转成 "-"
 	Err          error
 }
 
@@ -54,7 +53,7 @@ type Result struct {
 // "地区支持"、"风控未验证" 是诊断信息，不作为 CSV 单元格备注输出；
 // × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
 func (r Result) FormatCellWithRegion(showRegion bool) string {
-	if r.RawValue != "" || r.AllowEmpty {
+	if r.RawValue != "" {
 		return r.RawValue
 	}
 	switch r.Status {
@@ -217,10 +216,6 @@ type PlatformDef struct {
 	// Category 为 -list-platforms 的「所属分类」：行为分类用常量 CategoryAI / CategoryRisk
 	//（Risk 决定是否计入「全部媒体/AI 检测项」及默认列），其余为纯展示用的地区分组标签。
 	Category string
-	// OptionalBlank 表示节点不可达或缺失结果时 CSV 导出留空而非填 "-"（如可选元数据列）。
-	OptionalBlank bool
-	// Hidden 仅从公开平台清单中隐藏；仍可用正式 ID 显式启用。
-	Hidden bool
 	Detect func(ctx context.Context, env *SharedEnv) Result
 }
 
@@ -258,17 +253,11 @@ func GetPlatform(id string) (PlatformDef, bool) {
 	return def, ok
 }
 
-// AllPlatformIDs 按注册顺序返回全部公开平台 ID；隐藏项只可通过正式 ID 显式查找。
+// AllPlatformIDs 按注册顺序返回全部公开平台 ID。
 func AllPlatformIDs() []string {
 	registryMu.RLock()
 	defer registryMu.RUnlock()
-	out := make([]string, 0, len(registryOrder))
-	for _, id := range registryOrder {
-		if !registryMap[id].Hidden {
-			out = append(out, id)
-		}
-	}
-	return out
+	return append([]string(nil), registryOrder...)
 }
 
 // MediaPlatformIDs 返回所有公开「媒体解锁」类平台 ID（排除 Risk 风险/归属类），保持注册顺序。
@@ -277,8 +266,7 @@ func MediaPlatformIDs() []string {
 	defer registryMu.RUnlock()
 	out := make([]string, 0, len(registryOrder))
 	for _, id := range registryOrder {
-		def := registryMap[id]
-		if def.Hidden || def.Category == CategoryRisk {
+		if registryMap[id].Category == CategoryRisk {
 			continue
 		}
 		out = append(out, id)
@@ -302,10 +290,7 @@ func AllPlatformDefs() []PlatformDef {
 	defer registryMu.RUnlock()
 	out := make([]PlatformDef, 0, len(registryOrder))
 	for _, id := range registryOrder {
-		def := registryMap[id]
-		if !def.Hidden {
-			out = append(out, def)
-		}
+		out = append(out, registryMap[id])
 	}
 	return out
 }
@@ -548,7 +533,7 @@ type TraceFunc func(result Result, elapsed time.Duration)
 // RunAllTraced 将它们合并到同一个信号量槽位中，避免多个 IP 列同时占用 unlock.concurrent 阻塞媒体/AI 探测。
 func isBuiltinIPProfilePlatform(id string) bool {
 	switch id {
-	case "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn":
+	case "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse":
 		return true
 	default:
 		return false

@@ -28,7 +28,6 @@
 | `debuglog` | `logs/<来源名>/<时间>/` 诊断日志（`README.md` 摘要、`env.txt`、`node-traces/`；程序级信息在 `logs/_runs/<时间>/`） |
 | `redact` | 诊断文本脱敏（订阅链接、凭据等） |
 | `progressbar` | Windows / Linux / macOS 通用的单行进度条 |
-| `kernellog` | 采集 mihomo 内核日志流 |
 
 ## 编译与本地运行
 

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -26,7 +25,6 @@ import (
 
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/debuglog"
-	"github.com/antryx/nodechecker/internal/kernellog"
 	"github.com/antryx/nodechecker/internal/parser"
 	"github.com/antryx/nodechecker/internal/preflight"
 	"github.com/antryx/nodechecker/internal/proxyclient"
@@ -142,7 +140,6 @@ type Runner struct {
 	preflightHints    preflight.Hints
 	sink              *debuglog.Sink
 	debug             bool
-	captureKernelLogs bool
 	reused            atomic.Int64 // 因「配置完全相同」而复用检测结果的行数（1:1 输出，但不是逐行拨号）
 }
 
@@ -151,16 +148,10 @@ func (r *Runner) ReusedRowCount() int {
 	return int(r.reused.Load())
 }
 
-// SetDiagnostics 注入崩溃日志写入器与详细诊断开关（-debug）；内核日志采集可再通过 SetKernelLogCapture 单独控制。
+// SetDiagnostics 注入崩溃日志写入器与详细诊断开关（-debug）。
 func (r *Runner) SetDiagnostics(sink *debuglog.Sink, debug bool) {
 	r.sink = sink
 	r.debug = debug
-	r.captureKernelLogs = debug
-}
-
-// SetKernelLogCapture 单独控制是否采集 Mihomo 进程级内核日志（避免仅开启崩溃日志时误采内核日志）。
-func (r *Runner) SetKernelLogCapture(enabled bool) {
-	r.captureKernelLogs = enabled
 }
 
 // SetPreflightHints 注入预检阶段得到的不可达/DNS无结果域名提示（不直接判死，仅减少冗余备用探测）。
@@ -253,7 +244,6 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 	// 真实订阅里「同一入口换个名字重复出现」很常见（合并多份订阅时尤其明显），逐行重测纯属浪费带宽与时间。
 	// 注意：这里只复用「同时存在」的行，不去重、不删行；ParseError 行与无法序列化的配置一律各自检测。
 	groups := groupIdenticalEntries(entries)
-	nodeHosts := collectNodeDomainHosts(entries)
 	baseConcurrent := max(r.cfg.Network.Concurrent, 1)
 	probeWorkers := baseConcurrent
 	if baseConcurrent >= 4 {
@@ -331,7 +321,7 @@ func (r *Runner) RunAll(ctx context.Context, entries []parser.NodeEntry, onProgr
 					finish(gid, rep, true, func() int64 { return doneCount.Add(1) })
 					continue
 				}
-				rep := r.testSingleNodeSafelyWithHosts(ctx, entries[groups[gid][0]], nodeHosts)
+				rep := r.testSingleNodeSafely(ctx, entries[groups[gid][0]])
 				finish(gid, rep, false, func() int64 { return doneCount.Add(1) })
 			}
 		}()
@@ -398,18 +388,14 @@ func cloneUnlockResults(src map[string]unlock.Result) map[string]unlock.Result {
 }
 
 // testSingleNodeSafely 把单节点检测中的 panic 限制在该节点：记录失败原因后继续，不影响其他节点。
-func (r *Runner) testSingleNodeSafely(ctx context.Context, entry parser.NodeEntry) NodeReport {
-	return r.testSingleNodeSafelyWithHosts(ctx, entry, nil)
-}
-
-func (r *Runner) testSingleNodeSafelyWithHosts(ctx context.Context, entry parser.NodeEntry, nodeHosts map[string]struct{}) (rep NodeReport) {
+func (r *Runner) testSingleNodeSafely(ctx context.Context, entry parser.NodeEntry) (rep NodeReport) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			r.sink.WriteNodePanic(entry.Index, entry.Name, recovered)
 			rep = deadReportKind(entry, "检测时发生内部异常，请查看诊断日志", "internal")
 		}
 	}()
-	return r.testSingleNodeWithHosts(ctx, entry, nodeHosts)
+	return r.testSingleNode(ctx, entry)
 }
 
 func deadReportKind(entry parser.NodeEntry, reason string, kind string) NodeReport {
@@ -981,10 +967,6 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 
 // testSingleNode 单节点检测入口：执行首次检测，并按配置对“失败 / 零带宽”节点自动重测
 func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) NodeReport {
-	return r.testSingleNodeWithHosts(ctx, entry, nil)
-}
-
-func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeEntry, nodeHosts map[string]struct{}) NodeReport {
 	maxAttempts := 1
 	if r.cfg.Advanced.Retry.Enabled {
 		maxAttempts = max(r.cfg.Advanced.Retry.MaxAttempts, 1)
@@ -1048,33 +1030,14 @@ func (r *Runner) testSingleNodeWithHosts(ctx context.Context, entry parser.NodeE
 		}
 		attemptsMade = attempt
 
-		var kernelLines []string
-		var kernelStats kernellog.CaptureStats
-		stopKernel := func() {}
-		if trace != nil && r.captureKernelLogs {
-			// 为单次尝试的分隔标题预留 1 行，避免 debuglog 按 MaxLogLines 截取末尾时把标题与头部裁掉。
-			captureLimit := max(r.cfg.Advanced.DebugLogMaxPerNode-1, 1)
-			stopKernel = kernellog.CaptureFiltered(&kernelLines, captureLimit, makeKernelLogFilter(entry, nodeHosts), &kernelStats)
-		}
-
 		var curCountry string
 		var curUnlock []debuglog.UnlockTraceLine
 		cur := func() NodeReport {
-			defer stopKernel()
 			var rCur NodeReport
 			rCur, curCountry, curUnlock = r.testSingleNodeAttempt(ctx, entry, attempt, maxAttempts, budget, trace)
 			return rCur
 		}()
 		attemptsMade = max(attemptsMade, cur.Attempts)
-
-		if trace != nil && (len(kernelLines) > 0 || kernelStats.Filtered > 0) {
-			if kernelStats.Filtered > 0 {
-				trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（已过滤 %d 条日志，仍可能包含并发共享日志） ---", attempt, kernelStats.Filtered))
-			} else {
-				trace.Kernel = append(trace.Kernel, fmt.Sprintf("--- 第 %d 次尝试期间的进程级内核日志（可能包含其他节点，不代表本节点） ---", attempt))
-			}
-			trace.Kernel = append(trace.Kernel, kernelLines...)
-		}
 
 		// 重测结果择优：任一次成功即认为节点可用；后续重测若因总预算耗尽停止，保留截断状态。
 		// 注：cur.Alive 为 true 时本循环立即退出，不会再进入双成功分支。
@@ -1214,62 +1177,6 @@ func extractDomainHost(server string) string {
 		return ""
 	}
 	return host
-}
-
-func collectNodeDomainHosts(entries []parser.NodeEntry) map[string]struct{} {
-	hosts := make(map[string]struct{})
-	for _, e := range entries {
-		if h := extractDomainHost(e.Server); h != "" {
-			hosts[h] = struct{}{}
-		}
-	}
-	return hosts
-}
-
-// makeKernelLogFilter 保守剔除明确属于其他节点的日志：
-// 1) "Closing outdated proxy [<other>]"；2) 针对其他节点服务器域名的 "[DNS]" 行。
-// 对不含明确节点归属的 REALITY / XTLS / TLS / 拨号报错一律保留，避免漏掉真实故障。
-func makeKernelLogFilter(entry parser.NodeEntry, knownHosts map[string]struct{}) func(string) bool {
-	selfName := entry.Name
-	selfHost := extractDomainHost(entry.Server)
-	return func(line string) bool {
-		if idx := strings.Index(line, "Closing outdated proxy ["); idx >= 0 {
-			rest := line[idx+len("Closing outdated proxy ["):]
-			if end := strings.LastIndex(rest, "]"); end >= 0 {
-				name := rest[:end]
-				if name != "" && name != selfName {
-					return false
-				}
-			}
-		}
-		if len(knownHosts) > 0 && strings.HasPrefix(line, "[DNS] ") {
-			rest := line[len("[DNS] "):]
-			host := ""
-			for _, pfx := range []string{"cache hit ", "cache miss ", "resolve "} {
-				if strings.HasPrefix(rest, pfx) {
-					after := rest[len(pfx):]
-					if sp := strings.IndexByte(after, ' '); sp >= 0 {
-						after = after[:sp]
-					}
-					host = after
-					break
-				}
-			}
-			// 兼容 Mihomo "[DNS] <host> --> [ip] ..." 直出格式
-			if host == "" {
-				if arrow := strings.Index(rest, " --> "); arrow > 0 {
-					host = rest[:arrow]
-				}
-			}
-			host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-			if host != "" && host != selfHost {
-				if _, isOther := knownHosts[host]; isOther {
-					return false
-				}
-			}
-		}
-		return true
-	}
 }
 
 func isWeakUnlockResult(r unlock.Result) bool {
@@ -1985,13 +1892,7 @@ func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *prox
 	}
 	headerTimeout := speedHeaderTimeout(timeout)
 
-	urls := speedTestURLOrder(r.cfg.SpeedTest, func(n int, swap func(i, j int)) {
-		// Fisher–Yates；math/rand/v2 没有 Shuffle，用 IntN 实现
-		for i := n - 1; i > 0; i-- {
-			j := rand.IntN(i + 1)
-			swap(i, j)
-		}
-	})
+	urls := speedTestURLOrder(r.cfg.SpeedTest)
 
 	streams, perStreamBytes := downloadStreamBudget(maxBytes, streams)
 	deadline, hasDeadline := speedCtx.Deadline()
@@ -2038,10 +1939,8 @@ func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *prox
 	return speedMeasureResult{}
 }
 
-// speedTestURLOrder 构造测速源尝试顺序：默认 [主测速源] + fallback_urls（去重）。
-// random 为 true 时只随机选择首个源，其余源保持原来的主源/回退链顺序；
-// 这样既能分散首次请求，又不会打乱后续源的回退语义。主源为空时同样适用。
-func speedTestURLOrder(cfg config.SpeedTestConfig, shuffle func(n int, swap func(i, j int))) []string {
+// speedTestURLOrder 构造测速源尝试顺序：[主测速源] + fallback_urls（去重，保持原序）。
+func speedTestURLOrder(cfg config.SpeedTestConfig) []string {
 	urls := make([]string, 0, 1+len(cfg.FallbackURLs))
 	seen := make(map[string]struct{}, 1+len(cfg.FallbackURLs))
 	add := func(raw string) {
@@ -2058,17 +1957,6 @@ func speedTestURLOrder(cfg config.SpeedTestConfig, shuffle func(n int, swap func
 	add(cfg.DownloadURL)
 	for _, u := range cfg.FallbackURLs {
 		add(u)
-	}
-	if cfg.RandomSpeedURL && len(urls) > 1 && shuffle != nil {
-		original := append([]string(nil), urls...)
-		shuffle(len(urls), func(i, j int) { urls[i], urls[j] = urls[j], urls[i] })
-		first := urls[0]
-		urls = urls[:1]
-		for _, u := range original {
-			if u != first {
-				urls = append(urls, u)
-			}
-		}
 	}
 	return urls
 }

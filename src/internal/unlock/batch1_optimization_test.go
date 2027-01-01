@@ -75,7 +75,7 @@ func TestRunAllTracedRiskColumnsUseSingleSlot(t *testing.T) {
 		IPHTTPSURL:     "off",
 	}
 	platforms := []string{
-		"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn",
+		"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse",
 		testMediaID,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -117,7 +117,7 @@ func TestRunAllTracedRiskFailureDoesNotRefetchPerColumn(t *testing.T) {
 		IPApiURL:       "off",
 		IPHTTPSURL:     "off",
 	}
-	platforms := []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"}
+	platforms := []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"}
 	results := RunAllTraced(context.Background(), env, platforms, 4, 3, 1, nil)
 	for _, id := range platforms {
 		if results[id].RawValue != "-" {
@@ -170,9 +170,9 @@ func TestRunAllTracedRiskRetriesTransientSourceOnceAcrossColumns(t *testing.T) {
 		_, _ = io.WriteString(w, body)
 	}))
 	env := &SharedEnv{BaseTransport: tr, LandingIP: ip, LandingCountry: "US", IPApiURL: "off", IPHTTPSURL: "off"}
-	platforms := []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn"}
+	platforms := []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"}
 	results := RunAllTraced(context.Background(), env, platforms, 4, 5, 1, nil)
-	for id, want := range map[string]string{"ip_native": AttrNative, "ip_usage": TypeResidential, "ip_asn": "AS64500 Example ISP"} {
+	for id, want := range map[string]string{"ip_native": AttrNative, "ip_usage": TypeResidential} {
 		if got := results[id].RawValue; got != want {
 			t.Errorf("%s = %q, want %q", id, got, want)
 		}

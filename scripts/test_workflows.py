@@ -194,17 +194,12 @@ exit 0
                 ]) + "\n",
                 encoding="utf-8",
             )
-            # 覆盖：中性「已过滤 N 条日志」标题、去掉 raw_407/raw_429 裸数字误报、「内核节点解析」归入 parse
+            # 覆盖：「内核节点解析」归入 parse、解锁项按白名单归类
             (traces / "001_a.json").write_text(json.dumps({
                 "type": "ss",
                 "attempts": 1,
                 "stages": [{"name": "第 1 次尝试 · 内核节点解析", "elapsed_ms": 1, "ok": True}],
-                "kernel_logs": [
-                    "--- 第 1 次尝试期间的进程级内核日志（已过滤 123 条日志，仍可能包含并发共享日志） ---",
-                    'time="2026-12-17T00:00:00.407Z" level=debug msg="port 14290 ok"',
-                    'time="2026-12-17T00:00:01.000Z" level=warn msg="HTTP 407 proxy auth required"',
-                ],
-                "unlock": [],
+                "unlock": [{"platform": "claude", "outcome": "unlocked", "elapsed_ms": 2}],
             }), encoding="utf-8")
             result = subprocess.run(["python3", "-c", script], cwd=directory,
                                     env={**os.environ, "RUN_URL": "https://example.invalid/run"},
@@ -213,10 +208,7 @@ exit 0
             body = (pathlib.Path(directory) / "issue-body.md").read_text(encoding="utf-8")
             self.assertIn("failed_lines=2 auth:1 refused_or_reset:1", body)
             self.assertIn("stage parse: ok=1 fail=0", body)
-            self.assertIn("filtered=123", body)
-            self.assertNotIn("raw_407:", body)
-            self.assertNotIn("raw_429:", body)
-            self.assertIn("http_407:1", body)
+            self.assertIn("plat claude: unlocked:1", body)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"strings"
 	"testing"
 )
 
@@ -122,9 +121,6 @@ func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
 			t.Errorf("IP 情报平台 %q 应默认开启", id)
 		}
 	}
-	if hasIPCoveragePlatform(cfg.Unlock.Platforms) {
-		t.Fatal("核验覆盖应默认关闭且不在实际检测项中")
-	}
 }
 
 func TestRawScorePlatformsAreNotDefault(t *testing.T) {
@@ -135,49 +131,6 @@ func TestRawScorePlatformsAreNotDefault(t *testing.T) {
 			}
 		}
 	}
-}
-
-func TestIPCoverageOnlyEnabledByPlatformList(t *testing.T) {
-	for _, tc := range []struct {
-		name, yaml string
-		present    bool
-	}{
-		{"default", "unlock: {}\n", false},
-		{"unknown true", "unlock:\n  show_ip_coverage: true\n", false},
-		{"unknown false", "unlock:\n  show_ip_coverage: false\n", false},
-		{"unknown null", "unlock:\n  show_ip_coverage: null\n", false},
-		{"unknown non-bool", "unlock:\n  show_ip_coverage: [legacy]\n", false},
-		{"unknown merged", "unlock:\n  <<: &old {show_ip_coverage: true}\n", false},
-		{"explicit list", "unlock:\n  platforms: [ip_native, ip_coverage]\n", true},
-		{"old alias is not canonical", "unlock:\n  platforms: [ip_native, coverage]\n", false},
-		{"unknown false does not suppress list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, ip_coverage, ip_cov]\n", true},
-		{"unknown true does not add to empty list", "unlock:\n  show_ip_coverage: true\n  platforms: []\n", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadBytes([]byte(tc.yaml))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := hasIPCoveragePlatform(cfg.Unlock.Platforms); got != tc.present {
-				t.Fatalf("coverage=%v, want %v: %v", got, tc.present, cfg.Unlock.Platforms)
-			}
-			if tc.name == "unknown false does not suppress list" && !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"ip_native", "ip_coverage", "ip_cov"}) {
-				t.Fatalf("unknown switch should leave explicit platforms intact: %v", cfg.Unlock.Platforms)
-			}
-			if tc.name == "unknown true does not add to empty list" && len(cfg.Unlock.Platforms) != 0 {
-				t.Fatalf("unknown switch should not add platforms: %v", cfg.Unlock.Platforms)
-			}
-		})
-	}
-}
-
-func hasIPCoveragePlatform(platforms []string) bool {
-	for _, id := range platforms {
-		if strings.EqualFold(strings.TrimSpace(id), "ip_coverage") {
-			return true
-		}
-	}
-	return false
 }
 
 func TestSpeedLimitCanonicalField(t *testing.T) {

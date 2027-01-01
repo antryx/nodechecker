@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/antryx/nodechecker/internal/config"
 )
@@ -29,7 +28,7 @@ func TestActivePlatformIDs(t *testing.T) {
 			t.Fatalf("媒体平台列表不应包含 Risk 类或未注册的 ID: %q", id)
 		}
 	}
-	for _, id := range []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage"} {
+	for _, id := range []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"} {
 		if def, ok := GetPlatform(id); !ok || def.Category != CategoryRisk {
 			t.Fatalf("内置 IP 归属项 %q 应为 Risk 类", id)
 		}
@@ -42,44 +41,6 @@ func TestActivePlatformIDs(t *testing.T) {
 	platforms := []string{"claude", "claude", "bogus"}
 	if got := ActivePlatformIDs(true, platforms); len(got) != 3 || got[0] != "claude" || got[2] != "bogus" {
 		t.Fatalf("开启时应原样返回 platforms，got %#v", got)
-	}
-}
-
-func TestIPCoverageExplicitPlatformControlsDetector(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		cfg := config.DefaultConfig()
-		cfg.Unlock.Platforms = []string{"ip_native", "ip_anon", "ip_abuse"}
-		if enabled {
-			cfg.Unlock.Platforms = append(cfg.Unlock.Platforms, "ip_coverage")
-		}
-		env := &SharedEnv{ipProfileData: &IPProfile{IP: "1.1.1.1", Attribution: AttrNative, FraudScore: -1}}
-		seen := map[string]bool{}
-		traceEvidence := map[string]string{}
-		results := RunAllTraced(context.Background(), env, cfg.Unlock.Platforms, 2, 1, 0, func(res Result, _ time.Duration) {
-			seen[res.PlatformID] = true
-			traceEvidence[res.PlatformID] = res.Evidence
-		})
-		if _, ok := results["ip_native"]; !ok || !seen["ip_native"] {
-			t.Fatalf("enabled=%v: other IP detector did not run: %v, %v", enabled, results, seen)
-		}
-		for _, id := range []string{"ip_anon", "ip_abuse"} {
-			if got := results[id].Evidence; !strings.Contains(got, "coverage=0/5") || traceEvidence[id] != got {
-				t.Fatalf("enabled=%v: shared diagnostic coverage missing from %s result/trace: %q / %q", enabled, id, got, traceEvidence[id])
-			}
-		}
-		if got := results["ip_native"].Evidence; strings.Contains(got, "coverage=") {
-			t.Fatalf("coverage should not be duplicated on ip_native: %q", got)
-		}
-		if enabled && (!strings.Contains(results["ip_coverage"].Evidence, "coverage=0/5") || traceEvidence["ip_coverage"] != results["ip_coverage"].Evidence) {
-			t.Fatalf("explicit coverage detector diagnostic missing: %+v / %q", results["ip_coverage"], traceEvidence["ip_coverage"])
-		}
-		_, got := results["ip_coverage"]
-		if got != enabled || seen["ip_coverage"] != enabled {
-			t.Fatalf("enabled=%v: coverage result=%v trace=%v", enabled, got, seen["ip_coverage"])
-		}
-		if enabled && results["ip_coverage"].RawValue != "0/5源" {
-			t.Fatalf("coverage value=%q", results["ip_coverage"].RawValue)
-		}
 	}
 }
 
@@ -96,9 +57,6 @@ func TestDefaultIPRiskCoverageOnlyInDiagnostics(t *testing.T) {
 	}
 	env := &SharedEnv{ipProfileData: &IPProfile{IP: "203.0.113.50", Attribution: AttrNative, FraudScore: -1}}
 	results := RunAllTraced(context.Background(), env, riskIDs, 2, 1, 0, nil)
-	if _, ok := results["ip_coverage"]; ok {
-		t.Fatal("default run called the opt-in coverage detector")
-	}
 	for _, id := range []string{"ip_anon", "ip_abuse"} {
 		if got := results[id].Evidence; !strings.Contains(got, "coverage=0/5") {
 			t.Fatalf("%s diagnostic evidence: %q", id, got)
@@ -134,7 +92,7 @@ func TestRemovedScoreColumnsDoNotAffectRiskEvidence(t *testing.T) {
 func TestRetainedPlatformCatalog(t *testing.T) {
 	want := map[string]bool{
 		"ip_native": true, "ip_usage": true, "ip_subnet": true,
-		"ip_anon": true, "ip_abuse": true, "ip_asn": true,
+		"ip_anon": true, "ip_abuse": true,
 		"chatgpt_web": true, "claude": true,
 	}
 	ids := AllPlatformIDs()
@@ -150,32 +108,19 @@ func TestRetainedPlatformCatalog(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("missing platforms: %v", want)
 	}
-	for _, id := range []string{"ip_coverage", " IP_COVERAGE "} {
-		def, ok := GetPlatform(id)
-		if !ok || def.ID != "ip_coverage" || !def.Hidden || def.Detect == nil {
-			t.Fatalf("canonical coverage lookup %q: %+v, %v", id, def, ok)
-		}
-	}
 	for _, id := range []string{
 		"openai", "chatgpt", "disney+", "disneyplus", "ip_type", "iptype", "ip_class", "native", "broadcast", "attribution", "isp",
 		"usage", "subnet", "ip_subnet_feature", "anon", "anonymity", "abuse", "risk_abuse", "coverage", "ip_cov",
 		"ippure_score", "pure_score", "scam_score", "scamalytics_score", "asn", "ip_org", "ip_pure_score", "ip_scam_score",
+		"ip_coverage", "ip_asn",
 	} {
 		if def, ok := GetPlatform(id); ok {
 			t.Errorf("removed platform or alias %q is still registered: %+v", id, def)
 		}
 	}
-	if def, ok := GetPlatform("ip_asn"); !ok || def.Hidden || !def.OptionalBlank {
-		t.Fatalf("ASN should remain public and optional: %+v, %v", def, ok)
-	}
 	defs := AllPlatformDefs()
 	if len(defs) != len(ids) {
 		t.Fatalf("public definitions=%d, IDs=%d", len(defs), len(ids))
-	}
-	for _, def := range defs {
-		if def.ID == "ip_coverage" || def.Hidden {
-			t.Fatalf("hidden platform leaked into public definitions: %+v", def)
-		}
 	}
 	if len(MediaPlatformIDs()) != 2 {
 		t.Fatal("expected 2 media/AI detectors")

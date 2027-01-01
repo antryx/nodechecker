@@ -41,7 +41,6 @@ type cliOverrides struct {
 	noUnlock    bool
 	noGeo       bool
 	noRetry     bool
-	diagnostics bool
 	debug       bool
 	noProgress  bool
 	noColor     bool
@@ -99,7 +98,6 @@ func main() {
 		noProgress     bool
 		noColor        bool
 		noRetry        bool
-		diagnostics    bool
 		noPreflight    bool
 		cliPlatforms   string
 	)
@@ -117,7 +115,6 @@ func main() {
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（含内核日志与各平台耗时）")
-	flag.BoolVar(&diagnostics, "diagnostics", false, "启用诊断日志（崩溃堆栈 + 失败明细；不含逐节点链路，后者用 -debug；也可在 config.yaml 的 advanced.logs.enabled 开启）")
 	flag.BoolVar(&noProgress, "no-progress", false, "关闭实时进度条（日志较多或输出被重定向时使用）")
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
@@ -147,7 +144,6 @@ func main() {
 		noUnlock:    noUnlock,
 		noGeo:       noGeo,
 		noRetry:     noRetry,
-		diagnostics: diagnostics,
 		noPreflight: noPreflight,
 		platforms:   cliPlatforms,
 		debug:       debugMode,
@@ -231,7 +227,6 @@ func main() {
 		Enabled:      cfg.Advanced.Logs.Enabled,
 		Dir:          cfg.Advanced.Logs.Dir,
 		CapturePanic: cfg.Advanced.Logs.CapturePanic,
-		MaxLogLines:  cfg.Advanced.DebugLogMaxPerNode,
 		Version:      AppVersion,
 	})
 	if sinkErr != nil {
@@ -354,8 +349,6 @@ func main() {
 
 	runner := tester.NewRunner(cfg)
 	runner.SetDiagnostics(sink, cfg.Advanced.Debug)
-	// 仅在显式 -debug 且开启 debug_keep_mihomo_logs 时采集 Mihomo 进程级内核日志
-	runner.SetKernelLogCapture(cfg.Advanced.Debug && cfg.Advanced.DebugKeepMihomoLogs)
 
 	// 服务器域名可达性预检：在 Mihomo 全局解析器就绪之后、任何节点拨号之前，
 	// 把各域名解析出的可达 IP 钉进全局 hosts，避免随机解析到被封锁的 IP 而误判节点不可用。
@@ -805,11 +798,6 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	}
 	if opts.noRetry {
 		cfg.Advanced.Retry.Enabled = false
-	}
-	if opts.diagnostics {
-		cfg.Advanced.Logs.Enabled = true
-		cfg.Advanced.Logs.CapturePanic = true
-		cfg.Advanced.Logs.CaptureNodeError = true
 	}
 	if opts.debug {
 		cfg.Advanced.Debug = true
