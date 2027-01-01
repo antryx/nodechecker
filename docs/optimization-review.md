@@ -518,7 +518,7 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 
 上一轮删掉 6 项后重新扫了一遍全仓（逐文件统计 + 每个符号的生产/测试引用计数）。先给两个**否定结论**，省得再猜：
 
-- **没有死代码了**：全仓 502 个 Go 测试、2,5xx 个函数，生产引用为 0 的只有 2 个，且都是 Testing 用的钩子（`resetTorExitListCache`）或经函数值间接调用（`fetchProviderWithContext`）。
+- **没有死代码了**：生产代码 524 个函数，生产引用为 0 的只有 2 个：一个是被 26 处测试调用的断言钩子（`resetTorExitListCache`），一个经函数值间接调用（`fetchProviderWithContext`）。
 - **没有没人读的配置键**：54 个 yaml 键全部至少有一个生产消费点。
 
 所以剩下的「可删」不是死代码，而是**三类结构性冗余**：重复的实现路径、永远等于默认值的子开关、无使用数据的输入宽度。
