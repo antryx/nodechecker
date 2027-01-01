@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,20 +31,6 @@ func TestFixedBaselineUser05TimeoutMSOverflowDoesNotFailHealthyProbe(t *testing.
 		t.Fatalf("MaxInt timeout_ms overflowed and failed a healthy local probe: %+v", rep)
 	}
 }
-
-func TestFixedBaselineUser07MaxFloatSpeedLimitDoesNotPanic(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.SpeedTest.TotalSpeedLimitMiBS = math.MaxFloat64
-	var recovered any
-	func() {
-		defer func() { recovered = recover() }()
-		_ = NewRunner(cfg)
-	}()
-	if recovered != nil {
-		t.Fatalf("MaxFloat64 speed limit caused panic: %v", recovered)
-	}
-}
-
 func TestFixedBaselineUser08InvalidCountryCodeIsRejected(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host == "cp.cloudflare.com" {

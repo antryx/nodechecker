@@ -65,7 +65,6 @@ func TestP7AuthFailureSkipsRetryDeadWhileTimeoutRetries(t *testing.T) {
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = true
-	cfg.Advanced.Retry.RetryDead = true
 	cfg.Advanced.Retry.MaxAttempts = 2
 
 	runner := NewRunner(cfg)

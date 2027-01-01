@@ -35,7 +35,7 @@ func TestDisabledCreatesNoDir(t *testing.T) {
 
 func TestEnabledWritesArtifacts(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true})
+	s, err := Init(Options{Enabled: true, Dir: dir})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestEnabledWritesArtifacts(t *testing.T) {
 
 func TestWritePanicCreatesFile(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "logs")
-	s, err := Init(Options{Enabled: true, Dir: dir, CapturePanic: true})
+	s, err := Init(Options{Enabled: true, Dir: dir})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestInitFailsAndCleansUpOnACLError(t *testing.T) {
 }
 
 func TestWriteNodePanicDoesNotConsumeMainPanicFile(t *testing.T) {
-	s, err := Init(Options{Enabled: true, Dir: t.TempDir(), CapturePanic: true})
+	s, err := Init(Options{Enabled: true, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

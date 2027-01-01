@@ -12,7 +12,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/juju/ratelimit"
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/component/resolver"
 	_ "github.com/metacubex/mihomo/config"
@@ -56,61 +55,19 @@ func SetupMihomo(dnsServers []string, enableIPv6 bool) {
 	}
 }
 
-type throttleState struct {
-	active bool
-	ctx    context.Context
-}
-
 // Client 封装单个 Mihomo 代理节点的 HTTP 传输层与连接生命周期管理
 type Client struct {
 	Proxy     constant.Proxy
 	Transport *http.Transport
 	BytesRead atomic.Uint64
 
-	ctx      context.Context
-	cancel   context.CancelFunc
-	bucket   *ratelimit.Bucket
-	throttle atomic.Pointer[throttleState]
-	conns    sync.Map // map[*countingConn]struct{}
-}
-
-// SetThrottle 控制是否对当前客户端的数据读取应用全局限速桶（仅测速阶段开启）
-func (c *Client) SetThrottle(on bool) {
-	if c == nil {
-		return
-	}
-	c.throttle.Store(&throttleState{active: on})
-}
-
-// SetThrottleContext 开启/关闭全局限速，并绑定当次测速的 ctx。
-// ctx 取消时会立即唤醒限速令牌等待，避免低限速超时后仍占住 speedSem。
-func (c *Client) SetThrottleContext(on bool, ctx context.Context) {
-	if c == nil {
-		return
-	}
-	if !on {
-		ctx = nil
-	}
-	c.throttle.Store(&throttleState{active: on, ctx: ctx})
-}
-
-// BindThrottleContext 在当前已开启限速时临时替换为更短的请求 ctx，返回恢复函数。
-func (c *Client) BindThrottleContext(ctx context.Context) func() {
-	if c == nil {
-		return func() {}
-	}
-	prev := c.throttle.Load()
-	if prev == nil || !prev.active {
-		return func() {}
-	}
-	c.throttle.Store(&throttleState{active: true, ctx: ctx})
-	return func() {
-		c.throttle.Store(prev)
-	}
+	ctx    context.Context
+	cancel context.CancelFunc
+	conns  sync.Map // map[*countingConn]struct{}
 }
 
 // New 根据标准化后的 Mihomo 节点 map 创建独立代理客户端
-func New(rawConfig map[string]any, bucket *ratelimit.Bucket) (cli *Client, err error) {
+func New(rawConfig map[string]any) (cli *Client, err error) {
 	if rawConfig == nil {
 		return nil, fmt.Errorf("节点配置为空")
 	}
@@ -133,7 +90,6 @@ func New(rawConfig map[string]any, bucket *ratelimit.Bucket) (cli *Client, err e
 		Proxy:  mProxy,
 		ctx:    ctx,
 		cancel: cancel,
-		bucket: bucket,
 	}
 
 	forceH2 := true
@@ -193,8 +149,6 @@ func (c *Client) dialContext(reqCtx context.Context, addr string) (net.Conn, err
 		Conn:        rawConn,
 		ctx:         c.ctx,
 		readCounter: &c.BytesRead,
-		bucket:      c.bucket,
-		throttle:    &c.throttle,
 	}
 	cc.onClose = func() { c.conns.Delete(cc) }
 	c.conns.Store(cc, struct{}{})
@@ -251,8 +205,6 @@ type countingConn struct {
 	net.Conn
 	ctx         context.Context
 	readCounter *atomic.Uint64
-	bucket      *ratelimit.Bucket
-	throttle    *atomic.Pointer[throttleState]
 	onClose     func()
 	closeOnce   sync.Once
 }
@@ -261,67 +213,8 @@ func (cc *countingConn) Read(b []byte) (int, error) {
 	n, err := cc.Conn.Read(b)
 	if n > 0 {
 		cc.readCounter.Add(uint64(n))
-		if cc.bucket != nil && cc.throttle != nil {
-			if st := cc.throttle.Load(); st != nil && st.active {
-				if waitErr := takeTokensWithContext(cc.bucket, int64(n), st.ctx, cc.ctx); waitErr != nil && err == nil {
-					err = waitErr
-				}
-			}
-		}
 	}
 	return n, err
-}
-
-// takeTokensWithContext 仅通过 TakeAvailable 分段获取令牌，避免取消后留下负令牌债务拖慢其他节点。
-func takeTokensWithContext(bucket *ratelimit.Bucket, count int64, reqCtx, clientCtx context.Context) error {
-	remaining := count
-	var reqDone, clientDone <-chan struct{}
-	if reqCtx != nil {
-		reqDone = reqCtx.Done()
-	}
-	if clientCtx != nil {
-		clientDone = clientCtx.Done()
-	}
-	rate := bucket.Rate()
-	for remaining > 0 {
-		if reqCtx != nil && reqCtx.Err() != nil {
-			return reqCtx.Err()
-		}
-		if clientCtx != nil && clientCtx.Err() != nil {
-			return clientCtx.Err()
-		}
-		if got := bucket.TakeAvailable(remaining); got > 0 {
-			remaining -= got
-			if remaining <= 0 {
-				return nil
-			}
-		}
-		wait := 50 * time.Millisecond
-		if rate > 0 {
-			needed := time.Duration(float64(remaining) / rate * float64(time.Second))
-			if needed > 0 && needed < wait {
-				wait = needed
-			}
-			if wait < time.Millisecond {
-				wait = time.Millisecond
-			}
-		}
-		if reqDone == nil && clientDone == nil {
-			time.Sleep(wait)
-			continue
-		}
-		t := time.NewTimer(wait)
-		select {
-		case <-t.C:
-		case <-reqDone:
-			t.Stop()
-			return reqCtx.Err()
-		case <-clientDone:
-			t.Stop()
-			return clientCtx.Err()
-		}
-	}
-	return nil
 }
 
 func (cc *countingConn) Close() error {

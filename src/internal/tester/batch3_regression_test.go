@@ -439,7 +439,6 @@ func TestB3SharedNodeBudgetAcrossRetryDead(t *testing.T) {
 	cfg.SpeedTest.Enabled = false
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = true
-	cfg.Advanced.Retry.RetryDead = true
 	cfg.Advanced.Retry.MaxAttempts = 3
 
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))

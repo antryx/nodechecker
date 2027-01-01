@@ -74,7 +74,7 @@ python3 scripts/arena_loop.py cloud
 
 Check 不包含节点名、入口地址、订阅 URL、凭据或原始日志；它只回传这些汇总。节点名、协议、入口地址、落地 IP 等普通检测数据可以公开；token、API key、密码、UUID、私钥等凭据不能回传。原始节点分享链接也可能含凭据，不作为公开报告字段。检查结论与节点存活分开：检测流程成功但 0 个节点存活，仍是有效证据；检测进程退出 0 但没有有效汇总，则标为失败，不能据此判断节点可用性。
 
-CSV、`checker.log` 仍按原工作流上传为 artifact；公开仓库的 artifact 可被仓库读者访问。公开与私人订阅使用同一脱敏规则；CSV 会隐藏嵌在名称等文本中的常见凭据，但保留节点协议、入口地址和落地 IP。安全 Check 通过 `api.github.com` 回读；它不创建 Issue，也不调用旧的 `scripts/remote.py` Issue 回传。旧的 Go CI 失败 Issue 逻辑未改，本工具不会触发它。
+CSV、`checker.log` 仍按原工作流上传为 artifact；公开仓库的 artifact 可被仓库读者访问。公开与私人订阅使用同一脱敏规则；CSV 会隐藏嵌在名称等文本中的常见凭据，但保留节点协议、入口地址和落地 IP。安全 Check 通过 `api.github.com` 回读；它不创建 Issue，也不走 Issue 回传通道。旧的 Go CI 失败 Issue 逻辑未改，本工具不会触发它。
 
 当前节点 Check 只回传上述汇总，不读取或校验 CSV 表头、逐行内容或 artifact SHA256；CSV 份数或 artifact 上传成功不能代替导出正确性。需要核验时，可在 Actions 远程任务中运行 `python3 scripts/analyze_artifact.py --run-id <正整数>`：它读取 `node-checker-result` 产物，只回传脱敏的表头、行数、BOM、行宽及汇总统计，并与安全证据对账；Arena 不需要读取完整 CSV。它不校验产物 SHA256；如需校验完整性，应另行核对 SHA256。
 

@@ -12,11 +12,7 @@ func TestP2DebugLogRestrictivePermissions(t *testing.T) {
 		t.Skip("POSIX permission bits are not enforced on Windows")
 	}
 	base := filepath.Join(t.TempDir(), "logs")
-	s, err := Init(Options{
-		Enabled:      true,
-		Dir:          base,
-		CapturePanic: true,
-	})
+	s, err := Init(Options{Enabled: true, Dir: base})
 	if err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}

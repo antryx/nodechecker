@@ -28,11 +28,10 @@ import (
 
 // Options 崩溃日志配置
 type Options struct {
-	Enabled      bool
-	Dir          string
-	CapturePanic bool
-	Bucket       string // 已清理的来源桶名；空值表示程序级摘要目录（GlobalBucket）
-	Version      string // 程序版本号（写入 env.txt 便于排查）
+	Enabled bool
+	Dir     string
+	Bucket  string // 已清理的来源桶名；空值表示程序级摘要目录（GlobalBucket）
+	Version string // 程序版本号（写入 env.txt 便于排查）
 }
 
 // Sink 崩溃日志写入器
@@ -241,7 +240,7 @@ func (s *Sink) WritePanic(recovered any) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "\n[崩溃] 程序发生未预期异常: %s\n", redact.Text(fmt.Sprint(recovered)))
-	if s == nil || !s.opts.Enabled || !s.opts.CapturePanic || s.runDir == "" {
+	if s == nil || !s.opts.Enabled || s.runDir == "" {
 		fmt.Fprintln(os.Stderr, "[提示] 当前未启用崩溃日志（可用 -debug 或在 config.yaml 打开 advanced.logs.enabled 后重新运行以保留完整堆栈）")
 		return
 	}
@@ -269,7 +268,7 @@ func (s *Sink) WriteNodePanic(index int, name string, recovered any) {
 	safeName := clipRunes(redact.Text(name), 24)
 	safeVal := redact.Text(fmt.Sprint(recovered))
 	fmt.Fprintf(os.Stderr, "\n[崩溃] 节点 #%03d %s 发生已恢复内部异常: %s\n", index, safeName, safeVal)
-	if s == nil || !s.opts.Enabled || !s.opts.CapturePanic || s.runDir == "" {
+	if s == nil || !s.opts.Enabled || s.runDir == "" {
 		return
 	}
 	target := s.SourceForIndex(index)

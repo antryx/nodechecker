@@ -341,8 +341,6 @@ func TestRetryZeroSpeed(t *testing.T) {
 	cfg.SpeedTest.TimeoutSec = 2
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = true
-	cfg.Advanced.Retry.RetryDead = false
-	cfg.Advanced.Retry.RetryZeroSpeed = true
 	cfg.Advanced.Retry.MaxAttempts = 2
 
 	entries := []parser.NodeEntry{{
@@ -447,7 +445,6 @@ func TestProbeDoesNotFollowRedirectToLogin(t *testing.T) {
 func TestCancelDuringRetryPreservesFirstResult(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Advanced.Retry.Enabled = true
-	cfg.Advanced.Retry.RetryDead = true
 	cfg.Advanced.Retry.MaxAttempts = 2
 	runner := NewRunner(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -543,7 +540,6 @@ func TestLandingGeoUsesHTTPSFallback(t *testing.T) {
 func TestParseFailureDoesNotRetry(t *testing.T) {
 	c := config.DefaultConfig()
 	c.Advanced.Retry.Enabled = true
-	c.Advanced.Retry.RetryDead = true
 	c.Advanced.Retry.MaxAttempts = 3
 	r := NewRunner(c).testSingleNode(context.Background(), parser.NodeEntry{Index: 1, Name: "broken", ParseError: "invalid"})
 	if r.FailureKind != "parse" || r.ErrorMsg != "invalid" || r.Attempts != 1 || r.Retried || r.RetryReason != "" {

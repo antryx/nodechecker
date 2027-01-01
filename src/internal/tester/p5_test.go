@@ -75,8 +75,6 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	cfg.SpeedTest.TimeoutSec = 5
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = true
-	cfg.Advanced.Retry.RetryDead = false
-	cfg.Advanced.Retry.RetryZeroSpeed = true
 	cfg.Advanced.Retry.MaxAttempts = 2
 
 	sink, err := debuglog.Init(debuglog.Options{Enabled: true, Dir: t.TempDir()})
@@ -158,7 +156,6 @@ func TestP5RetryZeroSpeedRespectsMaxAttempts3(t *testing.T) {
 	cfg.SpeedTest.TimeoutSec = 2
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = true
-	cfg.Advanced.Retry.RetryZeroSpeed = true
 	cfg.Advanced.Retry.MaxAttempts = 3
 
 	entry := parser.NodeEntry{

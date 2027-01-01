@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/goccy/go-json"
-	"github.com/juju/ratelimit"
 
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/debuglog"
@@ -133,7 +132,6 @@ type ProgressFunc func(done, total int, report NodeReport)
 // Runner 批量节点检测调度器
 type Runner struct {
 	cfg            *config.Config
-	bucket         *ratelimit.Bucket
 	heavySem       chan struct{}
 	speedSem       chan struct{}
 	speedPipeSem   chan struct{} // 限制同时进入重阶段+测速排队的存活节点数；worker 全被存活节点占满时仍可能等待，不承诺保留专用死节点槽位
@@ -159,33 +157,9 @@ func (r *Runner) SetPreflightHints(h preflight.Hints) {
 	r.preflightHints = h
 }
 
-// newSpeedLimitBucket 在第三方令牌桶构造前完成数值边界检查。异常配置由
-// validate/main 拒绝；这里仍失败闭合，直接调用 NewRunner 也不会 panic。
-func newSpeedLimitBucket(miBPerSec float64) (bucket *ratelimit.Bucket) {
-	if miBPerSec <= 0 || math.IsNaN(miBPerSec) || math.IsInf(miBPerSec, 0) || miBPerSec > config.MaxTotalSpeedLimitMiBS {
-		return nil
-	}
-	bytesPerSec := miBPerSec * 1024 * 1024
-	if math.IsInf(bytesPerSec, 0) || bytesPerSec > float64(math.MaxInt64/5) {
-		return nil
-	}
-	if bytesPerSec < 1 {
-		bytesPerSec = 1
-	}
-	capBytes := max(int64(bytesPerSec/5), 64*1024)
-	defer func() {
-		if recover() != nil {
-			bucket = nil
-		}
-	}()
-	return ratelimit.NewBucketWithRate(bytesPerSec, capBytes)
-}
-
 // NewRunner 创建检测调度器
 func NewRunner(cfg *config.Config) *Runner {
 	proxyclient.SetupMihomo(cfg.Network.DNSServers, cfg.Network.EnableIPv6)
-
-	bucket := newSpeedLimitBucket(cfg.SpeedTest.TotalSpeedLimitMiBS)
 
 	baseConcurrent := max(cfg.Network.Concurrent, 1)
 	speedConcurrent := max(cfg.Network.SpeedConcurrent, 1)
@@ -196,7 +170,6 @@ func NewRunner(cfg *config.Config) *Runner {
 
 	return &Runner{
 		cfg:          cfg,
-		bucket:       bucket,
 		heavySem:     make(chan struct{}, baseConcurrent),
 		speedSem:     make(chan struct{}, speedConcurrent),
 		speedPipeSem: speedPipeSem,
@@ -549,7 +522,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	}
 
 	parseStart := time.Now()
-	pClient, err := proxyclient.New(entry.RawConfig, r.bucket)
+	pClient, err := proxyclient.New(entry.RawConfig)
 	if err != nil {
 		return deadReportKind(entry, err.Error(), "parse"), "", nil
 	}
@@ -884,8 +857,6 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 					dlStart = time.Now()
 					speedCtx, cancelSpeed := budget.context(ctx)
 					defer cancelSpeed()
-					pClient.SetThrottleContext(true, speedCtx)
-					defer pClient.SetThrottle(false)
 					sr = r.measureDownloadSpeedDetailed(speedCtx, pClient)
 				}()
 			case <-ctx.Done():
@@ -924,7 +895,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				break
 			}
 			rep.SpeedFailed = true
-			if !r.cfg.Advanced.Retry.Enabled || !r.cfg.Advanced.Retry.RetryZeroSpeed || rep.Attempts >= maxAttempts || ctx.Err() != nil {
+			if !r.cfg.Advanced.Retry.Enabled || rep.Attempts >= maxAttempts || ctx.Err() != nil {
 				break
 			}
 			// 释放测速并发位后再退避，避免睡眠期间占住 speedSem；退避期间取消则不记为已重测。
@@ -1085,7 +1056,7 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 		// 判断是否需要整节点重测（零带宽已在阶段 4 内部就地重测，不重跑延迟/落地/解锁）
 		// 预算截断（FailureKind=budget / Truncated）以及确定性解析/认证失败不重测。
 		reason := ""
-		if !cur.Alive && !isNonRetryableDeadError(cur) && r.cfg.Advanced.Retry.RetryDead {
+		if !cur.Alive && !isNonRetryableDeadError(cur) && r.cfg.Advanced.Retry.Enabled {
 			reason = "不可达"
 		}
 		if reason == "" {
@@ -1886,10 +1857,6 @@ func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *prox
 		speedCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	if pClient != nil {
-		restoreThrottle := pClient.BindThrottleContext(speedCtx)
-		defer restoreThrottle()
-	}
 	headerTimeout := speedHeaderTimeout(timeout)
 
 	urls := speedTestURLOrder(r.cfg.SpeedTest)
@@ -2011,15 +1978,7 @@ func (r *Runner) tryDownloadStreamsDetailed(
 	ownDeadlineExpired := func() bool {
 		return ownDeadline && dlCtx.Err() == context.DeadlineExceeded && parentCtx.Err() == nil
 	}
-	// 先取消单源 dlCtx，再恢复外层 throttle ctx，确保限速等待立即唤醒且多流不互相覆写节点状态。
-	restoreThrottle := func() {}
-	if pClient != nil {
-		restoreThrottle = pClient.BindThrottleContext(dlCtx)
-	}
-	defer func() {
-		cancel()
-		restoreThrottle()
-	}()
+	defer cancel()
 
 	start := time.Now()
 

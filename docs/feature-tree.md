@@ -62,7 +62,7 @@ node-checker
 │   ├── 四阶段流水线（见 §2）
 │   ├── 失败分类 FailureReason（11 类）：none / timeout / refused / reset / dns / tls /
 │   │   quic / closed / auth / ipv6_disabled / other
-│   ├── 重测：retry_dead（仅瞬态）/ retry_zero_speed（只重跑测速）/ max_attempts，退避 700ms×N
+│   ├── 重测：瞬态失败整节点重测 / 零带宽只重跑测速阶段 / max_attempts，退避 700ms×N
 │   └── 诊断链路 NodeTrace：每阶段耗时 + 平台逐项结果（无内核日志，见 §7）
 │
 ├── 探测与测量
@@ -103,7 +103,7 @@ node-checker
     ├── CI govulncheck.yml：push / PR / 每周一 cron
     ├── node-checker-run.yml：run-checker（真实订阅矩阵 + 证据审计）/ package / publish_release
     ├── scripts/：verify-matrix.sh（5 条真实订阅回归）、analyze_artifact.py（证据审计）、
-    │   remote.py（借 Actions 当算力）、arena_loop.py（验证闭环，只读不 merge/release）+ 5 个测试文件
+    │   arena_loop.py（借 Actions 当算力 + 验证闭环，只读不 merge/release）+ 4 个测试文件
     └── run.bat / build.bat：Windows 双击入口（带参数分流）与本地打包（release/ 目录）
 ```
 
@@ -160,14 +160,13 @@ network:    concurrent 12 / speed_concurrent 4 / node_timeout_sec 180 / enable_i
             preflight true / dns_servers [223.5.5.5, 119.29.29.29, 1.1.1.1, 8.8.8.8]
 latency:    enabled true / probe_url / fallback_probe_url / timeout_ms 5000
 speedtest:  enabled true / download_url / fallback_urls [cachefly, proof.ovh] / download_mb 20 /
-            timeout_sec 10 / streams 2 / total_speed_limit_mib_s 0 / skip_if_dead true
+            timeout_sec 10 / streams 2 / skip_if_dead true
 unlock:     enabled true / concurrent 8 / timeout_sec 10 / retries 2 /
             platforms [ip_native ip_usage ip_subnet ip_anon ip_abuse chatgpt_web claude] /
             ip_api_url / ip_https_url
 output:     csv_file "output/{source}_{time}.csv" / utf8_bom true / include_type_column true /
             include_server_column false / include_ip_column false / show_unlock_region true
-advanced:   retry{enabled,retry_dead,retry_zero_speed,max_attempts 2} /
-            logs{enabled false,dir "logs",capture_panic,capture_node_error} /
+advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
             progress_bar{enabled,use_color} / debug false
 ```
 

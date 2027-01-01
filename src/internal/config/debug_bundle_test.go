@@ -22,11 +22,9 @@ func TestNormalizeDebugBundleExpands(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Advanced.Debug = true
 		cfg.Advanced.Logs.Enabled = false
-		cfg.Advanced.Logs.CapturePanic = false
-		cfg.Advanced.Logs.CaptureNodeError = false
 		cfg.Normalize()
-		if !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError {
-			t.Fatalf("debug=true must expand to crash log + node error: %+v", cfg.Advanced.Logs)
+		if !cfg.Advanced.Logs.Enabled {
+			t.Fatalf("debug=true must enable log sink: %+v", cfg.Advanced.Logs)
 		}
 	})
 

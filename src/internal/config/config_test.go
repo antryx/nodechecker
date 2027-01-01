@@ -133,28 +133,6 @@ func TestRawScorePlatformsAreNotDefault(t *testing.T) {
 	}
 }
 
-func TestSpeedLimitCanonicalField(t *testing.T) {
-	for _, tc := range []struct {
-		name, yaml string
-		want       float64
-	}{
-		{"default", "speedtest: {}\n", 0},
-		{"new field", "speedtest:\n  total_speed_limit_mib_s: 2.5\n", 2.5},
-		{"old field ignored", "speedtest:\n  total_speed_limit_mbps: 8\n", 0},
-		{"old field does not override", "speedtest:\n  total_speed_limit_mbps: 8\n  total_speed_limit_mib_s: 3\n", 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := LoadBytes([]byte(tc.yaml))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.SpeedTest.TotalSpeedLimitMiBS != tc.want {
-				t.Fatalf("limit=%v, want %v", cfg.SpeedTest.TotalSpeedLimitMiBS, tc.want)
-			}
-		})
-	}
-}
-
 // TestNormalizeEmptyListsAreNonNil 列表字段留空时统一成非 nil 空切片，便于与随包配置整体比对。
 func TestNormalizeEmptyListsAreNonNil(t *testing.T) {
 	cfg := DefaultConfig()

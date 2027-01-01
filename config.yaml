@@ -135,8 +135,6 @@ speedtest:
   # （双流/单流中位 1.03）。所以 2 条流的作用是补偿短窗口，不是把读数抬高。
   # 4 条流只在万兆环境有意义，且更容易被服务端限速。
   streams: 2
-  # 全局总下载速率限制，单位是 MiB/s（1024×1024 字节/秒），不是 Mbps；0 表示不限速
-  total_speed_limit_mib_s: 0
   # 当节点 100% 探测失败、不可达时，直接记带宽 0.00、解锁 -（依然保留该节点行，仅跳过无效等待）
   # 关闭延迟检测且落地识别失败时，会用延迟主/备用探测地址做连通确认，但不记录延迟数值。
   skip_if_dead: true
@@ -186,16 +184,13 @@ unlock:
 advanced:
   # --- 失败节点自动重测：纠正机场入口偶发抖动，避免「明明能用却显示 0 分」---
   retry:
+    # 打开后：瞬态失败的节点整节点重测一次，带宽测成 0.00 的节点只重跑测速阶段一次
     enabled: true
-    # 握手失败 / 100% 探测失败的节点重测一次
-    retry_dead: true
-    # 延迟正常但带宽测成 0.00 的节点重测一次
-    retry_zero_speed: true
     # 单个节点总尝试次数上限（含首次，建议 2，最大 3）
     max_attempts: 2
 
   # --- 详细诊断：等价于命令行的 -debug，是下面几个键的总开关 ---
-  #     开启后自动展开为 logs.enabled + logs.capture_panic + logs.capture_node_error，
+  #     开启后自动展开为 logs.enabled，
   #     即：逐节点链路(node-traces)、失败明细(failed-nodes.log)、崩溃堆栈一次性全开。
   #     只想单项控制就别开它，直接写 logs.*；
   #     命令行的 -debug 优先级更高，两者任一为真即视为详细诊断。
@@ -213,10 +208,6 @@ advanced:
     #   logs/_runs/2026-12-19_1713/      → 本次运行汇总（README.md / env.txt / failed-nodes.log / panic.txt）
     # 来源名优先用 source_names 的别名，未配别名时取「域名 + 路径片段」，必要时补 4 位哈希
     dir: "logs"
-    # 捕获未预期 panic 并写入 panic.txt（先写盘再抛出，不改变程序崩溃行为）
-    capture_panic: true
-    # 记录每个失败节点的原因到 failed-nodes.log
-    capture_node_error: true
 
   # --- 实时进度条（单行显示，不刷屏；输出被重定向时自动降级为纯文本）---
   progress_bar:

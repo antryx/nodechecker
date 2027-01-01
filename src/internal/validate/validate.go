@@ -6,7 +6,6 @@ package validate
 import (
 	"fmt"
 	"io"
-	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -412,11 +411,6 @@ func checkLatency(res *Result, cfg *config.Config) {
 
 func checkSpeed(res *Result, cfg *config.Config) {
 	s := cfg.SpeedTest
-	if math.IsNaN(s.TotalSpeedLimitMiBS) || math.IsInf(s.TotalSpeedLimitMiBS, 0) ||
-		s.TotalSpeedLimitMiBS < 0 || s.TotalSpeedLimitMiBS > config.MaxTotalSpeedLimitMiBS {
-		res.add(LevelError, "speedtest.total_speed_limit_mib_s", "全局限速必须是有限的非负数值，且不得超出安全上限",
-			fmt.Sprintf("请设为 0（不限速）或不超过 %.0f MiB/s", config.MaxTotalSpeedLimitMiBS))
-	}
 	if !s.Enabled {
 		res.add(LevelInfo, "speedtest.enabled", "已关闭带宽测速，CSV 中「带宽」列将全部为 0.00", "试试 -no-speed 更快，但报表会失去带宽信息")
 		return
@@ -461,10 +455,6 @@ func checkSpeed(res *Result, cfg *config.Config) {
 	}
 	if nonEmptyURLs == 0 {
 		res.add(LevelError, "speedtest.download_url", "主测速地址与备用测速地址均为空", "填写至少一个可下载的 HTTP(S) 测速地址，或直接使用默认的 speed.cloudflare.com")
-	}
-	if s.TotalSpeedLimitMiBS > 0 {
-		res.add(LevelInfo, "speedtest.total_speed_limit_mib_s", fmt.Sprintf("已开启全局限速（%.1f MiB/s）", s.TotalSpeedLimitMiBS),
-			"限速会让所有节点的带宽读数偏低，只有在防止占满家宽时才需要开启")
 	}
 }
 
@@ -584,12 +574,6 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 	a := cfg.Advanced
 
 	if a.Retry.Enabled {
-		if !a.Retry.RetryDead && !a.Retry.RetryZeroSpeed {
-			res.add(LevelWarn, "advanced.retry.enabled", "启用了重测但两个触发条件都关闭了，等于没开", "打开 retry_dead 或 retry_zero_speed")
-		}
-		if !a.Retry.RetryDead {
-			res.add(LevelInfo, "advanced.retry.retry_dead", "不会重测不可达节点", "机场入口偶尔抖动很常见，建议保持开启")
-		}
 	} else {
 		res.add(LevelInfo, "advanced.retry.enabled", "未启用失败自动重测，偶发抖动会被如实记为 0 分",
 			"开启后可以显著减少「明明能用却显示不通」的误判")

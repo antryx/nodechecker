@@ -12,7 +12,6 @@ var protocolSchemes = map[string]string{
 	"https":       "https://",
 	"socks5":      "socks5://",
 	"socks5h":     "socks5h://",
-	"socks4":      "socks4://",
 	"socks":       "socks://",
 	"vmess":       "vmess://",
 	"vless":       "vless://",
@@ -23,18 +22,15 @@ var protocolSchemes = map[string]string{
 	"ssd":         "ssd://",
 	"tuic":        "tuic://",
 	"tuic5":       "tuic://",
-	"juicity":     "juicity://",
 	"wireguard":   "wireguard://",
 	"wg":          "wireguard://",
 	"mieru":       "mierus://",
 	"mierus":      "mierus://",
 	"anytls":      "anytls://",
-	"openvpn":     "openvpn://",
 	"snell":       "snell://",
 	"ssh":         "ssh://",
 	"sudoku":      "sudoku://",
 	"masque":      "masque://",
-	"trusttunnel": "trusttunnel://",
 }
 
 // IsKnownLinkScheme 判断分享链接的 scheme（不含 "://"，大小写不敏感）是否为解析器内置协议表中的一员。

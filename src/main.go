@@ -4,7 +4,6 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -60,10 +59,6 @@ func nodeBudgetText(sec int) string {
 // 同一处常量上。直接运行也不能静默夹紧后继续，否则展示值与实际预算会不一致。
 func speedTestRuntimeBoundsError(cfg *config.Config) error {
 	s := cfg.SpeedTest
-	if math.IsNaN(s.TotalSpeedLimitMiBS) || math.IsInf(s.TotalSpeedLimitMiBS, 0) ||
-		s.TotalSpeedLimitMiBS < 0 || s.TotalSpeedLimitMiBS > config.MaxTotalSpeedLimitMiBS {
-		return fmt.Errorf("speedtest.total_speed_limit_mib_s 必须是有限的非负数值，且不得超出安全上限")
-	}
 	if !s.Enabled {
 		return nil
 	}
@@ -224,10 +219,9 @@ func main() {
 
 	// 诊断日志：panic 先落盘再继续抛出，绝不吞异常
 	sink, sinkErr := debuglog.Init(debuglog.Options{
-		Enabled:      cfg.Advanced.Logs.Enabled,
-		Dir:          cfg.Advanced.Logs.Dir,
-		CapturePanic: cfg.Advanced.Logs.CapturePanic,
-		Version:      AppVersion,
+		Enabled: cfg.Advanced.Logs.Enabled,
+		Dir:     cfg.Advanced.Logs.Dir,
+		Version: AppVersion,
 	})
 	if sinkErr != nil {
 		fmt.Fprintf(os.Stderr, "[警告] 诊断日志初始化失败（不影响检测）: %v\n", sinkErr)
@@ -428,7 +422,7 @@ func main() {
 	// 大量失败节点时集中落盘一份明细，方便反馈与自查。
 	// 每个失败行会同时写进「根目录 failed-nodes.log（全量总览）」和「所属来源目录 failed-nodes.log（分源视图）」，
 	// 内容重复是有意的：前者一次看全，后者配合该来源的 node-traces/ 定位问题 —— 这不是重复写入的 bug。
-	if sink.Enabled() && cfg.Advanced.Logs.CaptureNodeError {
+	if sink.Enabled() {
 		var failedLines []string
 		// 按来源攒批后每来源只打开一次日志文件，避免逐节点开关文件。
 		failedBySource := make(map[*debuglog.Sink][]string)

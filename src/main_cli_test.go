@@ -63,7 +63,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 	if cfg.Network.Preflight {
 		t.Error("-no-preflight should disable the server preflight")
 	}
-	if cfg.Advanced.Retry.Enabled || !cfg.Advanced.Logs.Enabled || !cfg.Advanced.Logs.CapturePanic || !cfg.Advanced.Logs.CaptureNodeError {
+	if cfg.Advanced.Retry.Enabled || !cfg.Advanced.Logs.Enabled {
 		t.Errorf("retry/crash/debug overrides not applied: %+v", cfg.Advanced)
 	}
 	if cfg.Advanced.ProgressBar.Enabled || cfg.Advanced.ProgressBar.UseColor {

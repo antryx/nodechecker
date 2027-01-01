@@ -1,15 +1,12 @@
 package proxyclient
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/juju/ratelimit"
 )
 
 func TestB3HTTPClientMaxRedirectsExact(t *testing.T) {
@@ -54,21 +51,5 @@ func TestB3HTTPClientMaxRedirectsExact(t *testing.T) {
 			t.Fatalf("maxRedirects=%d got code=%d path=%s, want %d %s",
 				tc.maxRedirects, resp.StatusCode, resp.Request.URL.Path, tc.wantCode, tc.wantPath)
 		}
-	}
-}
-
-func TestB3TakeTokensWithContextLeavesNoNegativeDebt(t *testing.T) {
-	bucket := ratelimit.NewBucketWithRate(100, 100)
-	bucket.TakeAvailable(100)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(40*time.Millisecond, cancel)
-
-	err := takeTokensWithContext(bucket, 1000, ctx, context.Background())
-	if err != context.Canceled {
-		t.Fatalf("expected context.Canceled, got %v", err)
-	}
-	if avail := bucket.Available(); avail < 0 {
-		t.Fatalf("cancelled token wait left negative bucket debt: %d", avail)
 	}
 }
