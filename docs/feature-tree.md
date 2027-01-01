@@ -3,23 +3,23 @@
 一句话定位：**把一批代理节点跑一遍，输出「通不通 / 多快 / 出口 IP 干不干净 / ChatGPT 与 Claude 能不能用」的 CSV 报表**。
 没有 GUI、没有常驻进程、不修改订阅，一切都是「一次性批处理 + 落地文件」。
 
-代码规模（本次逐文件统计，非估算）：生产 **19,251 行 / 32 个文件**，测试 **19,438 行 / 142 个文件**（**502 个 Go 测试 + 65 个 Python 测试**），测试行数略多于实现；Go 1.27.5。
+代码规模（本次逐文件统计，非估算）：生产 **19,059 行 / 32 个文件**，测试 **19,272 行 / 141 个文件**（**497 个 Go 测试 + 49 个 Python 测试**），测试行数略多于实现；Go 1.27.5。
 
 | 包 | 生产 | 文件 | 测试 | 文件 | Test |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `main`（仓库根 `src/`） | 1,035 | 1 | 552 | 6 | 18 |
-| `internal/parser` | 6,465 | 11 | 4,098 | 34 | 118 |
+| `main`（仓库根 `src/`） | 1,029 | 1 | 552 | 6 | 18 |
+| `internal/parser` | 6,461 | 11 | 4,098 | 34 | 118 |
 | `internal/unlock` | 5,082 | 4 | 5,821 | 33 | 121 |
-| `internal/tester` | 2,284 | 1 | 3,743 | 22 | 89 |
-| `internal/validate` | 767 | 1 | 1,083 | 10 | 30 |
+| `internal/tester` | 2,243 | 1 | 3,717 | 22 | 88 |
+| `internal/validate` | 751 | 1 | 1,048 | 10 | 29 |
 | `internal/preflight` | 744 | 1 | 795 | 8 | 25 |
 | `internal/exporter` | 743 | 3 | 1,710 | 13 | 44 |
-| `internal/debuglog` | 713 | 4 | 782 | 6 | 20 |
+| `internal/debuglog` | 712 | 4 | 774 | 6 | 20 |
 | `internal/progressbar` | 477 | 3 | 146 | 2 | 10 |
-| `internal/config` | 438 | 1 | 258 | 2 | 11 |
-| `internal/proxyclient` | 334 | 1 | 274 | 5 | 6 |
+| `internal/config` | 421 | 1 | 234 | 2 | 10 |
+| `internal/proxyclient` | 227 | 1 | 201 | 4 | 4 |
 | `internal/redact` | 169 | 1 | 176 | 1 | 10 |
-| **合计** | **19,251** | **32** | **19,438** | **142** | **502** |
+| **合计** | **19,059** | **32** | **19,272** | **141** | **497** |
 
 ---
 
@@ -55,18 +55,18 @@ node-checker
 │   ├── 1:1 行位语义：解析失败也保留一行（ParseError），绝不静默丢行
 │   └── 诊断：每来源独立告警、错误文案脱敏
 │
-├── 检测 internal/tester（2,284 行 / 单文件）
+├── 检测 internal/tester（2,243 行 / 单文件）
 │   ├── Runner：worker 池 + 三级闸门 speedPipeSem → heavySem → speedSem（排队不计入预算）
 │   ├── 同配置去重：仅名字不同的行共享一次拨号，输出仍 1:1（ReusedRowCount 上报）
 │   ├── 单节点预算 node_timeout_sec：各阶段共享，耗尽即截断并打 Truncated
 │   ├── 四阶段流水线（见 §2）
 │   ├── 失败分类 FailureReason（11 类）：none / timeout / refused / reset / dns / tls /
 │   │   quic / closed / auth / ipv6_disabled / other
-│   ├── 重测：瞬态失败整节点重测 / 零带宽只重跑测速阶段 / max_attempts，退避 700ms×N
+│   ├── 重测（retry.enabled 一开关）：瞬态失败整节点重测 / 零带宽只重跑测速阶段 / max_attempts，退避 700ms×N
 │   └── 诊断链路 NodeTrace：每阶段耗时 + 平台逐项结果（无内核日志，见 §7）
 │
 ├── 探测与测量
-│   ├── proxyclient（334 行）：Mihomo 内核封装，单节点独立传输层，关闭即释放
+│   ├── proxyclient（227 行）：Mihomo 内核封装，单节点独立传输层，关闭即释放
 │   ├── preflight（744 行）：并发 16 域名、每域名 ≤16 IP、DNS 汇合窗口 250ms，把可达 IP 钉进全局 hosts
 │   ├── TTFB 冷启动探测（httptrace 分段：TCP / TLS / 首字节）
 │   ├── 落地 IP / 地区识别（Cloudflare trace + api.ip.sb + ipwho.is 三源交叉）
@@ -81,7 +81,7 @@ node-checker
 │   ├── tls_client.go（300 行）：指纹化 TLS 客户端（绕过部分风控页）
 │   └── 检测器 7 项（见 §3）
 │
-├── 校验 internal/validate（767 行）
+├── 校验 internal/validate（751 行）
 │   ├── 9 组检查：normalized / inputs / network / latency / speed / unlock / output / advanced / proxy_env
 │   ├── 未知字段、平台 ID 拼错（最接近建议）、路径合法性、边界与溢出
 │   └── -online：实拉每个订阅，报 HTTP 状态与可解析节点数
@@ -220,15 +220,15 @@ advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
 
 ## 8. 结构观察
 
-**耦合热点（三文件占生产代码 37.6%）**
+**耦合热点（三文件占生产代码 37.7%）**
 
 | 文件 | 行数 | 为什么大 |
 | --- | ---: | --- |
 | `unlock/ip_quality.go` | 2,585 | 一个出口 IP 画像要同时喂 5 个 Risk 列，含多源仲裁、限速冷却、缓存准入 |
 | `parser/loader.go` | 2,365 | 7 级格式判定 + 25 类 scheme + 保序容错，全在一层 |
-| `tester/tester.go` | 2,284 | 四阶段 + 三级闸门 + 预算截断 + 重测 + 逐阶段诊断，单文件 |
+| `tester/tester.go` | 2,243 | 四阶段 + 三级闸门 + 预算截断 + 重测 + 逐阶段诊断，单文件 |
 
-**测试重心**：`unlock` 121、`parser` 118、`tester` 89、`exporter` 44 —— 四个包占 Go 测试的 74%，与「判定逻辑风险最高」一致；`redact`、`proxyclient`、`progressbar` 依赖人工核对。
+**测试重心**：`unlock` 121、`parser` 118、`tester` 88、`exporter` 44 —— 四个包占 Go 测试的 75%，与「判定逻辑风险最高」一致；`redact`、`proxyclient`、`progressbar` 依赖人工核对。
 
 **刻意的取舍（不是缺口）**
 - 一次性批处理：无守护进程、无定时任务、不写回订阅。
