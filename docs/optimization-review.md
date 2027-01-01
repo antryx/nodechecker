@@ -493,6 +493,17 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 
 **边界**：`ip_coverage` / `ip_asn` 是「删列不省时间」的，只省 CSV 宽度与解释成本；内核日志与 `-diagnostics` 只减维护面；真正的速度收益仍是 §3.14 的 Netflix / Disney+ / Gemini。
 
+**附：QuanX `[server_local]` 与 SSD（`ssd://`）的真实成本（本轮实测，尚未删）**
+
+| 项 | 归属代码 | 行数 | 删了会怎样 |
+| --- | --- | --- | --- |
+| QuanX 括号语法 | `convert.go:1303 isQuanXType`（9 行）+ `loader.go:1726` 的 `tag=` 取名分支（16 行）+ `convert.go` 的 INI 段确认（3 行） | **~30 行** | 把 QX 配置里的节点段当输入会解析出 0 条 |
+| SSD | `loader.go:2039 parseSSDURI`（85 行）+ 3 个调用点（整段订阅 / 单行 `ssd://` / 行级混合）+ `nodekey.go` 一行映射 | **~85 行 + 3 处接线** | `ssd://` 订阅直接 0 节点（其内部仍是 `ss://`，可在外部转换） |
+
+关键点：此前估算的「QuanX 括号族 470 行」是**误读**——那 470 行是 Surge / Surfboard / Loon `[Proxy]` 与 QX 共用的括号解析器，QuanX 自己的边际成本只有上面 ~30 行。两项合计 ~115 行，占生产代码 0.6%。
+
+真实使用率**本轮测不到**：沙箱里没有任何订阅样本，出网白名单只有 GitHub / npm / pypi，订阅源不可达。能测到的只有生态侧存在性（GitHub code search，12-29：`ssd://` 命中 2,572 个文件、`[server_local]` 命中 2,040 个文件），它只能说明「这两个格式在公开订阅里确实有人用」，不能代替「**自己的**订阅有没有用」。要定这两项，需要一份脱敏订阅样本，或在本机对现有订阅文件做一次只读统计（`grep -c 'ssd://' *.txt`、`grep -c '\[server_local\]' *.conf`），全程不联网。
+
 **四、这些判断的边界**
 
 - 样本是 5 条公开**免费**订阅（机房 IP 为主）。换成住宅/移动线路池，`网段特征` 的「ISP段托管」「非住宅子段」等档位可能出现，那列就不再恒定 —— 结论要跟着样本走。
