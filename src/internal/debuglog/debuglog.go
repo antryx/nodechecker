@@ -450,6 +450,49 @@ func sanitizeTraceFileName(s string) string {
 }
 
 // WriteNodeTrace 把单节点执行链路写入 node-traces/ 目录（文件名带全局节点序号；多来源时不等于单份 CSV 的行号）
+func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
+	if !s.Enabled() || tr == nil {
+		return nil
+	}
+	if child := s.SourceForIndex(tr.Index); child != s {
+		return child.WriteNodeTrace(tr)
+	}
+	dir := filepath.Join(s.runDir, "node-traces")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	name := fmt.Sprintf("%03d_%s", tr.Index, sanitizeTraceFileName(clipRunes(redact.Text(tr.Name), 40)))
+	// 仅脱敏副本，避免修改并发使用的原始诊断对象。
+	clean := *tr
+	clean.Name, clean.Type, clean.Server, clean.Source = redact.Text(tr.Name), redact.Text(tr.Type), redact.Text(tr.Server), redact.Source(tr.Source)
+	clean.Stages = append([]Stage(nil), tr.Stages...)
+	for i := range clean.Stages {
+		clean.Stages[i].Name = redact.Text(clean.Stages[i].Name)
+		clean.Stages[i].Detail = redact.Text(clean.Stages[i].Detail)
+	}
+	clean.Unlock = append([]UnlockTraceLine(nil), tr.Unlock...)
+	for i := range clean.Unlock {
+		clean.Unlock[i].Error = redact.Text(clean.Unlock[i].Error)
+		clean.Unlock[i].Reason = redact.Text(clean.Unlock[i].Reason)
+		clean.Unlock[i].Note = redact.Text(clean.Unlock[i].Note)
+		clean.Unlock[i].Evidence = redact.Text(clean.Unlock[i].Evidence)
+		clean.Unlock[i].RegionSource = redact.Text(clean.Unlock[i].RegionSource)
+		clean.Unlock[i].PageRegion = redact.Text(clean.Unlock[i].PageRegion)
+	}
+	data, err := json.MarshalIndent(&clean, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".json"), data, 0o600); err != nil {
+		return err
+	}
+	st := s.statsShared()
+	st.mu.Lock()
+	st.written[tr.Index] = struct{}{}
+	st.mu.Unlock()
+	return nil
+}
+
 // AppendFailed 把失败节点追加到 failed-nodes.log（每轮一行，便于快速扫读）
 func (s *Sink) AppendFailed(lines []string) error {
 	if !s.Enabled() || len(lines) == 0 {
