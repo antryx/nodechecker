@@ -50,9 +50,9 @@ type Config struct {
 
 // AdvancedConfig 失败重测、诊断日志与进度条等高级选项
 type AdvancedConfig struct {
-	Retry               RetryConfig       `yaml:"retry"`                  // 失败节点自动重测
-	Logs                LogsConfig        `yaml:"logs"`                   // 诊断日志（崩溃堆栈 + 失败明细；键名与目录名统一为 logs）
-	ProgressBar         ProgressBarConfig `yaml:"progress_bar"`           // 实时进度条
+	Retry       RetryConfig       `yaml:"retry"`        // 失败节点自动重测
+	Logs        LogsConfig        `yaml:"logs"`         // 诊断日志（崩溃堆栈 + 失败明细；键名与目录名统一为 logs）
+	ProgressBar ProgressBarConfig `yaml:"progress_bar"` // 实时进度条
 	// Debug 是「详细诊断」总开关，等价于命令行的 -debug：开启后展开成
 	// logs.enabled + logs.capture_node_error，
 	// 即逐节点链路与失败明细一次性打开。想要单项控制就别开它，直接写下面的键。

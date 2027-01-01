@@ -475,7 +475,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				IP: "10.0.0.5", LandingCountry: "US", WHOISCountry: "US", FraudScore: -1,
 			},
 			wantAttr: "Bogon", wantType: "未知", wantSub: "未知",
-			wantAnon: "未核全", wantAbu: "未核全", },
+			wantAnon: "未核全", wantAbu: "未核全"},
 		{
 			name: "cdn_warp_sets_na_and_privacy_relay",
 			prof: IPProfile{
@@ -483,7 +483,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				ASN: 13335, ASOrg: "Cloudflare, Inc.", OrgName: "Cloudflare WARP", FraudScore: -1,
 			},
 			wantAttr: "不适用", wantType: "CDN", wantSub: "正常",
-			wantAnon: "隐私中继", wantAbu: "无", },
+			wantAnon: "隐私中继", wantAbu: "无"},
 		{
 			name: "public_dns_sets_na_and_exempt",
 			prof: IPProfile{
@@ -491,7 +491,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				ASN: 15169, ASOrg: "Google LLC", FraudScore: -1,
 			},
 			wantAttr: "不适用", wantType: "公共DNS", wantSub: "正常",
-			wantAnon: "无", wantAbu: "无", },
+			wantAnon: "无", wantAbu: "无"},
 		{
 			name: "ipv4_torlist_miss_plus_one_general_stays_partial",
 			prof: IPProfile{

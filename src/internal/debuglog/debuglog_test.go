@@ -370,4 +370,3 @@ func TestCloseDoesNotPromiseMissingEnvTxt(t *testing.T) {
 		t.Fatalf("README.md promised missing env.txt:\n%s", data)
 	}
 }
-
