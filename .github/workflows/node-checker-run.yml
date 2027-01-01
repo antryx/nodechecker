@@ -30,12 +30,6 @@ on:
         type: boolean
         default: false
 
-      keep_mihomo_logs:
-        description: "配合 diagnostics 使用：开启 debug_keep_mihomo_logs 并将单节点日志上限提升到 1000（临时副本，不修改仓库配置）"
-        required: false
-        type: boolean
-        default: false
-
       no_speed:
         description: "跳过下载带宽测速（保留延迟和解锁检测）"
         required: false
@@ -104,7 +98,6 @@ jobs:
           SUBSCRIPTION_URL: ${{ secrets.SUBSCRIPTION_URL }}
           INPUT_SUBSCRIPTION_URL: ${{ inputs.subscription_url }}
           DIAGNOSTICS: ${{ inputs.diagnostics }}
-          KEEP_MIHOMO_LOGS: ${{ inputs.keep_mihomo_logs }}
           NO_SPEED: ${{ inputs.no_speed }}
         run: |
           # 手动填写的参数优先于 Secret：触发者显式给出的链接才是本次要测的。
@@ -115,22 +108,10 @@ jobs:
             EXTRA+=(-no-speed)
             echo "本次已关闭下载带宽测速（-no-speed）；仍会进行延迟和解锁请求。"
           fi
-          if [ "$DIAGNOSTICS" = "true" ] && [ "$KEEP_MIHOMO_LOGS" = "true" ]; then
+          if [ "$DIAGNOSTICS" = "true" ]; then
+            # 详细诊断：逐节点链路（node-traces）+ 失败明细 + 崩溃堆栈一次打开。
             EXTRA+=(-debug)
-            CFG_FILE="$RUNNER_TEMP/config.debug.yaml"
-            python3 - "$CFG_FILE" <<'PY'
-          import pathlib, re, sys
-          src = pathlib.Path("config.yaml").read_text(encoding="utf-8")
-          out, n1 = re.subn(r"(?m)^(\s*debug_keep_mihomo_logs:\s*)false\s*$", r"\1true", src, count=1)
-          out, n2 = re.subn(r"(?m)^(\s*debug_log_max_per_node:\s*)\d+\s*$", r"\g<1>1000", out, count=1)
-          assert n1 == 1 and n2 == 1, f"unexpected config replacements: keep={n1} max={n2}"
-          pathlib.Path(sys.argv[1]).write_text(out, encoding="utf-8")
-          PY
-            echo "已启用临时配置：debug_keep_mihomo_logs=true, debug_log_max_per_node=1000"
-          elif [ "$DIAGNOSTICS" = "true" ]; then
-            # 仅启用逐节点诊断日志，不强制打开 Mihomo 内核日志（保持 config.yaml 中 debug_keep_mihomo_logs=false）。
-            EXTRA+=(-diagnostics)
-            echo "已启用逐节点诊断（-diagnostics），保持 debug_keep_mihomo_logs=false。"
+            echo "已启用详细诊断（-debug）。"
           fi
           ./node-checker-linux-amd64 -validate -u "$EFFECTIVE_SUB_URL" -c "$CFG_FILE" -o output/result.csv -no-progress -no-color "${EXTRA[@]}"
           ./node-checker-linux-amd64 -u "$EFFECTIVE_SUB_URL" -c "$CFG_FILE" -o output/result.csv -no-progress -no-color "${EXTRA[@]}" 2>&1 | tee checker.log
@@ -527,27 +508,11 @@ jobs:
               stage_status = collections.Counter()
               plat_times = collections.defaultdict(list)
               plat_outcomes = collections.Counter()
-              kernel_counts = []
-              kernel_levels = collections.Counter()
-              kernel_tags = collections.Counter()
-              kernel_kw_list = (
-                  "dns", "tls", "handshake", "reality", "utls", "quic", "hysteria",
-                  "vless", "vmess", "trojan", "anytls", "wireguard", "timeout",
-                  "eof", "reset", "refused", "auth", "closed", "panic", "fatal",
-                  "context canceled", "deadline exceeded", "connection",
-              )
-              kernel_re_tags = [
-                  ("http_429", re.compile(r"\b(?:http[/\s]*|status[=: ]+|code[=: ]+|response[: ]+)429\b|too many requests")),
-                  ("http_407", re.compile(r"\b(?:http[/\s]*|status[=: ]+|code[=: ]+|response[: ]+)407\b|need auth|proxy auth")),
-                  ("auth_err", re.compile(r"auth error|auth failed|auth_error|invalid password|unauthorized")),
-              ]
-              filtered_sum = 0
-              filtered_hdr_re = re.compile(r"已过滤 (\d+) 条(?:其他节点)?日志")
               allowed_protos = {"ss", "ssr", "vmess", "vless", "trojan", "anytls", "hysteria", "hysteria2", "tuic", "wireguard", "mieru", "snell", "socks5", "http", "https"}
               allowed_stages = {"preflight", "tcp", "dial", "probe", "latency", "ttfb", "ping", "geo", "landing", "unlock", "speed", "retry", "reuse", "budget", "connect", "handshake"}
               allowed_plats = {
-                  "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse", "ip_coverage", "ip_asn",
-                  "chatgpt_web", "gemini", "claude", "netflix", "disney",
+                  "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse",
+                  "chatgpt_web", "claude",
               }
               for tp, data in loaded_traces:
                   if data is None:
@@ -592,38 +557,6 @@ jobs:
                           if isinstance(el, (int, float)) and el >= 0:
                               stage_times[key].append(float(el))
                           stage_status[(key, "ok" if st.get("ok") else "fail")] += 1
-                  klogs = data.get("kernel_logs", [])
-                  if isinstance(klogs, list):
-                      actual_lines = 0
-                      for line in klogs:
-                          if not isinstance(line, str):
-                              continue
-                          if line.startswith("--- 第 "):
-                              mf = filtered_hdr_re.search(line)
-                              if mf:
-                                  filtered_sum += int(mf.group(1))
-                              continue
-                          actual_lines += 1
-                          low = line.lower()
-                          if "level=error" in low or "[error]" in low or "[err" in low or " error " in low:
-                              kernel_levels["error"] += 1
-                          elif "level=warning" in low or "level=warn" in low or "[warn]" in low or "[warn" in low or " warn " in low:
-                              kernel_levels["warn"] += 1
-                          elif "level=info" in low or "[info]" in low or "[info" in low:
-                              kernel_levels["info"] += 1
-                          elif "level=debug" in low or "[debug]" in low or "[debug" in low:
-                              kernel_levels["debug"] += 1
-                          else:
-                              kernel_levels["other"] += 1
-                          for kw in kernel_kw_list:
-                              if kw in low:
-                                  kernel_tags[kw] += 1
-                          for tag, rx in kernel_re_tags:
-                              if rx.search(low):
-                                  kernel_tags[tag] += 1
-                      kernel_counts.append(actual_lines)
-                  else:
-                      kernel_counts.append(0)
                   for item in data.get("unlock", []):
                       plat = item.get("platform", "")
                       if plat not in allowed_plats:
@@ -642,13 +575,6 @@ jobs:
                   okc = stage_status[(key, "ok")]
                   failc = stage_status[(key, "fail")]
                   audit_lines.append(f"stage {key}: ok={okc} fail={failc} p50={pct(vals,0.5):.0f}ms p95={pct(vals,0.95):.0f}ms max={max(vals) if vals else 0:.0f}ms")
-              if kernel_counts:
-                  nonzero = sum(1 for x in kernel_counts if x > 0)
-                  audit_lines.append(f"kernel_logs: nodes_with_logs={nonzero}/{len(kernel_counts)} total={sum(kernel_counts)} filtered={filtered_sum} min={min(kernel_counts)} p50={pct(kernel_counts,0.5):.0f} max={max(kernel_counts)}")
-                  if kernel_levels:
-                      audit_lines.append("kernel_levels: " + " ".join(f"{k}:{v}" for k, v in sorted(kernel_levels.items())))
-                  if kernel_tags:
-                      audit_lines.append("kernel_kw: " + " ".join(f"{k}:{v}" for k, v in sorted(kernel_tags.items(), key=lambda x: (-x[1], x[0]))))
               for plat in sorted(plat_times):
                   vals = plat_times[plat]
                   outs = " ".join(f"{o}:{c}" for (p, o), c in sorted(plat_outcomes.items()) if p == plat)
@@ -677,7 +603,7 @@ jobs:
               audit_lines.append(f"{log.name}: lines={len(ll)} " + " ".join(f"{k}:{v}" for k, v in kw_counts.items()))
 
           if audit_lines:
-              parts += ["### 全量调试文件脱敏审计（env/index/failed/panic/traces/kernel_logs/csv/checker）", "", "```text"]
+              parts += ["### 全量调试文件脱敏审计（env/index/failed/panic/traces/csv/checker）", "", "```text"]
               parts += audit_lines
               parts += ["```", ""]
 

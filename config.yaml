@@ -114,7 +114,6 @@ speedtest:
   # 当主测速地址被目标节点屏蔽时的自动回退测速 CDN
   fallback_urls:
     - "https://cachefly.cachefly.net/100mb.test"
-    - "https://ash-speed.hetzner.com/100MB.bin"
     - "https://proof.ovh.net/files/100Mb.dat"
     # 亚洲近源大文件源（可选；只下载到 download_mb 上限即截断，文件多大没关系）：
     #   - "https://hkg.download.datapacket.com/1000mb.bin"   # 香港 CDN77
@@ -122,10 +121,6 @@ speedtest:
     #   - "https://tyo.download.datapacket.com/1000mb.bin"   # 东京 CDN77
     #   - "https://speedtest-sgp1.digitalocean.com/1000mb.test" # 新加坡 DigitalOcean
     #   - "https://hnd-jp-ping.vultr.com/vultr.com.1000MB.bin"   # 东京 Vultr
-  # 为每个节点从 download_url + fallback_urls 池中【随机】选一个测速源（默认 false）。
-  # 整批节点均摊到不同测速 CDN，避免压同一边缘节点导致测速结果一起偏低。
-  # 随机的源失败后仍按原回退链依次尝试。
-  random_speed_url: false
   # 单次尝试的响应体读取上限（MB）——它只是安全阀，不是目标值：
   # 带宽 = 500ms 预热之后、至多 1.5 秒窗口内的平均速率；读满窗口、读满本上限或到达
   # 单源预算就收尾。快节点（≥10MB/s）会先读满本上限，行为与旧版完全一致；
@@ -140,8 +135,6 @@ speedtest:
   # （双流/单流中位 1.03）。所以 2 条流的作用是补偿短窗口，不是把读数抬高。
   # 4 条流只在万兆环境有意义，且更容易被服务端限速。
   streams: 2
-  # 全局总下载速率限制，单位是 MiB/s（1024×1024 字节/秒），不是 Mbps；0 表示不限速
-  total_speed_limit_mib_s: 0
   # 当节点 100% 探测失败、不可达时，直接记带宽 0.00、解锁 -（依然保留该节点行，仅跳过无效等待）
   # 关闭延迟检测且落地识别失败时，会用延迟主/备用探测地址做连通确认，但不记录延迟数值。
   skip_if_dead: true
@@ -176,10 +169,7 @@ unlock:
     - "ip_subnet"      # 网段特征：正常 / ISP段托管 / 代理商网段 / 非ISP子段 / 未知
     - "ip_anon"        # 匿名属性：无 / Tor / 隐私中继 / 住宅代理 / 疑似代理 / 未核全
     - "ip_abuse"       # 滥用信号：无 / 高危滥用 / 滥用举报 / 单源高分 / 未核全
-    # 核验覆盖已移出公开平台清单；排查用 -debug 查看诊断证据。若需 CSV 列，可显式填写 ip_coverage（或用 -platforms ip_coverage）。
-    # --- 可选审计列（取消注释即可导出；缺失留空便于 Excel 排序/条件格式） ---
-    # - "ip_asn"         # ASN/机构：如 AS20473 Vultr
-    # 底层原始评分不提供 CSV 列；仍参与风险判定，可用 -debug 查看。
+    # 情报源覆盖（coverage=有效源数/总数）与底层原始评分不占 CSV 列，均在 -debug 的诊断证据里可见。
 
     # --- AI 平台 ---
     # ChatGPT 网页版：合规接口返回国家或 cookie_consent_required（缺国家时回退服务边缘地区）且匿名会话通过为 √；
@@ -189,30 +179,27 @@ unlock:
 
 # ------------------------------------------------------------------------------
 # 6. 高级功能：失败自动重测 / 崩溃日志 / 实时进度条
-#    以上功能也可用命令行临时覆盖：-validate -debug -diagnostics -no-retry -no-progress -no-color
+#    以上功能也可用命令行临时覆盖：-validate -debug -no-retry -no-progress -no-color
 # ------------------------------------------------------------------------------
 advanced:
   # --- 失败节点自动重测：纠正机场入口偶发抖动，避免「明明能用却显示 0 分」---
   retry:
+    # 打开后：瞬态失败的节点整节点重测一次，带宽测成 0.00 的节点只重跑测速阶段一次
     enabled: true
-    # 握手失败 / 100% 探测失败的节点重测一次
-    retry_dead: true
-    # 延迟正常但带宽测成 0.00 的节点重测一次
-    retry_zero_speed: true
     # 单个节点总尝试次数上限（含首次，建议 2，最大 3）
     max_attempts: 2
 
   # --- 详细诊断：等价于命令行的 -debug，是下面几个键的总开关 ---
-  #     开启后自动展开为 logs.enabled + logs.capture_node_error + debug_keep_mihomo_logs，
-  #     即：逐节点链路(node-traces)、失败明细(failed-nodes.log)、崩溃堆栈、Mihomo 内核日志一次性全开。
-  #     只想单项控制就别开它，直接写 logs.* / debug_keep_mihomo_logs；
+  #     开启后自动展开为 logs.enabled，
+  #     即：逐节点链路(node-traces)、失败明细(failed-nodes.log)、崩溃堆栈一次性全开。
+  #     只想单项控制就别开它，直接写 logs.*；
   #     命令行的 -debug 优先级更高，两者任一为真即视为详细诊断。
   #     注意：诊断链路里含节点名、入口地址与订阅来源，分享日志前请自行脱敏。
   debug: false
 
   # --- 诊断日志：panic 堆栈、失败节点明细落盘 ---
-  #     单独开启本项（或命令行 -diagnostics）只记录崩溃与失败原因，不写逐节点链路；
-  #     需要链路、内核日志与各平台耗时请用上面的 debug 或命令行 -debug。
+  #     单独开启本项只记录崩溃与失败原因，不写逐节点链路；
+  #     需要链路与各平台耗时请用上面的 debug 或命令行 -debug。
   #     键名与目录名统一叫 logs。
   logs:
     enabled: false
@@ -221,23 +208,12 @@ advanced:
     #   logs/_runs/2026-12-19_1713/      → 本次运行汇总（README.md / env.txt / failed-nodes.log / panic.txt）
     # 来源名优先用 source_names 的别名，未配别名时取「域名 + 路径片段」，必要时补 4 位哈希
     dir: "logs"
-    # 捕获未预期 panic 并写入 panic.txt（先写盘再抛出，不改变程序崩溃行为）
-    capture_panic: true
-    # 记录每个失败节点的原因到 failed-nodes.log
-    capture_node_error: true
 
   # --- 实时进度条（单行显示，不刷屏；输出被重定向时自动降级为纯文本）---
   progress_bar:
     enabled: true
     # 彩色进度条（Windows 10+ / Windows Terminal 支持；老控制台可用 -no-color 关闭）
     use_color: true
-
-  # 单个节点诊断日志最多保留的内核日志行数
-  debug_log_max_per_node: 200
-  # 是否把 Mihomo 内核日志也写入诊断文件（含订阅域名/SNI，注意隐私；详细诊断 debug: true 会强制打开本项，
-  # 想看链路但不要内核日志时：保持 debug: false，改成手动开 logs.enabled + 这里的 debug_keep_mihomo_logs: false）。
-  # 内核控制台输出始终静默，但内部日志流仍会被订阅捕获；若内核直接以错误值返回而不打日志，此处可能为空
-  debug_keep_mihomo_logs: false
 
 # ------------------------------------------------------------------------------
 # 7. CSV 导出与显示格式配置

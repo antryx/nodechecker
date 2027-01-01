@@ -9,7 +9,7 @@ import (
 )
 
 func TestWritePanicReportsWriteFailure(t *testing.T) {
-	sink, err := Init(Options{Enabled: true, Dir: t.TempDir(), CapturePanic: true})
+	sink, err := Init(Options{Enabled: true, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}

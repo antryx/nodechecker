@@ -28,12 +28,10 @@ import (
 
 // Options 崩溃日志配置
 type Options struct {
-	Enabled      bool
-	Dir          string
-	CapturePanic bool
-	MaxLogLines  int
-	Bucket       string // 已清理的来源桶名；空值表示程序级摘要目录（GlobalBucket）
-	Version      string // 程序版本号（写入 env.txt 便于排查）
+	Enabled bool
+	Dir     string
+	Bucket  string // 已清理的来源桶名；空值表示程序级摘要目录（GlobalBucket）
+	Version string // 程序版本号（写入 env.txt 便于排查）
 }
 
 // Sink 崩溃日志写入器
@@ -153,9 +151,6 @@ func createRunDir(parent string, started time.Time) (string, error) {
 }
 
 func initAt(opts Options, started time.Time) (*Sink, error) {
-	if opts.MaxLogLines <= 0 {
-		opts.MaxLogLines = 200
-	}
 	if strings.TrimSpace(opts.Dir) == "" {
 		opts.Dir = "logs" // 与 config.DefaultLogDir 保持一致；调用方（main）正常都会传入已归一化的值
 	}
@@ -245,8 +240,8 @@ func (s *Sink) WritePanic(recovered any) {
 		return
 	}
 	fmt.Fprintf(os.Stderr, "\n[崩溃] 程序发生未预期异常: %s\n", redact.Text(fmt.Sprint(recovered)))
-	if s == nil || !s.opts.Enabled || !s.opts.CapturePanic || s.runDir == "" {
-		fmt.Fprintln(os.Stderr, "[提示] 当前未启用崩溃日志（可用 -diagnostics 或 -debug 重新运行以保留完整堆栈）")
+	if s == nil || !s.opts.Enabled || s.runDir == "" {
+		fmt.Fprintln(os.Stderr, "[提示] 当前未启用崩溃日志（可用 -debug 或在 config.yaml 打开 advanced.logs.enabled 后重新运行以保留完整堆栈）")
 		return
 	}
 	path := filepath.Join(s.runDir, "panic.txt")
@@ -273,7 +268,7 @@ func (s *Sink) WriteNodePanic(index int, name string, recovered any) {
 	safeName := clipRunes(redact.Text(name), 24)
 	safeVal := redact.Text(fmt.Sprint(recovered))
 	fmt.Fprintf(os.Stderr, "\n[崩溃] 节点 #%03d %s 发生已恢复内部异常: %s\n", index, safeName, safeVal)
-	if s == nil || !s.opts.Enabled || !s.opts.CapturePanic || s.runDir == "" {
+	if s == nil || !s.opts.Enabled || s.runDir == "" {
 		return
 	}
 	target := s.SourceForIndex(index)
@@ -357,7 +352,7 @@ func (s *Sink) Close(summary Summary) error {
 	}
 	lines = append(lines,
 		"- `failed-nodes.log`：失败节点明细（含逐阶段错误原因）",
-		"- `node-traces/`：每个节点的执行链路（启用诊断日志时生成）；其中 kernel_logs 是进程级日志，可能混入其他节点。",
+		"- `node-traces/`：每个节点的执行链路（启用诊断日志时生成），含各阶段耗时与各平台诊断证据。",
 		"- `panic.txt`：仅在程序崩溃时生成",
 	)
 	// 程序级摘要目录里提示「各来源在哪儿」，避免用户在 _runs/ 里找不到某个订阅的链路。
@@ -405,7 +400,6 @@ type NodeTrace struct {
 	Source   string            `json:"source"`
 	Attempts int               `json:"attempts"`
 	Stages   []Stage           `json:"stages"`
-	Kernel   []string          `json:"kernel_logs,omitempty"`
 	Unlock   []UnlockTraceLine `json:"unlock,omitempty"`
 
 	// LandingCountry 是落地 IP 识别出的 ISO-2 国家码，用于把平台页面自报
@@ -484,15 +478,6 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 		clean.Unlock[i].RegionSource = redact.Text(clean.Unlock[i].RegionSource)
 		clean.Unlock[i].PageRegion = redact.Text(clean.Unlock[i].PageRegion)
 	}
-	keptKernel := trimKernelLogs(tr.Kernel, s.opts.MaxLogLines)
-	if len(keptKernel) > 0 {
-		clean.Kernel = make([]string, len(keptKernel))
-		for i, line := range keptKernel {
-			clean.Kernel[i] = redact.Text(line)
-		}
-	} else {
-		clean.Kernel = nil
-	}
 	data, err := json.MarshalIndent(&clean, "", "  ")
 	if err != nil {
 		return err
@@ -505,77 +490,6 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 	st.written[tr.Index] = struct{}{}
 	st.mu.Unlock()
 	return nil
-}
-
-func isAttemptHeader(line string) bool {
-	return strings.HasPrefix(line, "--- 第 ")
-}
-
-// trimKernelLogs 按上限选取保留窗口后再拷贝（避免先复制全量切片再截尾）。
-// 若存在「--- 第 N 次尝试...」分组标题，尽量按组裁剪，避免留下无标题归属的孤立事件行；
-// 仅剩 1 个槽位时优先保留实际事件行。
-func trimKernelLogs(lines []string, maxLines int) []string {
-	if len(lines) == 0 || maxLines <= 0 {
-		return nil
-	}
-	if len(lines) <= maxLines {
-		return lines
-	}
-	hasHeader := false
-	for _, line := range lines {
-		if isAttemptHeader(line) {
-			hasHeader = true
-			break
-		}
-	}
-	if !hasHeader {
-		return lines[len(lines)-maxLines:]
-	}
-	if maxLines == 1 {
-		for i := len(lines) - 1; i >= 0; i-- {
-			if !isAttemptHeader(lines[i]) {
-				return lines[i : i+1]
-			}
-		}
-		return lines[len(lines)-1:]
-	}
-
-	type group struct{ start, end int }
-	var groups []group
-	start := 0
-	for i := 1; i < len(lines); i++ {
-		if isAttemptHeader(lines[i]) {
-			groups = append(groups, group{start: start, end: i})
-			start = i
-		}
-	}
-	groups = append(groups, group{start: start, end: len(lines)})
-
-	rem := maxLines
-	firstKept := len(groups)
-	for i := len(groups) - 1; i >= 0; i-- {
-		g := groups[i]
-		n := g.end - g.start
-		if n <= rem {
-			firstKept = i
-			rem -= n
-			continue
-		}
-		if firstKept == len(groups) {
-			// 最新一组本身超长：保留其尝试标题 + 末尾事件行（若组首并非标题则直接截尾）。
-			if isAttemptHeader(lines[g.start]) {
-				out := make([]string, 0, maxLines)
-				out = append(out, lines[g.start])
-				tailNeed := maxLines - 1
-				out = append(out, lines[g.end-tailNeed:g.end]...)
-				return out
-			}
-			return lines[g.end-maxLines : g.end]
-		}
-		// 更早的组放不下整组时直接舍弃，避免留下没有标题归属的孤立事件行。
-		break
-	}
-	return lines[groups[firstKept].start:]
 }
 
 // AppendFailed 把失败节点追加到 failed-nodes.log（每轮一行，便于快速扫读）

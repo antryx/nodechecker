@@ -22,7 +22,7 @@ import (
 // 所有出站地址都指向同一台毒化代理，由代理统一回 502：
 //   - 延迟探测非 2xx ⇒ Alive=false，且不需要等待超时；
 //   - 落地识别 / 解锁 / 测速即使继续执行，也拿不到任何真实数据；
-//   - 关闭重测，避免死节点按 RetryDead 规则重复两轮，让 Attempts 断言稳定。
+//   - 关闭重试，避免死节点按「瞬态失败重测」规则重复两轮，让 Attempts 断言稳定。
 func skipIfDeadConfig(skipIfDead bool) *config.Config {
 	cfg := config.DefaultConfig()
 	cfg.Network.Concurrent = 1

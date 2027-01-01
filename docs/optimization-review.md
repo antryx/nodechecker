@@ -480,6 +480,124 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 
 ---
 
+### 3.15 落地（12-29，`refactor!`）：删掉 6 项「能用但没人开」
+
+按 §3.14 第一档 + 第三档 7 的清单，删掉 6 项。除 CSV 少两列外，默认行为不变。
+
+| 项 | 删了什么 | 净删 |
+| --- | --- | --- |
+| Mihomo 内核日志 | `kernellog` 包（head/tail 环形缓冲、按节点过滤）、`tester` 的采集链、`debuglog` 的 `trimKernelLogs` + `NodeTrace.Kernel`、`debug_log_max_per_node` / `debug_keep_mihomo_logs` 两个键、CI 的 kernel 审计段 | ~700 行 |
+| `ip_coverage` | 隐藏检测器本身；`coverage=x/y` 仍在其它 IP 列的 `-debug` 证据里（同一函数写入），属重复暴露。连带失效的 `PlatformDef.Hidden` 一并删除 | ~90 行 |
+| `ip_asn` | 可选列；ASN/机构在 `ip_usage` / `ip_native` 判定里已用完。连带失效的 `OptionalBlank` / `Result.AllowEmpty` 与 CSV 空单元格分支一并删除 | ~120 行 |
+| `random_speed_url` | 键 + 默认值 + 随机分支（`speedTestURLOrder` 回到单参） | ~40 行 |
+| hetzner 备用源 | 实测 100MB 直连 EOF，回退链里只是一次等待 | 1 行 |
+| `-diagnostics` | 纯别名（等价 `advanced.logs.enabled: true`），文档与 CI 输入改用 `-debug` | ~15 行 |
+
+合计 **净删 1355 行**（生产 go −523、测试 −729、非 go −103），38 个文件。
+
+`compile` / `test`（`-race` 全包）/ `windows-exporter` / `python-tests`（65 项）四个 job 全绿。
+
+**顺手修的两处**：删除区间过长把 `Sink.WriteNodeTrace` 整个函数带走了（`node-traces/` 会静默不产出）——已恢复并按 gofmt 重排；`debuglog.go` 的 `encoding/json` 去掉内核日志后一度变成未用导入。
+
+**边界**：`ip_coverage` / `ip_asn` 是「删列不省时间」的，只省 CSV 宽度与解释成本；内核日志与 `-diagnostics` 只减维护面；真正的速度收益仍是 §3.14 的 Netflix / Disney+ / Gemini。
+
+**附：QuanX `[server_local]` 与 SSD（`ssd://`）——实测成本后决定保留**
+
+| 项 | 归属代码 | 行数 | 删了会怎样 |
+| --- | --- | --- | --- |
+| QuanX 括号语法 | `convert.go:1303 isQuanXType`（9 行）+ `loader.go:1726` 的 `tag=` 取名分支（16 行）+ `convert.go` 的 INI 段确认（3 行） | **~30 行** | 把 QX 配置里的节点段当输入会解析出 0 条 |
+| SSD | `loader.go:2039 parseSSDURI`（85 行）+ 3 个调用点（整段订阅 / 单行 `ssd://` / 行级混合）+ `nodekey.go` 一行映射 | **~85 行 + 3 处接线** | `ssd://` 订阅直接 0 节点（其内部仍是 `ss://`，可在外部转换） |
+
+关键点：此前估算的「QuanX 括号族 470 行」是**误读**——那 470 行是 Surge / Surfboard / Loon `[Proxy]` 与 QX 共用的括号解析器，QuanX 自己的边际成本只有上面 ~30 行。两项合计 ~115 行，占生产代码 0.6%。
+
+真实使用率**本轮测不到**：沙箱里没有任何订阅样本，出网白名单只有 GitHub / npm / pypi，订阅源不可达。能测到的只有生态侧存在性（GitHub code search，12-29：`ssd://` 命中 2,572 个文件、`[server_local]` 命中 2,040 个文件），它只能说明「这两个格式在公开订阅里确实有人用」，不能代替「**自己的**订阅有没有用」。要定这两项，需要一份脱敏订阅样本，或在本机对现有订阅文件做一次只读统计（`grep -c 'ssd://' *.txt`、`grep -c '\[server_local\]' *.conf`），全程不联网。
+
+**结论（12-29）**：两项**保留**。理由就是上表——合计只占 0.6% 代码，删了省不到 1%，却会让对应格式的订阅静默变成 0 节点；与「删了没有任何影响」的第一档不是一类东西。后续若真要收面，优先级应放在 §4 的第 2、4 项（不可达的 pending 单飞、`redact` 正则门）。
+
+### 3.16 再筛一轮（12-29）：现在还剩下哪些「删了没什么影响」
+
+上一轮删掉 6 项后重新扫了一遍全仓（逐文件统计 + 每个符号的生产/测试引用计数）。先给两个**否定结论**，省得再猜：
+
+- **没有死代码了**：生产代码 524 个函数，生产引用为 0 的只有 2 个：一个是被 26 处测试调用的断言钩子（`resetTorExitListCache`），一个经函数值间接调用（`fetchProviderWithContext`）。
+- **没有没人读的配置键**：54 个 yaml 键全部至少有一个生产消费点（本轮删掉 5 个后为 50 个，其余口径不变）。
+
+所以剩下的「可删」不是死代码，而是**三类结构性冗余**：重复的实现路径、永远等于默认值的子开关、无使用数据的输入宽度。
+
+#### 一档：有证据、删了确实没影响
+
+| # | 项 | 现状与证据 | 成本 | 删了会怎样 |
+| --- | --- | --- | --- | --- |
+| 1 | `scripts/remote.py` + `test_remote.py` | Issue 回传通道的旧实现；`docs/arena-loop.md` 明确写「不创建 Issue，也不调用旧的 `scripts/remote.py`」，现在走 Check 回传 | **573 行**（370 + 203） | 少一条与 `arena_loop.py` 重复的 dispatch 客户端；CI 里的 Issue 回传步骤仍服务于手动 dispatch |
+| 2 | `speedtest.total_speed_limit_mib_s` | 默认 `0`（关）；§5 第 1 条写明「从未实测」；全仓没有任何地方设过非 0 | 生产 **43 处命中行**（`newSpeedLimitBucket` 整函数 30 行 + `takeTokensWithContext` + `proxyclient` 21 处接线）、校验 5 处、测试 4 处；**连带可移除第三方依赖 `juju/ratelimit`**（全仓唯一使用者，`go.mod` 少 1 行、`go.sum` 少 2 行） | 少一个旋钮、少一条 supply-chain。真要限速，用户侧在路由器/代理软件限更快更准 |
+| 3 | 4 个空别名：`openvpn` / `juicity` / `trusttunnel` / `socks4` | 只在 `nodekey.go` 的别名表里，**没有解析实现**（`convert.go` 无对应分支、`convert_extra.go` 不认，测试里也没有任何用例碰这 4 个 scheme）；唯一作用是让 `-validate` 认为「这是已知协议」 | 4 行 + 1 处测试列表 | 现在：校验通过 → 运行时必然「节点链接格式解析失败」。删后：校验直接报「未知协议」。**删了更准** |
+
+#### 二档：永远是默认值的子开关（config 面膨胀，删了默认行为不变）
+
+判定依据：这些布尔键在 `config.yaml`、CI、`scripts/`、文档里**从未出现过非默认值**（默认值见括号），生产引用只有 1~4 处。
+
+| # | 键（默认） | 折叠成什么 | 生产/测试引用 |
+| --- | --- | --- | --- |
+| 4 | `advanced.logs.capture_panic`(true) + `capture_node_error`(true) | 「`logs.enabled` 打开就全记」 | 7+4 / 9+3 |
+| 5 | `advanced.retry.retry_dead`(true) + `retry_zero_speed`(true) | 「`retry.enabled` 打开就按瞬态策略重测」 | 5+4 / 8+4 |
+| 6 | `output.show_unlock_region`(true) | 永远显示地区；想只看勾叉本来也用不上 | 3 / 5 |
+| 7 | `output.include_server_column`(false) + `include_ip_column`(false) | 两个纯排障列，默认不开 | 5+4 / 0+2 |
+| 8 | `speedtest.skip_if_dead`(true) | 死节点永远跳过 | 6 / 12 |
+| 9 | `advanced.progress_bar.use_color`(true) | 与 `-no-color` 重复一半 | 4 / 1 |
+| 10 | CLI `-no-preflight` / `-no-retry` | config 里已有 `network.preflight` / `advanced.retry.enabled`；README 未列这两个开关，仓库内自用 0 次 | 2 行 |
+
+这一档每项都只省几十行，收益是**少 11 个需要解释的键**；风险是「用户真有翻过来的场景」。要删就 4+5 一起删（最像内部实现细节），6~10 建议留。
+
+#### 三档：没有数据，先测再定（不建议盲删）
+
+| 项 | 规模 | 缺什么数据 |
+| --- | --- | --- |
+| `preflight` 预检 | 744 行 + 25 个测试 | 它改变 DNS 解析路径（把可达 IP 钉进 hosts）。**从未量化**：同一订阅开/关 preflight 的存活率与时延差。要么补测，要么删 |
+| `-validate -online` + `ProbeSubscription` | 57 + 17 行 | 与「直接跑一次 `-no-speed -no-unlock`」等价；docs 只在一处引用（provider 部分失败） |
+| 输入格式宽度 | SSR 59、SIP008 59、sing-box 47、Xray/协议表 64、WireGuard URI 93、括号 KV 181、HTML 兜底 20 行 | 每类都对应「订阅里混什么就得吃什么」，无使用率数据 → 与 QuanX/SSD 同理，**不盲删** |
+| `scripts/verify-matrix.sh` + `.yaml` | 96 + 12 行 | CI 未接线，纯手工回归；现网回归已由 `node-checker-run.yml` 承担。自用频率不明 |
+
+#### 我会怎么排
+
+1. 先做一档 1/2/3：**净删约 620 行 + 移除一个第三方依赖**，且第 3 项让校验更准。三者都不改变任何默认行为。
+2. 二档只做 4+5（折叠 4 个键为 2 个），其余保留。
+3. 三档先补 `preflight` 的开/关对照（需要真实订阅，沙箱里跑不了），有数再决定。
+
+结论：一档 3 项 + 二档 4/5 已按上表落地（见下节实测）；二档其余项与三档全部只列不动。
+
+#### 3.16.1 落地（12-29，`refactor`）：净删 990 行，真实订阅矩阵前后对照
+
+做了什么（三个提交 `ffa7579` / `0cf39e8` / `c77661f`）：
+
+| 项 | 结果 |
+| --- | --- |
+| 一档 1：`scripts/remote.py` + `test_remote.py` | 删除 573 行；Python 测试 65 → 49 |
+| 一档 2：`speedtest.total_speed_limit_mib_s` | 生产侧 43 处命中清零（`throttleState` / `SetThrottle*` / `BindThrottleContext` / `takeTokensWithContext` / `newSpeedLimitBucket` / `countingConn` 的取桶分支），`go.mod` −1 行、`go.sum` −2 行（`juju/ratelimit` 消失），校验与 YAML 键同步摘除 |
+| 一档 3：4 个空别名 | `nodekey.go` −4 行，校验从「通过但运行时解析失败」改为直接报未知协议 |
+| 二档 4/5：`logs.capture_*`、`retry.retry_*` | 4 个恒为 true 的子键折叠进 `logs.enabled` / `retry.enabled`，默认行为逐字不变（`debuglog.Options` 同步少一个字段） |
+
+Go 测试 502 → 497（删掉 5 个专门测限速桶/别名的用例），生产 19,251 → 19,059 行、32 个文件不变；`go build` / `vet` / `gofmt` / `-race` 全绿（run 53133766860、53133771354）。
+
+**真实订阅矩阵**（`scripts/verify-matrix.sh`，5 份订阅 / 169 行，Actions 上跑，`-no-speed`）：
+
+| 指标 | 改前 `b5d3fb5` | 改后 `ffa7579` | 改后复跑 `0cf39e8` |
+| --- | ---: | ---: | ---: |
+| 输出行数 | 169 | 169 | 169 |
+| 存活 / 不可达 | 92 / 77 | 90 / 79 | 90 / 79（表内合计 89） |
+| 重测行数 | 43 | 44 | 40 |
+| 失败分布 认证/早关/超时/DNS/其余 | 20·17·14·8·18 | 21·17·14·8·19 | 21·17·13·8·20 |
+| 协议并集 | 8 类 | 8 类 | 8 类 |
+| 预检耗时 | 53.4s | 34.8s | 23.8s |
+| 墙钟（含抓订阅） | 126s | 91s | 31s |
+
+怎么读这张表：
+
+- **没有回归，也没有可归因的提速**。改后两次（同一份代码，差异只有一行测试）自己就差了 `v2free` 1 行存活、总重测 4 行、墙钟 3 倍——这个量级大于改前→改后的差。存活 92 → 90 落在噪声带里（失败分类逐项差 0~1 行，认证失败是最好认的抖动项）。
+- **墙钟不能用来评价这次改动**：`total_speed_limit_mib_s` 默认 `0`，限速分支从未执行过；矩阵又用 `-no-speed`，两次跑都不进测速阶段。删它换来的是 `go.mod` 少一个依赖和 43 行不会再被读到的代码，**不是**速度。
+- 真正可验收的差异是「0 字节行为变化 + 一次真实全量跑通」：169 行、5 份 CSV、8 类协议、失败分类与诊断链路（169/169 份）全部与改前同构。
+
+
+---
+
 ## 4. 现在的清单（8 项，按方向分类）
 
 | # | 方向 | 改动 | 实测依据 | 预期 | 风险 |
@@ -494,13 +612,13 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 | 8 | ✅ **已落地** | `config.yaml`/`docs/config.md` 写清配对关系与窗口定义 | `timeout_sec=5` 时单源窗口只剩 1.25s，带宽中位 18→2.3 | 避免「配错后数值悄悄失真」 | — |
 | 9 | ✅ **已落地** | 测速「读满 1.5s 即停」 | 测速阶段 -13%、流量 -17%、墙钟 -9%，快节点数值 0.98 | 见 §3.8 | — |
 
-状态：1、3、5、6、7、8、9 已在本分支落地（含实测对照）；只剩 2（删 4 处不可达的 pending 单飞，约 100 行，需并发用例）和 4（`redact` 正则门，~40 行 + 差分测试）未动——两者与"更快更准更简洁"的主线无关，收益是可维护性，建议单独成 PR。
+状态：1、3、5、6、7、8、9 已在本分支落地（含实测对照）；§3.14 的清单另按「删了没影响」落地 6 项（见 §3.15）。只剩 2（删 4 处不可达的 pending 单飞，约 100 行，需并发用例）和 4（`redact` 正则门，~40 行 + 差分测试）未动——两者与"更快更准更简洁"的主线无关，收益是可维护性，建议单独成 PR。
 
 ---
 
 ## 5. 未覆盖 / 存疑（下一轮该测什么）
 
-1. **`total_speed_limit_mib_s`（全局限速）没测**：`streams>1` 已在 §3.9 测过（+7%~20%，机制见 §3.12），但限速令牌桶上的多流行为仍无数据。
+1. **`total_speed_limit_mib_s`（全局限速）没测**（§3.16 一档建议直接删）：`streams>1` 已在 §3.9 测过（+7%~20%，机制见 §3.12），但限速令牌桶上的多流行为仍无数据。
 2. ~~带宽绝对值的可信度未验证~~ **已补验（§3.12）**：独立实现的长窗口（6.5s）单流吞吐与工具读数中位比 0.98（p10~p90 0.55~1.13），不是爆发峰值。仍存疑的是：2 流长窗口在部分节点能翻倍（p90=1.93），说明这列给的是「单流能拿到的量」，不等于链路容量上限。
 3. **Windows 真实运行没测**：CI 的 Windows job 只跑 `exporter/validate/debuglog` 三个包的单测；`logs` 目录 ACL、控制台颜色、CSV 在 Excel 里的实际打开效果仍靠人肉验证。
 4. **govulncheck 12-28 的失败无法复现**：今天对同一提交重跑通过，可能是漏洞库或网络瞬时问题，不建议据此改依赖。

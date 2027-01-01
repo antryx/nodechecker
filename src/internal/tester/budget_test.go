@@ -157,8 +157,6 @@ func budgetTestConfig(target *httptest.Server) *config.Config {
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = true
 	cfg.Advanced.Retry.MaxAttempts = 2
-	cfg.Advanced.Retry.RetryDead = true
-	cfg.Advanced.Retry.RetryZeroSpeed = true
 	return cfg
 }
 

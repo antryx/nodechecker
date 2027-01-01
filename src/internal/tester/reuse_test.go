@@ -139,7 +139,7 @@ func TestRunAllWritesOneTracePerRow(t *testing.T) {
 	cfg.Unlock.Enabled = false
 	cfg.Advanced.Retry.Enabled = false
 
-	sink, err := debuglog.Init(debuglog.Options{Enabled: true, Dir: t.TempDir(), MaxLogLines: 20})
+	sink, err := debuglog.Init(debuglog.Options{Enabled: true, Dir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("debuglog.Init: %v", err)
 	}

@@ -6,7 +6,6 @@ package validate
 import (
 	"fmt"
 	"io"
-	"math"
 	"net/netip"
 	"net/url"
 	"os"
@@ -160,7 +159,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 		fmt.Sprintf("带宽测速：%s（每次尝试单地址预算 %d MB，换源与重测另计）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
 		fmt.Sprintf("失败自动重测：%s（最多 %d 次尝试）", onOff(cfg.Advanced.Retry.Enabled), max(cfg.Advanced.Retry.MaxAttempts, 1)),
 		fmt.Sprintf("诊断日志：%s（目录 %s）", onOff(cfg.Advanced.Logs.Enabled), cfg.Advanced.Logs.Dir),
-		fmt.Sprintf("详细诊断：%s（逐节点链路 / 内核日志）", onOff(cfg.Advanced.Debug)),
+		fmt.Sprintf("详细诊断：%s（逐节点链路 + 失败明细）", onOff(cfg.Advanced.Debug)),
 		"导出模式：始终按来源拆分为独立 CSV",
 	)
 	return res
@@ -185,7 +184,6 @@ func checkNormalizedNegativeValues(res *Result, raw, effective *config.Config) {
 		{"unlock.timeout_sec", raw.Unlock.TimeoutSec, effective.Unlock.TimeoutSec},
 		{"unlock.retries", raw.Unlock.Retries, effective.Unlock.Retries},
 		{"advanced.retry.max_attempts", raw.Advanced.Retry.MaxAttempts, effective.Advanced.Retry.MaxAttempts},
-		{"advanced.debug_log_max_per_node", raw.Advanced.DebugLogMaxPerNode, effective.Advanced.DebugLogMaxPerNode},
 	}
 	for _, v := range values {
 		if v.raw < 0 {
@@ -413,11 +411,6 @@ func checkLatency(res *Result, cfg *config.Config) {
 
 func checkSpeed(res *Result, cfg *config.Config) {
 	s := cfg.SpeedTest
-	if math.IsNaN(s.TotalSpeedLimitMiBS) || math.IsInf(s.TotalSpeedLimitMiBS, 0) ||
-		s.TotalSpeedLimitMiBS < 0 || s.TotalSpeedLimitMiBS > config.MaxTotalSpeedLimitMiBS {
-		res.add(LevelError, "speedtest.total_speed_limit_mib_s", "全局限速必须是有限的非负数值，且不得超出安全上限",
-			fmt.Sprintf("请设为 0（不限速）或不超过 %.0f MiB/s", config.MaxTotalSpeedLimitMiBS))
-	}
 	if !s.Enabled {
 		res.add(LevelInfo, "speedtest.enabled", "已关闭带宽测速，CSV 中「带宽」列将全部为 0.00", "试试 -no-speed 更快，但报表会失去带宽信息")
 		return
@@ -463,10 +456,6 @@ func checkSpeed(res *Result, cfg *config.Config) {
 	if nonEmptyURLs == 0 {
 		res.add(LevelError, "speedtest.download_url", "主测速地址与备用测速地址均为空", "填写至少一个可下载的 HTTP(S) 测速地址，或直接使用默认的 speed.cloudflare.com")
 	}
-	if s.TotalSpeedLimitMiBS > 0 {
-		res.add(LevelInfo, "speedtest.total_speed_limit_mib_s", fmt.Sprintf("已开启全局限速（%.1f MiB/s）", s.TotalSpeedLimitMiBS),
-			"限速会让所有节点的带宽读数偏低，只有在防止占满家宽时才需要开启")
-	}
 }
 
 func checkUnlock(res *Result, cfg *config.Config) {
@@ -491,7 +480,6 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		res.add(LevelError, "unlock.platforms", "未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看公开可用 ID）")
 	}
 	seen := map[string]int{}
-	coverageWarned := false
 	for i, pid := range platforms {
 		field := quotedIndexField("unlock.platforms", i)
 		trimmed := strings.TrimSpace(pid)
@@ -510,11 +498,7 @@ func checkUnlock(res *Result, cfg *config.Config) {
 		} else {
 			seen[def.ID] = i
 		}
-		if def.ID == "ip_coverage" && !coverageWarned {
-			res.add(LevelWarn, field, "核验覆盖未列入公开平台清单，当前已显式启用", "如只需诊断，可删除该项并用 -debug 查看 IP 情报源覆盖，不会增加额外请求")
-			coverageWarned = true
-		}
-		if def.Category == unlock.CategoryRisk && !def.Hidden {
+		if def.Category == unlock.CategoryRisk {
 			res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
 		}
 	}
@@ -590,12 +574,6 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 	a := cfg.Advanced
 
 	if a.Retry.Enabled {
-		if !a.Retry.RetryDead && !a.Retry.RetryZeroSpeed {
-			res.add(LevelWarn, "advanced.retry.enabled", "启用了重测但两个触发条件都关闭了，等于没开", "打开 retry_dead 或 retry_zero_speed")
-		}
-		if !a.Retry.RetryDead {
-			res.add(LevelInfo, "advanced.retry.retry_dead", "不会重测不可达节点", "机场入口偶尔抖动很常见，建议保持开启")
-		}
 	} else {
 		res.add(LevelInfo, "advanced.retry.enabled", "未启用失败自动重测，偶发抖动会被如实记为 0 分",
 			"开启后可以显著减少「明明能用却显示不通」的误判")
@@ -603,7 +581,7 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 
 	if a.Debug {
 		res.add(LevelInfo, "advanced.debug",
-			"详细诊断已开启：逐节点链路、失败明细与 Mihomo 内核日志都会落盘",
+			"详细诊断已开启：逐节点链路与失败明细都会落盘",
 			"等价于命令行 -debug；仅在排查问题时开启，日常跑测会明显变慢并占用磁盘，日志含节点名与来源，分享前请脱敏")
 	}
 
@@ -622,11 +600,6 @@ func checkAdvanced(res *Result, cfg *config.Config) {
 				res.add(LevelError, "advanced.logs.dir", "日志路径已存在且不是目录", "请选择一个目录")
 			} // 静态校验不创建目录；写权限以实际运行结果为准。
 		}
-	}
-
-	if a.DebugLogMaxPerNode > 2000 {
-		res.add(LevelWarn, "advanced.debug_log_max_per_node", fmt.Sprintf("单节点日志行数上限过大（%d）", a.DebugLogMaxPerNode),
-			"节点多时日志体积会很大，200~500 足够定位问题")
 	}
 }
 

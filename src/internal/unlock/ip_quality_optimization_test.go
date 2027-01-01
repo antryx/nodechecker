@@ -442,10 +442,8 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 		wantSub  string
 		wantAnon string
 		wantAbu  string
-		wantCov  string
 		wantPure string
 		wantScam string
-		wantASN  string
 	}{
 		{
 			name: "clean_ipv4_full_5_of_5",
@@ -459,8 +457,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				HasTorList: true, InTorList: false,
 			},
 			wantAttr: "原生", wantType: "住宅", wantSub: "正常",
-			wantAnon: "无", wantAbu: "无", wantCov: "5/5源",
-			wantPure: "0", wantScam: "0", wantASN: "AS3462 Chunghwa Telecom",
+			wantAnon: "无", wantAbu: "无", wantPure: "0", wantScam: "0",
 		},
 		{
 			name: "datacamp_limited_classified_as_hosting_not_unknown_or_reseller",
@@ -470,8 +467,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				HasIPInfo: true, FraudScore: -1,
 			},
 			wantAttr: "广播", wantType: "机房", wantSub: "正常",
-			wantAnon: "未核全", wantAbu: "未核全", wantCov: "0/5源",
-			wantPure: "", wantScam: "", wantASN: "AS212238 Datacamp Limited",
+			wantAnon: "未核全", wantAbu: "未核全", wantPure: "", wantScam: "",
 		},
 		{
 			name: "bogon_in_core_attribution_not_abuse",
@@ -479,8 +475,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				IP: "10.0.0.5", LandingCountry: "US", WHOISCountry: "US", FraudScore: -1,
 			},
 			wantAttr: "Bogon", wantType: "未知", wantSub: "未知",
-			wantAnon: "未核全", wantAbu: "未核全", wantCov: "0/5源",
-		},
+			wantAnon: "未核全", wantAbu: "未核全"},
 		{
 			name: "cdn_warp_sets_na_and_privacy_relay",
 			prof: IPProfile{
@@ -488,9 +483,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				ASN: 13335, ASOrg: "Cloudflare, Inc.", OrgName: "Cloudflare WARP", FraudScore: -1,
 			},
 			wantAttr: "不适用", wantType: "CDN", wantSub: "正常",
-			wantAnon: "隐私中继", wantAbu: "无", wantCov: "0/5源",
-			wantASN: "AS13335 Cloudflare, Inc.",
-		},
+			wantAnon: "隐私中继", wantAbu: "无"},
 		{
 			name: "public_dns_sets_na_and_exempt",
 			prof: IPProfile{
@@ -498,9 +491,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				ASN: 15169, ASOrg: "Google LLC", FraudScore: -1,
 			},
 			wantAttr: "不适用", wantType: "公共DNS", wantSub: "正常",
-			wantAnon: "无", wantAbu: "无", wantCov: "0/5源",
-			wantASN: "AS15169 Google LLC",
-		},
+			wantAnon: "无", wantAbu: "无"},
 		{
 			name: "ipv4_torlist_miss_plus_one_general_stays_partial",
 			prof: IPProfile{
@@ -510,8 +501,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				HasTorList: true, InTorList: false,
 			},
 			wantAttr: "原生", wantType: "机房", wantSub: "正常",
-			wantAnon: "未核全", wantAbu: "未核全", wantCov: "2/5源",
-			wantPure: "", wantScam: "0",
+			wantAnon: "未核全", wantAbu: "未核全", wantPure: "", wantScam: "0",
 		},
 		{
 			name: "ipv6_dynamic_denominator_3_two_general_clears",
@@ -522,8 +512,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				HasStopForumSpam: true, SFSAppears: false, SFSFrequency: 0,
 			},
 			wantAttr: "原生", wantType: "机房", wantSub: "正常",
-			wantAnon: "无", wantAbu: "无", wantCov: "2/3源",
-			wantPure: "", wantScam: "0",
+			wantAnon: "无", wantAbu: "无", wantPure: "", wantScam: "0",
 		},
 		{
 			name: "ipv6_single_general_stays_partial",
@@ -533,8 +522,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				HasScamalytics: true, ScamalyticsScore: 0,
 			},
 			wantAttr: "原生", wantType: "机房", wantSub: "正常",
-			wantAnon: "未核全", wantAbu: "未核全", wantCov: "1/3源",
-			wantPure: "", wantScam: "0",
+			wantAnon: "未核全", wantAbu: "未核全", wantPure: "", wantScam: "0",
 		},
 		{
 			name: "solo_scamalytics_90_only_single_source_high_score",
@@ -544,8 +532,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				HasScamalytics: true, ScamalyticsScore: 90,
 			},
 			wantAttr: "原生", wantType: "机房", wantSub: "正常",
-			wantAnon: "未核全", wantAbu: "单源高分", wantCov: "1/5源",
-			wantPure: "", wantScam: "90",
+			wantAnon: "未核全", wantAbu: "单源高分", wantPure: "", wantScam: "90",
 		},
 		{
 			name: "corroborated_scores_do_not_pollute_anonymity",
@@ -556,8 +543,7 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 				HasIPAPI: true, RawHosting: true,
 			},
 			wantAttr: "原生", wantType: "机房", wantSub: "正常",
-			wantAnon: "无", wantAbu: "高危滥用", wantCov: "2/5源",
-			wantPure: "80", wantScam: "55",
+			wantAnon: "无", wantAbu: "高危滥用", wantPure: "80", wantScam: "55",
 		},
 	}
 
@@ -578,7 +564,6 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 			check("网段特征", detectIPSubnet, tc.wantSub)
 			check("匿名属性", detectIPAnon, tc.wantAnon)
 			check("滥用信号", detectIPAbuse, tc.wantAbu)
-			check("核验覆盖", detectIPCoverage, tc.wantCov)
 			for _, score := range []struct{ source, want string }{{"ippure", tc.wantPure}, {"scamalytics", tc.wantScam}} {
 				for _, result := range []Result{detectIPAnon(ctx, env), detectIPAbuse(ctx, env)} {
 					marker := score.source + "(fraud="
@@ -591,7 +576,6 @@ func TestOrthogonalIPColumnsAndDiagnosticScores(t *testing.T) {
 					}
 				}
 			}
-			check("ASN/机构", detectIPASN, tc.wantASN)
 		})
 	}
 }
@@ -684,8 +668,8 @@ func TestParameterizedIPLookupURLsAndPrefixOverviewFallback(t *testing.T) {
 		if !pMiss.HasPrefixOverview || pMiss.ASN != 212238 || pMiss.PrimaryType != TypeHosting || poHits.Load() != 1 {
 			t.Fatalf("expected prefix-overview fallback to populate AS212238 机房, got p=%+v hits=%d", pMiss, poHits.Load())
 		}
-		if got := detectIPASN(context.Background(), &SharedEnv{ipProfileData: pMiss}); got.RawValue != "AS212238 CDNEXT Datacamp Limited" || got.Evidence != "ripestat_prefix_overview" {
-			t.Fatalf("ASN/机构 = %+v, want AS212238 CDNEXT Datacamp Limited with ripestat_prefix_overview evidence", got)
+		if pMiss.ASOrg != "CDNEXT Datacamp Limited" {
+			t.Fatalf("prefix-overview should keep holder name, got %q", pMiss.ASOrg)
 		}
 	})
 

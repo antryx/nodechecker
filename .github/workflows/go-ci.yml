@@ -216,7 +216,7 @@ jobs:
         run: go test ./internal/exporter ./internal/validate ./internal/debuglog -count=1
 
   # ---- 远程执行：把 Actions 当作沙箱外的计算环境 ----
-  # 旧 remote.py 模式仍可用 Issue；Arena 任务模式使用脱敏 Check，不创建 Issue。
+  # 手动 dispatch 的结果仍写进 Issue 留档；Arena 任务模式改用脱敏 Check，不创建 Issue。
   # 放在已注册的 go-ci.yml 里（分支上新建的 workflow 无法 dispatch）。
   remote:
     if: ${{ inputs.extra_command != '' || inputs.arena_report }}

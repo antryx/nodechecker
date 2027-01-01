@@ -64,8 +64,6 @@ output:
 advanced:
   retry:
     enabled: true
-    retry_dead: true
-    retry_zero_speed: true
     max_attempts: 2
   logs:
     enabled: false
@@ -117,12 +115,9 @@ output:
 advanced:
   retry:
     enabled: true
-    retry_dead: false
-    retry_zero_speed: false
   logs:
     enabled: true
     dir: "bad*dir"
-  debug_log_max_per_node: 5000
 `)
 	res := validateConfigFile(path)
 	if res.OK() {
@@ -147,9 +142,7 @@ advanced:
 		{`unlock.platforms["3"]`, LevelWarn},  // claude 重复
 		{"output.csv_file", LevelError},       // 非法字符
 		{"output.utf8_bom", LevelWarn},
-		{"advanced.retry.enabled", LevelWarn},
 		{"advanced.logs.dir", LevelError}, // Windows 非法字符
-		{"advanced.debug_log_max_per_node", LevelWarn},
 	}
 	for _, c := range checks {
 		is := findIssue(res.Issues, c.field)
@@ -414,34 +407,6 @@ func TestValidateUnknownIPCoverageSwitch(t *testing.T) {
 			}
 			if tc.name == "other typo remains unknown" && (res.OK() || !strings.Contains(findIssue(res.Issues, "config").Problem, "show_ip_coverag")) {
 				t.Fatalf("other typo must also remain an error: %v", res.Issues)
-			}
-		})
-	}
-}
-
-func TestValidateSpeedLimitCanonicalField(t *testing.T) {
-	for _, tc := range []struct {
-		name, yaml string
-		unknown    bool
-	}{
-		{"new field", "speedtest:\n  total_speed_limit_mib_s: 2.5\n", false},
-		{"old field", "speedtest:\n  total_speed_limit_mbps: 8\n", true},
-		{"both fields", "speedtest:\n  total_speed_limit_mbps: 8\n  total_speed_limit_mib_s: 3\n", true},
-		{"merged old field", "speedtest:\n  <<: &old {total_speed_limit_mbps: 8}\n", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			res := validateConfigFile(writeTemp(t, tc.yaml))
-			var unknown bool
-			for _, is := range res.Issues {
-				if is.Field == "config" && is.Level == LevelError && strings.Contains(is.Problem, "field total_speed_limit_mbps not found") {
-					unknown = true
-				}
-			}
-			if unknown != tc.unknown || (tc.unknown && res.OK()) {
-				t.Fatalf("unknown=%v want %v: %+v", unknown, tc.unknown, res.Issues)
-			}
-			if tc.name == "new field" && (findIssue(res.Issues, "speedtest.total_speed_limit_mib_s") == nil || !strings.Contains(findIssue(res.Issues, "speedtest.total_speed_limit_mib_s").Problem, "2.5 MiB/s")) {
-				t.Fatalf("new speed limit not reported in MiB/s: %+v", res.Issues)
 			}
 		})
 	}

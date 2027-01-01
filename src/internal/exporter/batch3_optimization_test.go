@@ -4,8 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 func TestBatch3CopyExclusivePreservesExistingFile(t *testing.T) {
@@ -32,26 +30,5 @@ func TestBatch3CopyExclusivePreservesExistingFile(t *testing.T) {
 	got, err = os.ReadFile(dst)
 	if err != nil || string(got) != "new-data" {
 		t.Fatalf("existing dst was modified: %q, %v", got, err)
-	}
-}
-
-func TestBatch3PlatformOptionalBlankMetadata(t *testing.T) {
-	want := map[string]bool{
-		"ip_asn":    true,
-		"ip_native": false,
-		"claude":    false,
-	}
-	for id, expected := range want {
-		p, ok := unlock.GetPlatform(id)
-		if !ok {
-			t.Errorf("platform %q not found by explicit ID", id)
-			continue
-		}
-		if p.OptionalBlank != expected {
-			t.Errorf("platform %q OptionalBlank = %v, want %v", id, p.OptionalBlank, expected)
-		}
-		if p.Hidden {
-			t.Errorf("public platform %q must not be hidden", id)
-		}
 	}
 }

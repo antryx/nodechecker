@@ -1832,7 +1832,7 @@ func parseSingleURIOrderPreserving(rawLink, scheme, source string) []NodeEntry {
 		}
 	}
 
-	// 2. 标准 Mihomo V2Ray/通用 URI 解析（支持 ss, vmess, vless, anytls, trojan, hysteria, hysteria2, tuic, wireguard, mierus, masque, trusttunnel 等）
+	// 2. 标准 Mihomo V2Ray/通用 URI 解析（支持 ss, vmess, vless, anytls, trojan, hysteria, hysteria2, tuic, wireguard, mierus, masque 等）
 	if stdNodes, err := convert.ConvertsV2Ray(fixedBytes); err == nil && len(stdNodes) > 0 {
 		if needsMihomoLinkPatchStr(fixed) {
 			patchMihomoNodesFromLinks(stdNodes, []string{fixed})

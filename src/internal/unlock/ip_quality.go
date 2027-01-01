@@ -234,20 +234,6 @@ func init() {
 		Category:   "Risk",
 		Detect:     detectIPAbuse,
 	})
-	Register(PlatformDef{
-		ID:         "ip_coverage",
-		ColumnName: "核验覆盖",
-		Category:   "Risk",
-		Hidden:     true, // 默认只在诊断中显示；如需 CSV 列可用正式 ID 显式启用。
-		Detect:     detectIPCoverage,
-	})
-	Register(PlatformDef{
-		ID:            "ip_asn",
-		ColumnName:    "ASN/机构",
-		Category:      "Risk",
-		OptionalBlank: true,
-		Detect:        detectIPASN,
-	})
 }
 
 // 公共递归 DNS 解析器 IP 集合（CleanIP 规范：单列为「公共 DNS」，不比较登记国、不判原生或广播）
@@ -2511,47 +2497,6 @@ func detectIPAbuse(ctx context.Context, env *SharedEnv) Result {
 			msg += ": " + ev
 		}
 		return Result{RawValue: "未核全", Reason: reason, Evidence: msg}
-	}
-}
-
-func detectIPCoverage(ctx context.Context, env *SharedEnv) Result {
-	prof := env.getOrFetchIPProfile(ctx)
-	if prof != nil && prof.SourceConflict {
-		return Result{RawValue: "-", Reason: "ip_source_conflict", Evidence: "IP 情报源报告不同出口，无法统计覆盖"}
-	}
-	if profileUnavailable(prof) {
-		return Result{RawValue: "-", Err: errIPIntelUnavailable}
-	}
-	valid, total, _ := riskCoverageCounts(prof)
-	ev := riskEvidence(prof)
-	return Result{RawValue: fmt.Sprintf("%d/%d源", valid, total), Evidence: ev}
-}
-
-func detectIPASN(ctx context.Context, env *SharedEnv) Result {
-	prof := env.getOrFetchIPProfile(ctx)
-	if prof == nil || prof.SourceConflict || prof.Attribution == "" || prof.Attribution == "-" {
-		return Result{RawValue: "", AllowEmpty: true}
-	}
-	org := strings.TrimSpace(prof.ASOrg)
-	if org == "" {
-		org = strings.TrimSpace(prof.ISPName)
-	}
-	if org == "" {
-		org = strings.TrimSpace(prof.OrgName)
-	}
-	var ev string
-	if prof.HasPrefixOverview {
-		ev = "ripestat_prefix_overview"
-	}
-	switch {
-	case prof.ASN > 0 && org != "":
-		return Result{RawValue: fmt.Sprintf("AS%d %s", prof.ASN, org), AllowEmpty: true, Evidence: ev}
-	case prof.ASN > 0:
-		return Result{RawValue: fmt.Sprintf("AS%d", prof.ASN), AllowEmpty: true, Evidence: ev}
-	case org != "":
-		return Result{RawValue: org, AllowEmpty: true, Evidence: ev}
-	default:
-		return Result{RawValue: "", AllowEmpty: true}
 	}
 }
 

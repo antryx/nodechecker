@@ -50,23 +50,18 @@ type Config struct {
 
 // AdvancedConfig 失败重测、诊断日志与进度条等高级选项
 type AdvancedConfig struct {
-	Retry               RetryConfig       `yaml:"retry"`                  // 失败节点自动重测
-	Logs                LogsConfig        `yaml:"logs"`                   // 诊断日志（崩溃堆栈 + 失败明细；键名与目录名统一为 logs）
-	ProgressBar         ProgressBarConfig `yaml:"progress_bar"`           // 实时进度条
-	DebugLogMaxPerNode  int               `yaml:"debug_log_max_per_node"` // 单个节点日志最多记录的内核日志行数
-	DebugKeepMihomoLogs bool              `yaml:"debug_keep_mihomo_logs"` // 是否保留（并写入日志）Mihomo 内核自身的日志
-	// Debug 是「详细诊断」总开关，等价于命令行的 -debug：开启后展开成
-	// logs.enabled + logs.capture_node_error + debug_keep_mihomo_logs，
-	// 即逐节点链路、内核日志、失败明细一次性打开。想要单项控制就别开它，直接写下面的键。
+	Retry       RetryConfig       `yaml:"retry"`        // 失败节点自动重测
+	Logs        LogsConfig        `yaml:"logs"`         // 诊断日志（崩溃堆栈 + 失败明细；键名与目录名统一为 logs）
+	ProgressBar ProgressBarConfig `yaml:"progress_bar"` // 实时进度条
+	// Debug 是「详细诊断」总开关，等价于命令行的 -debug：开启后展开成 logs.enabled，
+	// 即逐节点链路与失败明细一次性打开。只想留崩溃堆栈/失败明细就别开它，直接开 logs.enabled。
 	Debug bool `yaml:"debug"`
 }
 
 // RetryConfig 失败节点自动重测配置
 type RetryConfig struct {
-	Enabled        bool `yaml:"enabled"`          // 是否启用失败自动重测
-	RetryDead      bool `yaml:"retry_dead"`       // 握手失败的节点重测一次（多半是瞬时抖动）
-	RetryZeroSpeed bool `yaml:"retry_zero_speed"` // 延迟正常但带宽测成 0.00 的节点重测一次
-	MaxAttempts    int  `yaml:"max_attempts"`     // 单个节点总尝试次数上限（含首次，建议 2）
+	Enabled     bool `yaml:"enabled"`      // 是否启用失败自动重测
+	MaxAttempts int  `yaml:"max_attempts"` // 单个节点总尝试次数上限（含首次，建议 2）
 }
 
 // DefaultLogDir 是诊断日志的默认根目录名。
@@ -76,10 +71,8 @@ const DefaultLogDir = "logs"
 
 // LogsConfig 诊断日志配置（目录名与键名都叫 logs）
 type LogsConfig struct {
-	Enabled          bool   `yaml:"enabled"`            // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
-	Dir              string `yaml:"dir"`                // 日志目录（默认 logs，见 DefaultLogDir）
-	CapturePanic     bool   `yaml:"capture_panic"`      // 捕获未预期 panic 并写盘（便于反馈问题）
-	CaptureNodeError bool   `yaml:"capture_node_error"` // 记录失败节点的原因汇总到 failed-nodes.log
+	Enabled bool   `yaml:"enabled"` // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
+	Dir     string `yaml:"dir"`     // 日志根目录（默认 logs，见 DefaultLogDir）
 }
 
 // ProgressBarConfig 实时进度条配置
@@ -129,15 +122,13 @@ type LatencyConfig struct {
 
 // SpeedTestConfig 下载带宽测速配置
 type SpeedTestConfig struct {
-	Enabled             bool     `yaml:"enabled"`                 // 是否启用下载带宽测速
-	DownloadURL         string   `yaml:"download_url"`            // 主测速文件地址
-	FallbackURLs        []string `yaml:"fallback_urls"`           // 主测速地址不可达时的备用测速 CDN
-	DownloadMB          int      `yaml:"download_mb"`             // 单次尝试读满"预热+稳态窗口"所需字节的安全上限（MB）；正常节点读到窗口即停，远小于此值
-	TimeoutSec          int      `yaml:"timeout_sec"`             // 单节点测速超时时间（秒）
-	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 2：单条 TCP 流会被 cwnd/RTT 卡住，实测 2 流会让快节点读数高 7%~20%）
-	TotalSpeedLimitMiBS float64  `yaml:"total_speed_limit_mib_s"` // 全局总带宽限速（MiB/s，0 表示不限速）
-	SkipIfDead          bool     `yaml:"skip_if_dead"`            // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
-	RandomSpeedURL      bool     `yaml:"random_speed_url"`        // 为每个节点从 download_url + fallback_urls 池中随机选一个测速源，避免整批节点压同一 CDN（失败后仍按原回退链）
+	Enabled      bool     `yaml:"enabled"`       // 是否启用下载带宽测速
+	DownloadURL  string   `yaml:"download_url"`  // 主测速文件地址
+	FallbackURLs []string `yaml:"fallback_urls"` // 主测速地址不可达时的备用测速 CDN
+	DownloadMB   int      `yaml:"download_mb"`   // 单次尝试读满"预热+稳态窗口"所需字节的安全上限（MB）；正常节点读到窗口即停，远小于此值
+	TimeoutSec   int      `yaml:"timeout_sec"`   // 单节点测速超时时间（秒）
+	Streams      int      `yaml:"streams"`       // 单节点测速并发流数（默认 2：单条 TCP 流会被 cwnd/RTT 卡住，实测 2 流会让快节点读数高 7%~20%）
+	SkipIfDead   bool     `yaml:"skip_if_dead"`  // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
 }
 
 // UnlockConfig 媒体与 AI 解锁检测配置
@@ -199,15 +190,12 @@ func DefaultConfig() *Config {
 			DownloadURL: "https://speed.cloudflare.com/__down?bytes=20971520",
 			FallbackURLs: []string{
 				"https://cachefly.cachefly.net/100mb.test",
-				"https://ash-speed.hetzner.com/100MB.bin",
 				"https://proof.ovh.net/files/100Mb.dat",
 			},
-			DownloadMB:          20,
-			TimeoutSec:          10,
-			Streams:             2,
-			TotalSpeedLimitMiBS: 0,
-			RandomSpeedURL:      false,
-			SkipIfDead:          true,
+			DownloadMB: 20,
+			TimeoutSec: 10,
+			Streams:    2,
+			SkipIfDead: true,
 		},
 		Unlock: UnlockConfig{
 			Enabled:    true,
@@ -225,23 +213,17 @@ func DefaultConfig() *Config {
 		},
 		Advanced: AdvancedConfig{
 			Retry: RetryConfig{
-				Enabled:        true,
-				RetryDead:      true,
-				RetryZeroSpeed: true,
-				MaxAttempts:    2,
+				Enabled:     true,
+				MaxAttempts: 2,
 			},
 			Logs: LogsConfig{
-				Enabled:          false,
-				Dir:              DefaultLogDir,
-				CapturePanic:     true,
-				CaptureNodeError: true,
+				Enabled: false,
+				Dir:     DefaultLogDir,
 			},
 			ProgressBar: ProgressBarConfig{
 				Enabled:  true,
 				UseColor: true,
 			},
-			DebugLogMaxPerNode:  200,
-			DebugKeepMihomoLogs: false,
 		},
 		Output: OutputConfig{
 			CSVFile:             DefaultCSVFile,
@@ -273,10 +255,6 @@ const MaxSpeedStreams = 64
 // MaxLatencyTimeoutMS 是 latency.timeout_ms 换算为 time.Duration 前的安全上限。
 // 运行时也会夹紧，直接构造 Runner 的调用方不会把 MaxInt 回绕成负超时。
 const MaxLatencyTimeoutMS = int(math.MaxInt64 / int64(time.Millisecond))
-
-// MaxTotalSpeedLimitMiBS 保证 MiB/s → 字节/秒以及容量换算都不溢出 int64，
-// 同时留在 juju/ratelimit 可构造的有限速率范围内。
-const MaxTotalSpeedLimitMiBS = float64(math.MaxInt64/5) / (1024 * 1024)
 
 // LatencyTimeoutDuration 安全地把毫秒配置换算为 Duration。无效的超大值先
 // 夹紧到可表示的最大Duration；配置校验会同时报错，运行时不允许回绕。
@@ -405,22 +383,16 @@ func (c *Config) Normalize() {
 	if strings.TrimSpace(c.Advanced.Logs.Dir) == "" {
 		c.Advanced.Logs.Dir = DefaultLogDir
 	}
-	if c.Advanced.DebugLogMaxPerNode <= 0 {
-		c.Advanced.DebugLogMaxPerNode = 200
-	}
 	c.ApplyDebugBundle()
 }
 
-// ApplyDebugBundle 把 Advanced.Debug 展开成三个具体开关（幂等）。
+// ApplyDebugBundle 把 Advanced.Debug 展开成两个具体开关（幂等）。
 // 命令行 -debug 与配置文件 advanced.debug 走同一个展开点，避免两处各写一遍后漂移。
 func (c *Config) ApplyDebugBundle() {
 	if !c.Advanced.Debug {
 		return
 	}
 	c.Advanced.Logs.Enabled = true
-	c.Advanced.Logs.CapturePanic = true
-	c.Advanced.Logs.CaptureNodeError = true
-	c.Advanced.DebugKeepMihomoLogs = true
 }
 
 // IsWindowsReservedName 判断路径段或文件名主干是否为 Windows 保留设备名

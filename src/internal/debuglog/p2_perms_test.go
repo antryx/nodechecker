@@ -12,12 +12,7 @@ func TestP2DebugLogRestrictivePermissions(t *testing.T) {
 		t.Skip("POSIX permission bits are not enforced on Windows")
 	}
 	base := filepath.Join(t.TempDir(), "logs")
-	s, err := Init(Options{
-		Enabled:      true,
-		Dir:          base,
-		CapturePanic: true,
-		MaxLogLines:  10,
-	})
+	s, err := Init(Options{Enabled: true, Dir: base})
 	if err != nil {
 		t.Fatalf("Init failed: %v", err)
 	}
@@ -26,7 +21,6 @@ func TestP2DebugLogRestrictivePermissions(t *testing.T) {
 		Name:   "n1",
 		Type:   "ss",
 		Server: "example.com:443",
-		Kernel: []string{"line1"},
 	}); err != nil {
 		t.Fatalf("WriteNodeTrace failed: %v", err)
 	}

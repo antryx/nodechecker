@@ -14,7 +14,7 @@ func TestRemovedIPScoreValidation(t *testing.T) {
 		errors     int
 	}{
 		{"default", "unlock: {}\n", 7, 0},
-		{"explicit scores", "unlock:\n  platforms: [ip_native, ip_pure_score, ip_scam_score, ip_asn]\n", 2, 2},
+		{"explicit scores", "unlock:\n  platforms: [ip_native, ip_pure_score, ip_scam_score, ip_asn]\n", 1, 3},
 		{"old aliases", "unlock:\n  platforms: [pure_score, ippure_score, scam_score, scamalytics_score]\n", 0, 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,12 +48,6 @@ func TestRemovedIPScoreValidation(t *testing.T) {
 	}
 }
 
-func TestHiddenIPCoverageNotSuggested(t *testing.T) {
-	if got := suggestPlatform("ip_coverag"); strings.Contains(got, "ip_coverage") {
-		t.Fatalf("hidden ID leaked into suggestions: %s", got)
-	}
-}
-
 func TestActivePlatformCountDeduplicatesCanonicalIDs(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
@@ -68,18 +62,17 @@ func TestActivePlatformCountDeduplicatesCanonicalIDs(t *testing.T) {
 	}
 }
 
-func TestIPCoverageExplicitPlatformAffectsValidationCount(t *testing.T) {
+func TestActivePlatformCountIgnoresUnknownIDs(t *testing.T) {
 	for _, tc := range []struct {
-		name, yaml    string
-		count         int
-		hidden, empty bool
+		name, yaml string
+		count      int
+		empty      bool
 	}{
-		{"default", "unlock: {}\n", 7, false, false},
-		{"unknown switch alone", "unlock:\n  show_ip_coverage: true\n", 7, false, false},
-		{"unknown false does not suppress list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, ip_coverage]\n", 2, true, false},
-		{"explicit list", "unlock:\n  platforms: [ip_native, ip_coverage]\n", 2, true, false},
-		{"old aliases ignored", "unlock:\n  platforms: [ip_native, ip_cov, coverage, ip_coverage]\n", 2, true, false},
-		{"unknown switch cannot satisfy empty list", "unlock:\n  show_ip_coverage: true\n  platforms: []\n", 0, false, true},
+		{"default", "unlock: {}\n", 7, false},
+		{"unknown switch alone", "unlock:\n  show_ip_coverage: true\n", 7, false},
+		{"unknown key does not suppress list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, claude]\n", 2, false},
+		{"unknown platform ID not counted", "unlock:\n  platforms: [ip_native, ip_coverage]\n", 1, false},
+		{"unknown switch cannot satisfy empty list", "unlock:\n  show_ip_coverage: true\n  platforms: []\n", 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := config.LoadBytes([]byte(tc.yaml))
@@ -101,33 +94,14 @@ func TestIPCoverageExplicitPlatformAffectsValidationCount(t *testing.T) {
 			if (emptyIssue != nil) != tc.empty {
 				t.Fatalf("empty platform validation=%v, want %v: %v", emptyIssue, tc.empty, res.Issues)
 			}
-			hidden := 0
 			for _, issue := range res.Issues {
-				if issue.Level != LevelWarn {
-					continue
-				}
-				if issue.Field == "unlock.show_ip_coverage" {
+				if issue.Level == LevelWarn && issue.Field == "unlock.show_ip_coverage" {
 					t.Fatalf("unknown key must not receive a dedicated warning: %+v", issue)
 				}
-				if strings.HasPrefix(issue.Field, "unlock.platforms[") && strings.Contains(issue.Problem, "核验覆盖") {
-					hidden++
-					wantField := `unlock.platforms["1"]`
-					if tc.name == "old aliases ignored" {
-						wantField = `unlock.platforms["3"]`
-					}
-					if issue.Field != wantField {
-						t.Fatalf("hidden coverage warning must point to the explicit canonical ID %s: %+v", wantField, issue)
-					}
-				}
 			}
-			if (hidden == 1) != tc.hidden || hidden > 1 {
-				t.Fatalf("hidden warnings=%d, want %v: %v", hidden, tc.hidden, res.Issues)
-			}
-			if tc.name == "old aliases ignored" {
-				for _, field := range []string{`unlock.platforms["1"]`, `unlock.platforms["2"]`} {
-					if is := findIssue(res.Issues, field); is == nil || is.Level != LevelError || !strings.Contains(is.Problem, "未知平台 ID") {
-						t.Fatalf("old alias should be a platform error: %+v", res.Issues)
-					}
+			if tc.name == "unknown platform ID not counted" {
+				if is := findIssue(res.Issues, `unlock.platforms["1"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Problem, "未知平台 ID") {
+					t.Fatalf("removed ID should be reported as unknown platform: %+v", res.Issues)
 				}
 			}
 		})
