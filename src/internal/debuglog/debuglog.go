@@ -353,7 +353,7 @@ func (s *Sink) Close(summary Summary) error {
 	}
 	lines = append(lines,
 		"- `failed-nodes.log`：失败节点明细（含逐阶段错误原因）",
-		"- `node-traces/`：每个节点的执行链路（启用诊断日志时生成）；其中 kernel_logs 是进程级日志，可能混入其他节点。",
+		"- `node-traces/`：每个节点的执行链路（启用诊断日志时生成），含各阶段耗时与各平台诊断证据。",
 		"- `panic.txt`：仅在程序崩溃时生成",
 	)
 	// 程序级摘要目录里提示「各来源在哪儿」，避免用户在 _runs/ 里找不到某个订阅的链路。
