@@ -114,7 +114,7 @@ type NetworkConfig struct {
 
 // LatencyConfig TTFB 延迟检测配置
 type LatencyConfig struct {
-	Enabled bool   `yaml:"enabled"` // 是否启用崩溃日志（panic 堆栈 + 异常节点明细落盘）
+	Enabled          bool   `yaml:"enabled"`            // 是否启用 TTFB 检测
 	ProbeURL         string `yaml:"probe_url"`          // 探测地址；冷启动测一次 TTFB（隧道建立 + TLS + 首字节）
 	FallbackProbeURL string `yaml:"fallback_probe_url"` // 主探测地址不可达时的备用探测地址
 	TimeoutMS        int    `yaml:"timeout_ms"`         // 单次探测超时时间（毫秒）
@@ -122,13 +122,13 @@ type LatencyConfig struct {
 
 // SpeedTestConfig 下载带宽测速配置
 type SpeedTestConfig struct {
-	Enabled             bool     `yaml:"enabled"`                 // 是否启用下载带宽测速
-	DownloadURL         string   `yaml:"download_url"`            // 主测速文件地址
-	FallbackURLs        []string `yaml:"fallback_urls"`           // 主测速地址不可达时的备用测速 CDN
-	DownloadMB          int      `yaml:"download_mb"`             // 单次尝试读满"预热+稳态窗口"所需字节的安全上限（MB）；正常节点读到窗口即停，远小于此值
-	TimeoutSec          int      `yaml:"timeout_sec"`             // 单节点测速超时时间（秒）
-	Streams             int      `yaml:"streams"`                 // 单节点测速并发流数（默认 2：单条 TCP 流会被 cwnd/RTT 卡住，实测 2 流会让快节点读数高 7%~20%）
-	SkipIfDead          bool     `yaml:"skip_if_dead"`            // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
+	Enabled      bool     `yaml:"enabled"`       // 是否启用下载带宽测速
+	DownloadURL  string   `yaml:"download_url"`  // 主测速文件地址
+	FallbackURLs []string `yaml:"fallback_urls"` // 主测速地址不可达时的备用测速 CDN
+	DownloadMB   int      `yaml:"download_mb"`   // 单次尝试读满"预热+稳态窗口"所需字节的安全上限（MB）；正常节点读到窗口即停，远小于此值
+	TimeoutSec   int      `yaml:"timeout_sec"`   // 单节点测速超时时间（秒）
+	Streams      int      `yaml:"streams"`       // 单节点测速并发流数（默认 2：单条 TCP 流会被 cwnd/RTT 卡住，实测 2 流会让快节点读数高 7%~20%）
+	SkipIfDead   bool     `yaml:"skip_if_dead"`  // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
 }
 
 // UnlockConfig 媒体与 AI 解锁检测配置
@@ -192,10 +192,10 @@ func DefaultConfig() *Config {
 				"https://cachefly.cachefly.net/100mb.test",
 				"https://proof.ovh.net/files/100Mb.dat",
 			},
-			DownloadMB:          20,
-			TimeoutSec:          10,
-			Streams:             2,
-			SkipIfDead:          true,
+			DownloadMB: 20,
+			TimeoutSec: 10,
+			Streams:    2,
+			SkipIfDead: true,
 		},
 		Unlock: UnlockConfig{
 			Enabled:    true,
@@ -213,12 +213,12 @@ func DefaultConfig() *Config {
 		},
 		Advanced: AdvancedConfig{
 			Retry: RetryConfig{
-				Enabled:        true,
-				MaxAttempts:    2,
+				Enabled:     true,
+				MaxAttempts: 2,
 			},
 			Logs: LogsConfig{
-				Enabled:          false,
-				Dir:              DefaultLogDir,
+				Enabled: false,
+				Dir:     DefaultLogDir,
 			},
 			ProgressBar: ProgressBarConfig{
 				Enabled:  true,

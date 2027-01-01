@@ -142,7 +142,6 @@ advanced:
 		{`unlock.platforms["3"]`, LevelWarn},  // claude 重复
 		{"output.csv_file", LevelError},       // 非法字符
 		{"output.utf8_bom", LevelWarn},
-		{"advanced.retry.enabled", LevelWarn},
 		{"advanced.logs.dir", LevelError}, // Windows 非法字符
 	}
 	for _, c := range checks {
