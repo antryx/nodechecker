@@ -10,4 +10,3 @@ func resetTorExitListCache() {
 	torExitCache.expiresAt = time.Time{}
 	torExitCache.mu.Unlock()
 }
-
