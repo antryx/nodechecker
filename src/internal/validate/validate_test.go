@@ -484,3 +484,23 @@ func TestDeprecatedDebugAndProgressKeysAreAcceptedWithWarning(t *testing.T) {
 		t.Fatalf("missing deprecation warnings: %v", warned)
 	}
 }
+
+// 已删除的 network.skip_geo：旧配置必须仍能解析，但值被忽略并给出提示。
+func TestDeprecatedSkipGeoKeyWarns(t *testing.T) {
+	p := writeTemp(t, "network:\n  skip_geo: true\n")
+	r := validateConfigFile(p)
+	for _, i := range r.Issues {
+		if strings.Contains(i.Problem, "拼写错误") {
+			t.Fatalf("legacy key rejected as unknown: %+v", i)
+		}
+	}
+	for _, i := range r.Issues {
+		if i.Field == "network.skip_geo" {
+			if i.Level != LevelWarn {
+				t.Fatalf("legacy key should be a warning, got %+v", i)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing deprecation warning for network.skip_geo: %+v", r.Issues)
+}

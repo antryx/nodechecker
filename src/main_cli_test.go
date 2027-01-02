@@ -110,34 +110,6 @@ func TestCLIOutputNestedTemplate(t *testing.T) {
 	}
 }
 
-func TestPlatformCatalogHidesOptInIPColumn(t *testing.T) {
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdout = w
-	defer func() { os.Stdout = old }()
-	printPlatformCatalog()
-	_ = w.Close()
-	out, err := io.ReadAll(r)
-	_ = r.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(out)
-	for _, hidden := range []string{"ip_coverage", "核验覆盖", "ip_pure_score", "IPPure分", "ip_scam_score", "Scam分"} {
-		if strings.Contains(text, hidden) {
-			t.Fatalf("hidden or removed column %q leaked into public platform catalog: %s", hidden, text)
-		}
-	}
-	for _, public := range []string{"ip_abuse", "ip_subnet", "ip_anon"} {
-		if !strings.Contains(text, public) {
-			t.Fatalf("public platform %q missing from catalog: %s", public, text)
-		}
-	}
-}
-
 func TestCLIPlatformOverrideKeepsInputForValidation(t *testing.T) {
 	cfg := config.DefaultConfig()
 	applyCLIOverrides(cfg, cliOverrides{platforms: "ip_usage,ip_subnet", nodeTimeout: -1})

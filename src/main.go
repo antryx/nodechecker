@@ -81,7 +81,6 @@ func main() {
 		noSpeed        bool
 		noUnlock       bool
 		noGeo          bool
-		listPlatforms  bool
 		showVersion    bool
 		validateOnly   bool
 		validateOnline bool
@@ -102,7 +101,6 @@ func main() {
 	flag.BoolVar(&noSpeed, "no-speed", false, "跳过下载带宽测速（仅测 TTFB 与 IP 情报）")
 	flag.BoolVar(&noUnlock, "no-unlock", false, "跳过 ip_* 风险情报检测（基础落地 IP/地区仍测）")
 	flag.BoolVar(&noGeo, "no-geo", false, "跳过基础落地 IP/地区探测（不关闭 ip_* 风险情报；可与 -no-unlock 同用）")
-	flag.BoolVar(&listPlatforms, "list-platforms", false, "列出公开内置 IP 情报检测器 ID 与对应 CSV 列名")
 	flag.BoolVar(&validateOnly, "validate", false, "仅校验配置文件并打印问题清单，不发起任何检测（推荐先跑一次）")
 	flag.BoolVar(&validateOnline, "online", false, "配合 -validate 使用：实际拉取每个订阅并报告 HTTP 状态与可解析节点数（默认只做静态检查，不联网）")
 	flag.BoolVar(&debugMode, "debug", false, "详细诊断模式：逐个节点记录完整执行链路到日志目录（各阶段耗时 + 各平台诊断证据）")
@@ -110,17 +108,12 @@ func main() {
 	flag.BoolVar(&noColor, "no-color", false, "关闭彩色输出（老版本 Windows 控制台或日志重定向时使用）")
 	flag.BoolVar(&noRetry, "no-retry", false, "关闭失败节点自动重测")
 	flag.BoolVar(&noPreflight, "no-preflight", false, "跳过服务器域名可达性预检（默认最多探测每个域名的 16 个采样 IP，符合条件时固定可达 IP；也可在 config 的 network.preflight 关闭）")
-	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的 IP 情报检测器，多个 ID 用英文逗号分隔（覆盖 unlock.platforms；可用 -list-platforms 查看公开 ID）")
+	flag.StringVar(&cliPlatforms, "platforms", "", "只启用指定的 IP 情报检测器，多个 ID 用英文逗号分隔（仅本次运行覆盖 config 的 unlock.platforms；公开 ID 见 config.yaml）")
 	flag.BoolVar(&showVersion, "version", false, "显示程序版本信息")
 	flag.Parse()
 
 	if showVersion {
 		fmt.Printf("node-checker %s\n", AppVersion)
-		return
-	}
-
-	if listPlatforms {
-		printPlatformCatalog()
 		return
 	}
 
@@ -234,7 +227,7 @@ func main() {
 	if cfg.Unlock.Enabled {
 		for _, pid := range cfg.Unlock.Platforms {
 			if _, ok := unlock.GetPlatform(pid); !ok {
-				fmt.Fprintf(os.Stderr, "[警告] 未知检测器 ID %q（可通过 -list-platforms 查看公开内置 ID，或先运行 -validate）\n", pid)
+				fmt.Fprintf(os.Stderr, "[警告] 未知检测器 ID %q（公开 ID 见 config.yaml 的 unlock.platforms 注释，或先运行 -validate）\n", pid)
 			}
 		}
 	}

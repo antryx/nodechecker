@@ -159,7 +159,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		geoStart := time.Now()
 		var country string
 		if r.cfg.Network.SkipGeo {
-			addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, false, "已跳过（network.skip_geo / -no-geo）")
+			addStage(tr, "阶段2 落地 IP / 地区识别", geoStart, false, "已跳过（-no-geo）")
 		} else {
 			geoCtx, cancelGeo := budget.context(ctx)
 			ip, cc := r.detectLandingGeo(geoCtx, pClient)

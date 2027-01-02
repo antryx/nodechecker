@@ -51,7 +51,6 @@
 | `.\node-checker-windows-amd64.exe -c config.yaml -no-speed` | 不测下载速度（更快，省流量） |
 | `.\node-checker-windows-amd64.exe -c config.yaml -no-unlock` | 关闭全部 `ip_*` 情报列；仍探测基础落地 IP/地区 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -no-geo` | 跳过基础落地 IP/地区探测；不关闭 `ip_*` 情报 |
-| `.\node-checker-windows-amd64.exe -list-platforms` | 查看公开检测项 ID |
 | `.\node-checker-windows-amd64.exe -c config.yaml -platforms ip_native,ip_usage` | 只测指定的几个情报列 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -n 20` | 并发数改为 20 |
 | `.\node-checker-windows-amd64.exe -c config.yaml -debug` | 开启详细日志（保存到 `logs\`） |

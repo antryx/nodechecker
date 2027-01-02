@@ -154,7 +154,7 @@ func settleUncertainReason(res *Result, attemptExpired bool) {
 type PlatformDef struct {
 	ID         string
 	ColumnName string
-	// Category 为 -list-platforms 的「所属分类」；当前只剩 IP 情报/Risk 一类。
+	// Category 为所属分类；当前只剩 IP 情报/Risk 一类。
 	Category string
 	Detect   func(ctx context.Context, env *SharedEnv) Result
 }
@@ -206,17 +206,6 @@ func ActivePlatformIDs(enabled bool, platforms []string) []string {
 		return nil
 	}
 	return platforms
-}
-
-// AllPlatformDefs 返回所有公开内置平台详情（用于 -list-platforms 展示）。
-func AllPlatformDefs() []PlatformDef {
-	registryMu.RLock()
-	defer registryMu.RUnlock()
-	out := make([]PlatformDef, 0, len(registryOrder))
-	for _, id := range registryOrder {
-		out = append(out, registryMap[id])
-	}
-	return out
 }
 
 // SharedEnv 单节点内多个检测项共享的上下文：同一份出口 IP 画像只抓一次，5 个 ip_* 列共用。

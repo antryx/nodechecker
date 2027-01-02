@@ -10,7 +10,6 @@ import (
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/parser"
 	"github.com/antryx/nodechecker/internal/redact"
-	"github.com/antryx/nodechecker/internal/unlock"
 )
 
 // probeSubscriptionsOnline 实拉每个订阅，报告 HTTP 状态、体积与可解析节点数（-validate -online）。
@@ -114,17 +113,6 @@ func exeName() string {
 		return filepath.Base(exe)
 	}
 	return "node-checker-windows-amd64.exe" // 与发布包内文件名一致
-}
-
-func printPlatformCatalog() {
-	defs := unlock.AllPlatformDefs()
-	fmt.Printf("公开内置 IP 情报检测器共 %d 项，每项对应 CSV 一列。\n全部公开 ID 可在 config.yaml 的 unlock.platforms 中自由增删排序：\n\n",
-		len(defs))
-	fmt.Printf("%-18s %-14s %-12s\n", "配置 ID", "CSV 表头列名", "所属分类")
-	fmt.Println(strings.Repeat("-", 48))
-	for _, d := range defs {
-		fmt.Printf("%-18s %-14s %-12s\n", d.ID, d.ColumnName, d.Category)
-	}
 }
 
 func truncateConsoleName(s string, maxWidth int) string {

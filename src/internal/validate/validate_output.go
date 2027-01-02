@@ -31,7 +31,7 @@ func checkUnlock(res *Result, cfg *config.Config) {
 	}
 	platforms := u.Platforms
 	if len(platforms) == 0 {
-		res.add(LevelError, "unlock.platforms", "未列出任何平台 ID", "至少填写一个平台 ID（用 -list-platforms 查看公开可用 ID）")
+		res.add(LevelError, "unlock.platforms", "未列出任何平台 ID", "至少填写一个平台 ID（公开可用 ID 见 config.yaml 的 unlock.platforms）")
 	}
 	seen := map[string]int{}
 	for i, pid := range platforms {

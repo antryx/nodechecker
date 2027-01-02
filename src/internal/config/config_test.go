@@ -90,17 +90,16 @@ func TestMihomoVersionMatchesGoMod(t *testing.T) {
 }
 
 func TestNetworkSkipGeoConfig(t *testing.T) {
-	if DefaultConfig().Network.SkipGeo {
-		t.Fatal("basic geo must be enabled by default")
+	d := DefaultConfig().Network
+	if d.SkipGeo || d.LegacySkipGeo != nil {
+		t.Fatal("basic geo must be enabled by default and skip_geo must not be a config key")
 	}
-	for _, tc := range []struct {
-		content string
-		want    bool
-	}{{"network:\n  skip_geo: true\n", true}, {"network:\n  skip_geo: false\n", false}, {"network: {}\n", false}} {
-		cfg, err := LoadBytes([]byte(tc.content))
-		if err != nil || cfg.Network.SkipGeo != tc.want {
-			t.Fatalf("%q: skip_geo=%v err=%v", tc.content, cfg.Network.SkipGeo, err)
-		}
+	cfg, err := LoadBytes([]byte("network:\n  skip_geo: true\n"))
+	if err != nil {
+		t.Fatalf("legacy skip_geo must still parse: %v", err)
+	}
+	if cfg.Network.SkipGeo || cfg.Network.LegacySkipGeo == nil || !*cfg.Network.LegacySkipGeo {
+		t.Fatalf("legacy skip_geo must be recorded but ignored: skip=%v legacy=%v", cfg.Network.SkipGeo, cfg.Network.LegacySkipGeo)
 	}
 }
 

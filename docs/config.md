@@ -21,7 +21,7 @@
 - 配了 `inputs.sub_proxy` 时，先在本地解析并校验，再把**校验过的 IP** 交给代理 CONNECT（保留 Host 与 TLS SNI），每个请求（含重定向）都重新校验。
 - `inputs.allow_private_hosts: true` 关闭上述拦截，两种场景才需要：订阅放在局域网设备上；或希望由代理自己解析订阅域名。
 - `expand_providers` 展开的 provider 一律只走公网且不支持前置代理；混合 Clash `proxies`、provider 与裸分享链接按文档顺序保留。单个 provider 失败会警告，但不丢弃其他有效节点；`-validate -online` 将其标为部分失败并返回非零退出码。
-- 基础落地 IP/地区默认开启，可用 `network.skip_geo: true` 或 `-no-geo` 关闭；它不关闭 `ip_*` 风险情报。`-no-unlock` 关闭全部 `ip_*` 情报列，但不关闭基础落地探测。若关闭延迟且 `speedtest.skip_if_dead: true`，即使跳过基础落地，也可能使用配置的探测地址确认连通。
+- 基础落地 IP/地区默认开启，可用 `-no-geo` 关闭；它不关闭 `ip_*` 风险情报。`-no-unlock` 关闭全部 `ip_*` 情报列，但不关闭基础落地探测。若关闭延迟且 `speedtest.skip_if_dead: true`，即使跳过基础落地，也可能使用配置的探测地址确认连通。
 - **ECH**：`domain+DoH` / 纯 DoH resolver 在当前 Mihomo v1.19.35 中不可表达，会保留该节点槽位并标为 `Unsupported format` 解析失败，不会静默回退到系统 DNS；静态 Base64 ECH ConfigList 仍可使用。
 
 ---
@@ -71,7 +71,7 @@ v1.26.0 起不再有媒体 / AI 平台解锁检测（ChatGPT、Claude 等列已�
 
 | 用途 | 地址 | 关闭方式 |
 |---|---|---|
-| 基础落地 IP / 地区 | `cp.cloudflare.com/cdn-cgi/trace`、`api.ip.sb/geoip`、`ipwho.is` | `-no-geo` 或 `network.skip_geo: true` |
+| 基础落地 IP / 地区 | `cp.cloudflare.com/cdn-cgi/trace`、`api.ip.sb/geoip`、`ipwho.is` | `-no-geo` |
 | 风险情报 `ip_*` | `ip-api.com`（**免费端点仅明文 HTTP**）、`ipinfo.io`（HTTPS）、`my.ippure.com`、`scamalytics.com`、`api.stopforumspam.org`、`check.torproject.org`（Tor Exit List）、`stat.ripe.net`（RIPEstat） | `-no-unlock`，或从 `platforms` 移除全部 `ip_*` 项；`unlock.ip_api_url: "off"` 只关 ip-api 明文源 |
 | 下载测速 | `speed.cloudflare.com`、`cachefly.cachefly.net`、`proof.ovh.net`（回退顺序见 §2） | `-no-speed` |
 | 延迟探测 | `cp.cloudflare.com/generate_204`、`www.gstatic.com/generate_204` | 不可单独关闭，用于判定连通性 |

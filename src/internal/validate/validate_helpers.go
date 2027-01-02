@@ -31,13 +31,13 @@ func suggestPlatform(input string) string {
 		"ip": "ip_usage", "ipcategory": "ip_usage",
 	}
 	if v, ok := shortForms[lower]; ok {
-		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看公开 ID 与列名）", v)
+		return fmt.Sprintf("是不是想写 %q？（公开 ID 见 config.yaml 的 unlock.platforms）", v)
 	}
 	best := ""
 	bestDistance := 1 << 30
 	for _, id := range unlock.AllPlatformIDs() {
 		if len(lower) >= 3 && strings.Contains(id, lower) {
-			return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看公开 ID 与列名）", id)
+			return fmt.Sprintf("是不是想写 %q？（公开 ID 见 config.yaml 的 unlock.platforms）", id)
 		}
 		d := levenshtein(lower, id)
 		if d < bestDistance {
@@ -46,10 +46,10 @@ func suggestPlatform(input string) string {
 		}
 	}
 	if best != "" && bestDistance <= 3 {
-		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看公开 ID 与列名）", best)
+		return fmt.Sprintf("是不是想写 %q？（公开 ID 见 config.yaml 的 unlock.platforms）", best)
 	}
 
-	return "可用 -list-platforms 查看公开内置平台 ID 与对应 CSV 列名"
+	return "公开内置平台 ID 见 config.yaml 的 unlock.platforms"
 }
 
 // quotedIndexField 生成形如 unlock.platforms["3"] 的字段名：

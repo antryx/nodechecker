@@ -168,6 +168,10 @@ func checkInputs(res *Result, cfg *config.Config) {
 
 func checkNetwork(res *Result, cfg *config.Config) {
 	n := cfg.Network
+	// 已删除的配置键：旧配置仍可解析，但值被忽略。
+	if n.LegacySkipGeo != nil {
+		res.add(LevelWarn, "network.skip_geo", "该配置项已删除，此值被忽略", "跳过基础落地 IP/地区探测请用命令行 -no-geo")
+	}
 	if n.Concurrent > 64 {
 		res.add(LevelWarn, "network.concurrent", fmt.Sprintf("节点并发数偏大（%d）", n.Concurrent),
 			"家庭宽带建议 8~16；过高会导致握手互相抢占，所有节点延迟一起变差")

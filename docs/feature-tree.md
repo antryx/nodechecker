@@ -121,7 +121,7 @@ node-checker
 
 ---
 
-## 3. 检测器清单（`-list-platforms` 输出 5 项，全部公开）
+## 3. 检测器清单（5 项，全部公开；ID 见 config.yaml 的 unlock.platforms）
 
 | 配置 ID | CSV 列名 | 分类 | 判定依据（简） |
 | --- | --- | --- | --- |
@@ -175,7 +175,7 @@ advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
 | 输出 | `-o` CSV 路径（支持 `{source}` `{time}`） |
 | 规模 | `-n` 节点并发、`-node-timeout` 单节点预算 |
 | 阶段开关 | `-no-speed` `-no-unlock` `-no-geo` `-no-preflight` `-no-retry` |
-| 平台 | `-platforms` 覆盖列表、`-list-platforms` 列目录 |
+| 平台 | `-platforms` 覆盖列表（仅本次运行） |
 | 校验 | `-validate`（+ `-online`） |
 | 可观测性 | `-debug` `-no-progress` `-no-color` |
 | 其他 | `-version` |
@@ -200,7 +200,7 @@ advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
 | 消失的分支 | 留下的痕迹 |
 | --- | --- |
 | Mihomo 内核日志采集（`kernellog` 整包 + `tester` 采集链 + `debug_log_max_per_node` / `debug_keep_mihomo_logs`） | `NodeTrace` 只剩 stages + 平台逐项证据；README/env.txt 文案同步 |
-| `ip_coverage` 隐藏检测器 + `PlatformDef.Hidden` | 「隐藏项」概念消失：7 项全部公开，`-list-platforms` 即全集 |
+| `ip_coverage` 隐藏检测器 + `PlatformDef.Hidden` | 「隐藏项」概念消失：7 项全部公开，config.yaml 注释清单即全集 |
 | `ip_asn` 可选列 + `OptionalBlank` / `Result.AllowEmpty` | CSV 空单元格分支归一为 `-`；ASN 仍在 `ip_usage` / `ip_native` 内部使用 |
 | `random_speed_url` | `speedTestURLOrder(cfg)` 单参，回退链语义唯一 |
 | hetzner 备用测速源 | 回退链只剩 cachefly + proof.ovh |
