@@ -484,4 +484,3 @@ func TestDeprecatedDebugAndProgressKeysAreAcceptedWithWarning(t *testing.T) {
 		t.Fatalf("missing deprecation warnings: %v", warned)
 	}
 }
-
