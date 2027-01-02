@@ -145,8 +145,10 @@ jobs:
               unlock = data.get("unlock", [])
               if not isinstance(unlock, list):
                   return None
-              fields = ("platform", "outcome", "reason", "evidence", "region_source",
-                        "region", "page_region", "note", "error")
+              # 只有这些字符串字段参与结构校验（elapsed_ms 是数字，另有校验）；
+              # region / region_source / page_region 随 v1.26.0 删媒体/AI 解锁一起移除。
+              fields = ("platform", "column", "status", "outcome", "reason", "evidence",
+                        "note", "error")
               if any(not isinstance(item, dict) or
                      any(not isinstance(item.get(field, ""), str) for field in fields)
                      for item in unlock):

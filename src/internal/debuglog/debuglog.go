@@ -402,9 +402,9 @@ type NodeTrace struct {
 	Stages   []Stage           `json:"stages"`
 	Unlock   []UnlockTraceLine `json:"unlock,omitempty"`
 
-	// LandingCountry 是落地 IP 识别出的 ISO-2 国家码，用于把平台页面自报
-	// 地区（page_region）与落地地区对照，判断「页面地区异常」是出口 IP
-	// 定位问题还是检测器解析问题。单独成组以保持上方字段的既有对齐。
+	// LandingCountry 是落地 IP 识别出的 ISO-2 国家码，用于和 CSV 的「地区」列
+	// 对照，判断地区识别异常是出口 IP 定位问题还是解析问题。单独成组以保持
+	// 上方字段的既有对齐。
 	LandingCountry string `json:"landing_country,omitempty"`
 	// LandingIP 是该节点测得的实际出口 IP，便于诊断日志与 CSV 按出口精确对账。
 	LandingIP string `json:"landing_ip,omitempty"`

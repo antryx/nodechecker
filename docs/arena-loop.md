@@ -38,7 +38,7 @@ python3 scripts/arena_loop.py verify
 python3 scripts/arena_loop.py task \
   --problem "复现：CSV 仍输出旧评分列" \
   --command "go test ./internal/exporter -run TestCSVRemovedScoreColumnsCannotBeExported -count=1" \
-  --expected "旧评分列不出现，默认 CSV 仍为 16 列"
+  --expected "旧评分列不出现，默认 CSV 仍为 10 列"
 python3 scripts/arena_loop.py task-status --run-id 123456789
 ```
 
