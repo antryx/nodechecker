@@ -13,7 +13,7 @@ func TestRemovedIPScoreValidation(t *testing.T) {
 		count      int
 		errors     int
 	}{
-		{"default", "unlock: {}\n", 7, 0},
+		{"default", "unlock: {}\n", 5, 0},
 		{"explicit scores", "unlock:\n  platforms: [ip_native, ip_pure_score, ip_scam_score, ip_asn]\n", 1, 3},
 		{"old aliases", "unlock:\n  platforms: [pure_score, ippure_score, scam_score, scamalytics_score]\n", 0, 4},
 	} {

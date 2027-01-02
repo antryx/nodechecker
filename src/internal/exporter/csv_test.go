@@ -224,11 +224,10 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	if slices.Contains(headers, "状态备注") {
 		t.Fatalf("CSV must not include the status notes column: %v", headers)
 	}
+	// 除基础元信息列之外的全部列都必须来自检测器，死节点上一律是「没测」。
 	metaCols := map[string]bool{
 		"节点": true, "协议": true, "入口地址": true, "带宽(MB/s)": true,
 		"TTFB(ms)": true, "地区": true, "落地IP": true,
-		"核心归属": true, "接入用途": true, "网段特征": true, "匿名属性": true,
-		"滥用信号": true,
 	}
 	checked := 0
 	for i, h := range headers {

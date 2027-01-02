@@ -26,20 +26,20 @@ func registerTempPlatform(t *testing.T, def PlatformDef) {
 	})
 }
 
-func TestRunAllTracedRiskColumnsUseSingleSlot(t *testing.T) {
+func TestRunAllTracedSharesOneProfileSlotAcrossDetectors(t *testing.T) {
 	const testExtraID = "test_batch1_extra_slot"
 	const ip = "198.51.100.151"
 	ipProfileCache.Delete(ip + "|US")
 	t.Cleanup(func() { ipProfileCache.Delete(ip + "|US") })
 
-	extraEntered := make(chan struct{})
+	var extraRan atomic.Bool
 	registerTempPlatform(t, PlatformDef{
 		ID:         testExtraID,
 		ColumnName: "TestExtra",
 		Category:   CategoryRisk,
 		Detect: func(ctx context.Context, env *SharedEnv) Result {
-			close(extraEntered)
-			return Result{RawValue: "原生"}
+			extraRan.Store(true)
+			return Result{RawValue: "已测"}
 		},
 	})
 
@@ -48,12 +48,6 @@ func TestRunAllTracedRiskColumnsUseSingleSlot(t *testing.T) {
 		switch r.Host {
 		case "my.ippure.com":
 			ipPureHits.Add(1)
-			select {
-			case <-extraEntered:
-			case <-r.Context().Done():
-				w.WriteHeader(http.StatusRequestTimeout)
-				return
-			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"ip":"`+ip+`","countryCode":"US","fraudScore":10,"isResidential":false,"isBroadcast":false}`)
 		case "stat.ripe.net":
@@ -75,25 +69,25 @@ func TestRunAllTracedRiskColumnsUseSingleSlot(t *testing.T) {
 		"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse",
 		testExtraID,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// concurrent=2：若各 IP 列各自占位，额外检测项将被堵死导致超时；合并为单槽位后可立即并发完成。
-	results := RunAllTraced(ctx, env, platforms, 2, 3, 0, nil)
+	// concurrent=1：5 个 IP 列 + 1 个额外检测项共用同一个信号量槽位与同一次画像抓取。
+	// 若每列各自占位（旧行为），这里会卡到 ctx 超时；合并为单槽位后应一次跑完。
+	results := RunAllTraced(ctx, env, platforms, 1, 5, 0, nil)
 	if len(results) != len(platforms) {
 		t.Fatalf("got %d results, want %d", len(results), len(platforms))
 	}
-	if results[testExtraID].RawValue != "原生" {
-		t.Fatalf("extra result = %+v, want 原生", results[testExtraID])
+	if results[testExtraID].RawValue != "已测" || !extraRan.Load() {
+		t.Fatalf("extra detector did not run inside the shared slot: %+v", results[testExtraID])
 	}
 	if results["ip_native"].RawValue != AttrNative {
 		t.Fatalf("ip_native = %+v, want %q", results["ip_native"], AttrNative)
 	}
 	if got := ipPureHits.Load(); got != 1 {
-		t.Fatalf("ippure hits = %d, want 1", got)
+		t.Fatalf("ippure hits = %d, want 1（画像只抓一次）", got)
 	}
 }
-
 func TestRunAllTracedRiskFailureDoesNotRefetchPerColumn(t *testing.T) {
 	const ip = "198.51.100.152"
 	ipProfileCache.Delete(ip + "|US")

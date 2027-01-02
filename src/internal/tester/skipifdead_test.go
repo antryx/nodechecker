@@ -263,8 +263,8 @@ func TestSkipIfDeadTrueReturnsAfterLatencyStage(t *testing.T) {
 //
 // 断言重点不是「能不能拿到情报」（代理恒 502，当然拿不到），而是：
 //  1. 情报阶段确实被执行了（拿到结果条目），而不是像 true 分支那样空手返回；
-//  2. 拿到的那条结果绝不能带任何确定的原始值 —— 探测失败必须落成 unknown / skipped，
-//     否则就会把「节点连不上」误报成「平台封了它」，破坏 README 承诺的 - / × 语义。
+//  2. 拿到的那条结果绝不能带任何确定的标签 —— 探测失败必须落成 unknown / skipped，
+//     否则就会把「节点连不上」误报成「这个出口 IP 有问题」，破坏 README 承诺的「- 只代表没测」。
 func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
 	pHost, pPort, stats := startPoisonProxyStats(t)
 	cfg := skipIfDeadConfig(false)
@@ -275,8 +275,9 @@ func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
 	if !ok {
 		t.Fatalf("SkipIfDead=false 时应继续执行 IP 情报检测，却没有 ip_native 结果；Unlocks=%v", rep.Unlocks)
 	}
-	if res.RawValue != "" {
-		t.Fatalf("节点不可达时不能给出任何情报结论（单元格必须为 -）：%+v", res)
+	// 唯一允许的「值」是占位符 -：既不能有标签词，也不能出现 √ / × 这类确定性符号。
+	if cell := res.FormatCell(); cell != "-" {
+		t.Fatalf("节点不可达时情报单元格必须为 -，got %q（result=%+v）", cell, res)
 	}
 	switch res.Status {
 	case unlock.StatusError, unlock.StatusSkipped:
