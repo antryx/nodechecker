@@ -22,6 +22,7 @@
 - `inputs.allow_private_hosts: true` 关闭上述拦截，两种场景才需要：订阅放在局域网设备上；或希望由代理自己解析订阅域名。
 - `expand_providers` 展开的 provider 一律只走公网且不支持前置代理；混合 Clash `proxies`、provider 与裸分享链接按文档顺序保留。单个 provider 失败会警告，但不丢弃其他有效节点；`-validate -online` 将其标为部分失败并返回非零退出码。
 - 基础落地 IP/地区默认开启，可用 `network.skip_geo: true` 或 `-no-geo` 关闭；它不关闭 `ip_*` 风险情报。`-no-unlock` 关闭全部 `ip_*` 情报列，但不关闭基础落地探测。若关闭延迟且 `speedtest.skip_if_dead: true`，即使跳过基础落地，也可能使用配置的探测地址确认连通。
+- **ECH**：`domain+DoH` / 纯 DoH resolver 在当前 Mihomo v1.19.35 中不可表达，会保留该节点槽位并标为 `Unsupported format` 解析失败，不会静默回退到系统 DNS；静态 Base64 ECH ConfigList 仍可使用。
 
 ---
 
@@ -31,6 +32,7 @@
 |---|---|---|
 | `TTFB(ms)` | 冷启动建连耗时：TCP + 代理握手 + TLS 握手 + HTTP 首字节响应 | **每节点采 `latency.samples` 次冷启动样本（默认 2），取最小值** |
 
+- `TTFB=0` 表示未取得有效延迟值，不代表真实 0ms。`TTFB=0` 与 `带宽=0.00` 是常见的失败或未测占位值，**不是充分必要条件的“死亡哨兵”**：存活节点也可能出现。CSV 的 `0.00` 不区分“未测得”与真实零速。控制台会单列存活但测速失败的节点数；请结合控制台摘要及 `-debug` trace 判断，不要仅凭单个数值把节点判死。
 - 它对应「第一次点开一个网页要等多久」；已经连上之后的后续请求会明显更快，那部分本工具不再单独测量（见下方说明）。
 - 本组数据代表「跑测这一瞬间」的体感，**不反映全天/晚高峰波动**；想看长期波动，请在不同时段重复运行并对比。
 - 实测两轮同批节点：TTFB 的中位比值 0.99、秩相关 0.91，是延迟类指标里最稳的一个。
@@ -63,6 +65,20 @@ v1.26.0 起不再有媒体 / AI 平台解锁检测（ChatGPT、Claude 等列已�
 每列输出一个固定短词，没有 `√` / `×`：拿到结论就写标签，没拿到就写 `-`（连不上、超时、情报源全部不可用或出错），
 `-` **不代表该节点"脏"或"被封"**。
 
+### 外部服务清单与关闭方式
+
+程序会访问的外部地址（按用途）：
+
+| 用途 | 地址 | 关闭方式 |
+|---|---|---|
+| 基础落地 IP / 地区 | `cp.cloudflare.com/cdn-cgi/trace`、`api.ip.sb/geoip`、`ipwho.is` | `-no-geo` 或 `network.skip_geo: true` |
+| 风险情报 `ip_*` | `ip-api.com`（**免费端点仅明文 HTTP**）、`ipinfo.io`（HTTPS）、`my.ippure.com`、`scamalytics.com`、`api.stopforumspam.org`、`check.torproject.org`（Tor Exit List）、`stat.ripe.net`（RIPEstat） | `-no-unlock`，或从 `platforms` 移除全部 `ip_*` 项；`unlock.ip_api_url: "off"` 只关 ip-api 明文源 |
+| 下载测速 | `speed.cloudflare.com`、`cachefly.cachefly.net`、`proof.ovh.net`（回退顺序见 §2） | `-no-speed` |
+| 延迟探测 | `cp.cloudflare.com/generate_204`、`www.gstatic.com/generate_204` | 不可单独关闭，用于判定连通性 |
+
+- **RIPEstat 本机直连兜底**：RIPEstat 查询经代理失败时，会尝试**不经代理、直接从本机**访问 `stat.ripe.net`。使用代理测速时，这会暴露本机出口 IP 给 RIPEstat。若不接受，请用 `-no-unlock` 关闭风险情报。
+- 两个 IP 情报源都设为 `"off"` 时，IP 相关列会退化为 `未知` / `未核全`，其余检测不受影响。
+
 ### IP 情报来源（默认 5 列）
 
 - 明文源 `ip-api.com`：免费版只支持 HTTP（HTTPS 需付费 Pro），中间人可见/可篡改其内容。已知落地 IP 时，`ip-api.com` / `pro.ip-api.com` 会自动改为 `/json/<ip>` 直查；自定义域名保持原样，也支持 `{ip}` 模板。
@@ -73,6 +89,7 @@ v1.26.0 起不再有媒体 / AI 平台解锁检测（ChatGPT、Claude 等列已�
 - 原始评分不提供 CSV 列；底层 IPPure（0~100，IPv6 不覆盖）与 Scamalytics（0~100）评分仍参与风险判定，`-debug` 的 IP 证据中仍可看到 `ippure(fraud=...)`、`scamalytics(fraud=...)`。
 - `unlock.retries` 对 IP 风险数据源按失败源生效；成功源不重复，IP 情报列共享同一画像，不按列放大请求。明确 HTTP 状态（如 429/503）不盲目重试。
 - 这些结果只代表**测试那一刻**的匿名探测情况，不等同于账号实际登录、订阅或播放一定没问题。
+- IP 列的 `无` 表示“当前没有满足该列标签条件”，不代表所有来源都没有高分或阈值命中。`-debug` trace 中的 `flagged` 是单源诊断命中数，可能与最终 `无` 标签同时出现；应查看各源证据，不要把它解释为多源印证。
 
 ---
 
