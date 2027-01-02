@@ -3,13 +3,13 @@
 一句话定位：**把一批代理节点跑一遍，输出「通不通 / 多快 / 出口 IP 干不干净」的 CSV 报表**。
 没有 GUI、没有常驻进程、不修改订阅，一切都是「一次性批处理 + 落地文件」。
 
-代码规模（本次逐文件统计，非估算）：生产 **17,450 行 / 56 个文件**，测试 **16,984 行 / 131 个文件**（**451 个 Go 测试 + 49 个 Python 测试**）；Go 1.27.5。
+代码规模（本次逐文件统计，非估算）：生产 **17,515 行 / 65 个文件**，测试 **16,984 行 / 131 个文件**（**451 个 Go 测试 + 49 个 Python 测试**）；Go 1.27.5。
 
 | 包 | 生产 | 文件 | 测试 | 文件 | Test |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `main`（仓库根 `src/`） | 1,070 | 5 | 552 | 6 | 18 |
-| `internal/parser` | 6,557 | 23 | 4,098 | 34 | 118 |
-| `internal/unlock` | 3,194 | 8 | 3,625 | 22 | 72 |
+| `internal/parser` | 6,579 | 27 | 4,098 | 34 | 118 |
+| `internal/unlock` | 3,208 | 10 | 3,625 | 22 | 72 |
 | `internal/tester` | 2,375 | 5 | 3,827 | 23 | 94 |
 | `internal/validate` | 760 | 1 | 1,045 | 10 | 29 |
 | `internal/preflight` | 744 | 1 | 795 | 8 | 25 |
@@ -19,7 +19,7 @@
 | `internal/config` | 433 | 1 | 205 | 2 | 9 |
 | `internal/proxyclient` | 227 | 1 | 201 | 4 | 4 |
 | `internal/redact` | 169 | 1 | 176 | 1 | 10 |
-| **合计** | **17,450** | **56** | **16,984** | **131** | **451** |
+| **合计** | **17,515** | **65** | **16,984** | **131** | **451** |
 
 ---
 
@@ -51,7 +51,7 @@ node-checker
 │   │   hysteria(2) / tuic(5) / juicity / anytls / wireguard / mierus / snell / ssh / socks4|5(h) /
 │   │   http(s) / openvpn / sudoku / masque / trusttunnel
 │   ├── 转换 convert*.go（7 个文件，2,598 行）：URI ↔ Mihomo 配置
-│   ├── 归一化 normalize.go（752 行）：别名映射、类型收敛、Clash ↔ Mihomo 兼容
+│   ├── 归一化 normalize*.go（5 个文件，774 行）：别名映射、类型收敛、Clash ↔ Mihomo 兼容
 │   ├── 1:1 行位语义：解析失败也保留一行（ParseError），绝不静默丢行
 │   └── 诊断：每来源独立告警、错误文案脱敏
 │
@@ -75,10 +75,10 @@ node-checker
 ├── 情报 internal/unlock（3,136 行 / 2 文件）
 │   ├── registry.go（551 行）：Register / ActivePlatformIDs / 分类 Risk / 去重 / 平台级超时收敛
 │   ├── RunAllTraced：5 个 ip_* 共用一次「出口 IP 画像」（一个信号量位 + 单飞 + 进程级缓存）
-│   ├── ip_quality*.go（7 个文件，约 2,640 行）：多源仲裁、限流冷却、缓存准入、CleanIP 归一化模型
+│   ├── ip_quality*.go（9 个文件，约 2,660 行）：多源仲裁、限流冷却、缓存准入、CleanIP 归一化模型
 │   └── 检测器 5 项（见 §3）
 │
-├── 校验 internal/validate（760 行）
+├── 校验 internal/validate（4 个文件，789 行）
 │   ├── 9 组检查：normalized / inputs / network / latency / speed / unlock / output / advanced / proxy_env
 │   ├── 未知字段、平台 ID 拼错（最接近建议）、路径合法性、边界与溢出
 │   └── -online：实拉每个订阅，报 HTTP 状态与可解析节点数
@@ -100,7 +100,7 @@ node-checker
     ├── CI govulncheck.yml：push / PR / 每周一 cron
     ├── node-checker-run.yml：run-checker（真实订阅矩阵 + 证据审计）/ package / publish_release
     ├── scripts/：verify-matrix.sh（5 条真实订阅回归）、analyze_artifact.py（证据审计）、
-    │   arena_loop.py（借 Actions 当算力 + 验证闭环，只读不 merge/release）+ arena_redact.py（脱敏与任务校验，从 arena_loop 拆出）+ 4 个测试文件
+    │   arena_loop.py（借 Actions 当算力 + 验证闭环，只读不 merge/release）+ arena_redact.py（脱敏与任务校验）+ arena_evidence.py（证据解析与渲染），均从 arena_loop 拆出 + 4 个测试文件
     └── run.bat / build.bat：Windows 双击入口（带参数分流）与本地打包（release/ 目录）
 ```
 
@@ -215,11 +215,11 @@ advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
 
 ## 8. 结构观察
 
-**耦合热点（原三文件占生产代码 42.2%，拆分后分散为 20 个文件，职责边界见下表）**
+**耦合热点（原三文件占生产代码 42.2%，拆分后分散为 22 个文件，职责边界见下表）**
 
 | 文件 | 行数 | 为什么大 |
 | --- | ---: | --- |
-| `unlock/ip_quality*.go`（原 ip_quality.go 2,585 行，现 7 个文件） | ~2,640 | 一个出口 IP 画像要同时喂 5 个 Risk 列，含多源仲裁、限速冷却、缓存准入；拆为 tables / build / http / sources / model / detect |
+| `unlock/ip_quality*.go`（原 ip_quality.go 2,585 行，现 9 个文件） | ~2,660 | 一个出口 IP 画像要同时喂 5 个 Risk 列，含多源仲裁、限速冷却、缓存准入；拆为 tables / build / cache / profile / http / sources / model / detect |
 | `parser/loader*.go`（原 loader.go 2,365 行，现 8 个文件） | ~2,430 | 7 级格式判定 + 25 类 scheme + 保序容错；拆为 fetch / content / mixed / lines / uri / sip008 / entries |
 | `tester/tester*.go`（原 tester.go 2,309 行，现 5 个文件） | ~2,375 | 四阶段 + 三级闸门 + 预算截断 + 重测 + 逐阶段诊断；拆为 single / probe / classify / speed |
 
