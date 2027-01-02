@@ -51,13 +51,13 @@ func TestRemovedIPScoreValidation(t *testing.T) {
 func TestActivePlatformCountDeduplicatesCanonicalIDs(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"chatgpt", " ChatGPT_web ", "chatgpt_web", "claude", "CLAUDE"}
+	cfg.Unlock.Platforms = []string{"ip", " IP_USAGE ", "ip_usage", "ip_native", "IP_NATIVE"}
 	if got := activePlatformCount(cfg); got != 2 {
 		t.Fatalf("actual distinct detectors = %d, want 2", got)
 	}
 	res := &Result{}
 	checkUnlock(res, cfg)
-	if is := findIssue(res.Issues, `unlock.platforms["0"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Suggestion, "chatgpt_web") {
+	if is := findIssue(res.Issues, `unlock.platforms["0"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Suggestion, "ip_usage") {
 		t.Fatalf("old alias should be invalid with canonical suggestion: %+v", res.Issues)
 	}
 }
@@ -68,9 +68,9 @@ func TestActivePlatformCountIgnoresUnknownIDs(t *testing.T) {
 		count      int
 		empty      bool
 	}{
-		{"default", "unlock: {}\n", 7, false},
-		{"unknown switch alone", "unlock:\n  show_ip_coverage: true\n", 7, false},
-		{"unknown key does not suppress list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, claude]\n", 2, false},
+		{"default", "unlock: {}\n", 5, false},
+		{"unknown switch alone", "unlock:\n  show_ip_coverage: true\n", 5, false},
+		{"unknown key does not suppress list", "unlock:\n  show_ip_coverage: false\n  platforms: [ip_native, ip_usage]\n", 2, false},
 		{"unknown platform ID not counted", "unlock:\n  platforms: [ip_native, ip_coverage]\n", 1, false},
 		{"unknown switch cannot satisfy empty list", "unlock:\n  show_ip_coverage: true\n  platforms: []\n", 0, true},
 	} {

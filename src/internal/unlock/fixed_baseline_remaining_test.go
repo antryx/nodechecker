@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestFixedBaselineMissingHostingIsNotExplicitFalse(t *testing.T) {
@@ -37,32 +36,6 @@ func TestFixedBaselineMissingHostingIsNotExplicitFalse(t *testing.T) {
 	EvaluateCleanIPModel(explicitTrue)
 	if explicitTrue.PrimaryType != TypeHosting {
 		t.Fatalf("explicit hosting=true should remain hosting: %+v", explicitTrue)
-	}
-}
-
-func TestFixedBaselineChatGPTOptionalTraceCannotConsumeNodeBudget(t *testing.T) {
-	routes := chatGPTOKRoutes()
-	routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{code: http.StatusOK, body: `{"country":"US"}`}
-	traceRelease := make(chan struct{})
-	env, cleanup := newChatGPTRouteEnv(t, routes, nil, func(r *http.Request) {
-		if strings.EqualFold(r.Host, "chatgpt.com") && r.URL.Path == "/cdn-cgi/trace" {
-			select {
-			case <-traceRelease:
-			case <-r.Context().Done():
-			}
-		}
-	})
-	defer cleanup()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	start := time.Now()
-	got := env.probeChatGPTRegion(ctx)
-	close(traceRelease)
-	if elapsed := time.Since(start); elapsed > 700*time.Millisecond {
-		t.Fatalf("slow optional trace consumed the node budget: %v (%+v)", elapsed, got)
-	}
-	if got.region != "US" || got.err != nil {
-		t.Fatalf("compliance verdict should survive a slow optional trace: %+v", got)
 	}
 }
 

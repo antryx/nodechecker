@@ -109,9 +109,9 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		}
 	}
 
-	// 风险/归属类（核心归属、接入用途、网段特征、匿名属性、滥用信号等）排在地理基础列
-	// （「地区」及可选的「落地IP」）之后、媒体解锁列之前（Go 的 init 按文件名执行，注册顺序不等于用户意图顺序）。
-	var riskPlatforms, mediaPlatforms []unlock.PlatformDef
+	// IP 情报列（核心归属、接入用途、网段特征、匿名属性、滥用信号）按配置书写顺序排在地理基础列
+	// （「地区」及可选的「落地IP」）之后；Go 的 init 按文件名执行，注册顺序不等于用户意图顺序。
+	activePlatforms := make([]unlock.PlatformDef, 0, len(cfg.Unlock.Platforms))
 	seenPID := make(map[string]struct{}, len(cfg.Unlock.Platforms))
 	for _, pid := range unlock.ActivePlatformIDs(cfg.Unlock.Enabled, cfg.Unlock.Platforms) {
 		def, ok := unlock.GetPlatform(pid)
@@ -122,13 +122,8 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			continue // 同一正式 ID 重复出现（含大小写变化）时不重复出列
 		}
 		seenPID[def.ID] = struct{}{}
-		if def.Category == unlock.CategoryRisk {
-			riskPlatforms = append(riskPlatforms, def)
-		} else {
-			mediaPlatforms = append(mediaPlatforms, def)
-		}
+		activePlatforms = append(activePlatforms, def)
 	}
-	activePlatforms := append(riskPlatforms, mediaPlatforms...)
 
 	headers := []string{"节点"}
 	if cfg.Output.IncludeTypeColumn {
@@ -170,10 +165,9 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			row = append(row, safeCSVText(emptyDash(rep.LandingIP)))
 		}
 		for _, p := range activePlatforms {
-			// 节点本身不可达时，所有解锁项都是「没测」，一律填 -
-			// 绝不能填 ×：× 的语义是「该平台封锁了它」，而节点连不上时
-			// 我们根本没发出过探测请求，填 × 属于把「没测」误报成「被封」。
-			// 注意：只有 !Alive 才代表「没测」。地区识别失败但节点存活时，解锁结果是真跑出来的，
+			// 节点本身不可达时，所有情报项都是「没测」，一律填 -：
+			// 此时根本没发出过探测请求，写任何标签都属于把「没测」误报成「测过」。
+			// 注意：只有 !Alive 才代表「没测」。地区识别失败但节点存活时，情报结果是真跑出来的，
 			// 这里若一并填 -，等于把已经拿到的结论丢掉（此前就存在 formatRegion(rep.Region)=="-" 的额外条件）。
 			if !rep.Alive {
 				row = append(row, "-")
@@ -181,10 +175,10 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 			}
 			res, exists := rep.Unlocks[p.ID]
 			if !exists {
-				row = append(row, "-") // 未检测到结果不是锁区
+				row = append(row, "-") // 没有结果 ≠ 有风险
 				continue
 			}
-			row = append(row, safeCSVText(res.FormatCellWithRegion(cfg.Output.ShowUnlockRegion)))
+			row = append(row, safeCSVText(res.FormatCell()))
 		}
 		if err := w.Write(row); err != nil {
 			return "", fmt.Errorf("写入节点记录失败: %w", err)

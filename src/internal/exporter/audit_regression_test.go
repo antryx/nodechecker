@@ -14,14 +14,14 @@ import (
 )
 
 // TestAuditUnknownRegionExport 覆盖「地区未知 + 存活」这一组合：
-// 地区识别失败时列是占位符，但解锁结果是真跑出来的，必须照常输出（旧期望把它锁成了 "-"）。
+// 地区识别失败时列是占位符，但 IP 情报结果是真跑出来的，必须照常输出（旧期望把它锁成了 "-"）。
 func TestAuditUnknownRegionExport(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.UTF8BOM = false
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"claude"}
+	cfg.Unlock.Platforms = []string{"ip_native"}
 	p := filepath.Join(t.TempDir(), "x.csv")
-	reports := []tester.NodeReport{{Index: 1, Name: "unknown", Alive: true, Region: "-", TTFBMs: 120, Unlocks: map[string]unlock.Result{"claude": {Status: unlock.StatusUnlocked}}}, {Index: 2, Name: "known", Alive: true, Region: "US", TTFBMs: 240, Unlocks: map[string]unlock.Result{"claude": {Status: unlock.StatusUnlocked}}}}
+	reports := []tester.NodeReport{{Index: 1, Name: "unknown", Alive: true, Region: "-", TTFBMs: 120, Unlocks: map[string]unlock.Result{"ip_native": {RawValue: "原生"}}}, {Index: 2, Name: "known", Alive: true, Region: "US", TTFBMs: 240, Unlocks: map[string]unlock.Result{"ip_native": {RawValue: "原生"}}}}
 	if _, err := WriteCSVToPath(cfg, reports, p); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestAuditUnknownRegionExport(t *testing.T) {
 	for _, x := range []struct {
 		row       int
 		col, want string
-	}{{1, "地区", "-"}, {1, "Claude", "√"}, {2, "Claude", "√"}, {2, "TTFB(ms)", "240"}} {
+	}{{1, "地区", "-"}, {1, "核心归属", "原生"}, {2, "核心归属", "原生"}, {2, "TTFB(ms)", "240"}} {
 		colIdx, ok := index[x.col]
 		if !ok {
 			t.Fatalf("missing column %q in headers %v", x.col, rows[0])
@@ -74,7 +74,6 @@ func TestAuditPartialFailureAndInputProtection(t *testing.T) {
 	if !strings.Contains(err.Error(), "未能导出") {
 		t.Fatalf("missing overall failure: %v", err)
 	}
-
 }
 func TestAuditFailedSourceLeavesOldCSVUntouched(t *testing.T) {
 	dir := t.TempDir()

@@ -539,7 +539,7 @@ attemptTimeout = remaining - reserveEach*time.Duration(urlsLeft-1)
 | --- | --- | --- | --- |
 | 4 | `advanced.logs.capture_panic`(true) + `capture_node_error`(true) | 「`logs.enabled` 打开就全记」 | 7+4 / 9+3 |
 | 5 | `advanced.retry.retry_dead`(true) + `retry_zero_speed`(true) | 「`retry.enabled` 打开就按瞬态策略重测」 | 5+4 / 8+4 |
-| 6 | `output.show_unlock_region`(true) | 永远显示地区；想只看勾叉本来也用不上 | 3 / 5 |
+| 6 | ~~`output.show_unlock_region`(true)~~ **已删（v1.26.0）** | 随媒体/解锁列一起消失，不再有「地区后缀」这个显示维度 | 3 / 5 |
 | 7 | `output.include_server_column`(false) + `include_ip_column`(false) | 两个纯排障列，默认不开 | 5+4 / 0+2 |
 | 8 | `speedtest.skip_if_dead`(true) | 死节点永远跳过 | 6 / 12 |
 | 9 | `advanced.progress_bar.use_color`(true) | 与 `-no-color` 重复一半 | 4 / 1 |
@@ -595,6 +595,40 @@ Go 测试 502 → 497（删掉 5 个专门测限速桶/别名的用例），生�
 - **墙钟不能用来评价这次改动**：`total_speed_limit_mib_s` 默认 `0`，限速分支从未执行过；矩阵又用 `-no-speed`，两次跑都不进测速阶段。删它换来的是 `go.mod` 少一个依赖和 43 行不会再被读到的代码，**不是**速度。
 - 真正可验收的差异是「0 字节行为变化 + 一次真实全量跑通」：169 行、5 份 CSV、8 类协议、失败分类与诊断链路（169/169 份）全部与改前同构。
 
+
+### 3.17 定案（12-29，`refactor!` v1.26.0）：删净媒体 / AI 解锁，CSV 12 → 10 列
+
+范围由用户当面确认：**删 AI 两项（`chatgpt_web` + `claude`），IP 五列与 `ip_quality.go` 不动**。判定依据仍是同一条标准——「删了不影响什么」。
+
+| 依据 | 事实 |
+| --- | --- |
+| 这两列在本项目的用途链上没有下游 | 输出只有 CSV 与 `-debug` trace 两个消费者；没有任何脚本 / 文档 / 矩阵回归依赖这两列的**取值**（`analyze_artifact.py` 只做聚合计数，已同步删除） |
+| 维护成本远高于信息量 | `core_ai.go` 1,143 行 + `tls_client.go` 300 行（指纹化 TLS）只为这两列存在；判定规则依赖第三方页面的免责声明与合规接口措辞，属于随时会失效的外部契约 |
+| 与「IP 干不干净」不是同一类结论 | 五列 IP 情报是**同一次画像**喂出来的确定性标签，可以解释、可以复现；AI 解锁是「这一次匿名探针恰好通过」，同一节点换个时间结论就会变，且被 CDN / 风控 / 账号态影响，无法在 CSV 里自证 |
+| 删除不影响其余四阶段 | 阶段 3 只是检测器列表从 7 项降到 5 项；`RunAllTraced` 的并发/预算/缓存逻辑一行未改，5 个 `ip_*` 仍共享一次画像 |
+
+净变化（逐文件统计）：
+
+| 指标 | v1.25.0（`6dbcf02`） | v1.26.0 | 差值 |
+| --- | ---: | ---: | ---: |
+| 生产代码 | 19,059 行 / 32 文件 | 17,104 行 / 30 文件 | −1,955 行 / −2 文件 |
+| 测试代码 | 19,272 行 / 141 文件 | 16,711 行 / 130 文件 | −2,561 行 / −11 文件 |
+| Go 测试数 | 497 | 442 | −55 |
+| 检测器 / CSV 列 | 7 / 12 | 5 / 10 | −2 / −2 |
+| 直接依赖 | 9（含 `metacubex/utls`） | 8 | uTLS 降为 mihomo 的间接依赖 |
+| CLI 开关 / yaml 键 | 19 / 50 | 19 / 48 | −0 / −2（`show_unlock_region` + 平台列表里的两项） |
+
+连带清掉的东西（都是只为这两列存在的）：
+
+- `Status` 枚举里的 `StatusUnlocked` / `StatusLocked`：删完后已无生产者，单元格只剩「标签词 / `-`」两种结局，`FormatCell` 从四处分支收成一行。
+- `Result.Region` / `RegionSource` / `PageRegion` 与 `FormatCellWithRegion`：地区后缀是「AI 平台响应里带访问者国家」才有的维度。
+- 逐平台重试（`detectWithRetry` / `markRetryCancelled` / `maxTimeoutRetries`）：AI 判定链路要多次往返抓证据，IP 画像本来就有自己的单飞与冷却；现在统一为「单次请求 + 外层 `unlock.timeout_sec`」。
+- `node-checker-run.yml` 里 254 行按平台白名单聚合 Issue 正文的 Python（ChatGPT / Netflix / Gemini / Disney+ 四套枚举 + `region_source` 白名单）。
+- `scripts/analyze_artifact.py` 的 `platforms`（`√`/`×`/`unknown` 三分类）与 `KNOWN_HEADERS` 的两个列名。
+
+未动：`ip_quality.go`（2,585 行，5 个 Risk 列的全部判定）、`unlock.platforms` 的键名与 `-no-unlock` 开关（仍是「关掉 5 个情报列」）、输入解析 / 测速 / 预检 / 映射链。
+
+验收：`go build` / `vet` / `gofmt` / `go test ./... -race` 全绿（CI run 见 PR）；Python 49 个测试全绿；`config.yaml` 与 `DefaultConfig()` 的一致性测试（`TestBundledConfigMatchesDefaults`）仍守门。
 
 ---
 

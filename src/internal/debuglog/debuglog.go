@@ -418,7 +418,7 @@ type Stage struct {
 	Detail  string  `json:"detail,omitempty"`
 }
 
-// UnlockTraceLine 单个解锁平台的检测结果
+// UnlockTraceLine 单个 IP 情报检测项的结果
 type UnlockTraceLine struct {
 	Platform     string  `json:"platform"`
 	Column       string  `json:"column"`
@@ -426,9 +426,6 @@ type UnlockTraceLine struct {
 	Outcome      string  `json:"outcome,omitempty"`
 	Reason       string  `json:"reason,omitempty"`
 	Evidence     string  `json:"evidence,omitempty"`
-	RegionSource string  `json:"region_source,omitempty"`
-	Region       string  `json:"region,omitempty"`
-	PageRegion   string  `json:"page_region,omitempty"`
 	Note         string  `json:"note,omitempty"`
 	Error        string  `json:"error,omitempty"`
 	ElapsedMs    float64 `json:"elapsed_ms"`
@@ -475,8 +472,6 @@ func (s *Sink) WriteNodeTrace(tr *NodeTrace) error {
 		clean.Unlock[i].Reason = redact.Text(clean.Unlock[i].Reason)
 		clean.Unlock[i].Note = redact.Text(clean.Unlock[i].Note)
 		clean.Unlock[i].Evidence = redact.Text(clean.Unlock[i].Evidence)
-		clean.Unlock[i].RegionSource = redact.Text(clean.Unlock[i].RegionSource)
-		clean.Unlock[i].PageRegion = redact.Text(clean.Unlock[i].PageRegion)
 	}
 	data, err := json.MarshalIndent(&clean, "", "  ")
 	if err != nil {

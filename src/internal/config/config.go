@@ -103,11 +103,11 @@ type InputsConfig struct {
 
 // NetworkConfig 全局并发与底层网络配置
 type NetworkConfig struct {
-	Concurrent      int      `yaml:"concurrent"`       // 同时进行延迟与解锁检测的节点并发数
+	Concurrent      int      `yaml:"concurrent"`       // 同时进行延迟采样与 IP 情报检测的节点并发数
 	SpeedConcurrent int      `yaml:"speed_concurrent"` // 同时进行下载带宽测速的节点数（避免抢占本地带宽导致测速偏低）
 	EnableIPv6      bool     `yaml:"enable_ipv6"`      // 是否启用 IPv6 解析
 	DNSServers      []string `yaml:"dns_servers"`      // 解析节点服务器域名所用的上游 DNS
-	NodeTimeoutSec  int      `yaml:"node_timeout_sec"` // 单节点整轮检测（延迟→落地→解锁→测速）总预算秒数，0 表示不限制；到期截断后续阶段、保留已得结果、不判死
+	NodeTimeoutSec  int      `yaml:"node_timeout_sec"` // 单节点整轮检测（延迟→落地→IP 情报→测速）总预算秒数，0 表示不限制；到期截断后续阶段、保留已得结果、不判死
 	Preflight       bool     `yaml:"preflight"`        // 测速前是否对服务器域名做可达性预检并钉住可达 IP（-no-preflight 可临时关闭）
 	SkipGeo         bool     `yaml:"skip_geo"`         // 跳过基础落地 IP/地区探测，不关闭独立的 IP 风险情报（-no-geo）
 }
@@ -128,12 +128,12 @@ type SpeedTestConfig struct {
 	DownloadMB   int      `yaml:"download_mb"`   // 单次尝试读满"预热+稳态窗口"所需字节的安全上限（MB）；正常节点读到窗口即停，远小于此值
 	TimeoutSec   int      `yaml:"timeout_sec"`   // 单节点测速超时时间（秒）
 	Streams      int      `yaml:"streams"`       // 单节点测速并发流数（默认 2：单条 TCP 流会被 cwnd/RTT 卡住，实测 2 流会让快节点读数高 7%~20%）
-	SkipIfDead   bool     `yaml:"skip_if_dead"`  // 若节点 100% 探测失败、不可连通，直接记带宽为 0、解锁列全部为 -（仍保留输出行，仅省去无效等待）
+	SkipIfDead   bool     `yaml:"skip_if_dead"`  // 若节点 100% 探测失败、不可连通，直接记带宽为 0、IP 情报列全部为 -（仍保留输出行，仅省去无效等待）
 }
 
-// UnlockConfig 媒体与 AI 解锁检测配置
+// UnlockConfig 出口 IP 情报检测配置（包名与键名沿用 unlock，历史原因不改）
 type UnlockConfig struct {
-	Enabled    bool     `yaml:"enabled"`     // 是否启用媒体/AI解锁检测
+	Enabled    bool     `yaml:"enabled"`     // 是否启用 IP 情报检测
 	Concurrent int      `yaml:"concurrent"`  // 单个节点内部同时并发检测的平台数
 	TimeoutSec int      `yaml:"timeout_sec"` // 单个平台检测超时时间（秒）
 	Retries    int      `yaml:"retries"`     // 网络瞬时抖动重试次数
@@ -155,7 +155,6 @@ type OutputConfig struct {
 	IncludeTypeColumn   bool   `yaml:"include_type_column"`   // 是否输出“类型”列（如 vless, anytls, hysteria2, ss）
 	IncludeServerColumn bool   `yaml:"include_server_column"` // 是否输出“入口地址”列（server:port）
 	IncludeIPColumn     bool   `yaml:"include_ip_column"`     // 是否输出“落地IP”列
-	ShowUnlockRegion    bool   `yaml:"show_unlock_region"`    // 解锁成功时附平台访问者证据支持的 ISO-2 地区（如 "√ US"；无独立来源时不附）
 }
 
 // DefaultConfig 返回默认配置
@@ -204,7 +203,6 @@ func DefaultConfig() *Config {
 			Retries:    2,
 			Platforms: []string{
 				"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse",
-				"chatgpt_web", "claude",
 			},
 			// 默认沿用 ip-api.com 免费明文 HTTP 端点（HTTPS 需付费 Pro）；见 config.yaml 说明
 			IPApiURL: DefaultIPAPIURL,
@@ -231,7 +229,6 @@ func DefaultConfig() *Config {
 			IncludeTypeColumn:   true,
 			IncludeServerColumn: false,
 			IncludeIPColumn:     false,
-			ShowUnlockRegion:    true,
 		},
 	}
 }

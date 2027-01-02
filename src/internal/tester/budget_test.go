@@ -310,11 +310,11 @@ func TestNodeBudgetCutDuringColdProbeIsNotReportedDead(t *testing.T) {
 	}
 }
 
-// 预算耗尽后，解锁结果里因 ctx 取消而失败/跳过的平台应标成「未检测」，已得出结论的保持原样。
+// 预算耗尽后，情报结果里因 ctx 取消而失败/跳过的平台应标成「未检测」，已拿到原始值的保持原样。
 func TestCutUnlockResultsMarksCancelledAsSkipped(t *testing.T) {
 	unlocks := map[string]unlock.Result{
-		"done":     {PlatformID: "done", Status: unlock.StatusUnlocked, Region: "US"},
-		"locked":   {PlatformID: "locked", Status: unlock.StatusLocked},
+		"done":     {PlatformID: "done", RawValue: "原生"},
+		"observed": {PlatformID: "observed", RawValue: "12%"},
 		"cut":      {PlatformID: "cut", Status: unlock.StatusError, Err: context.DeadlineExceeded},
 		"queued":   {PlatformID: "queued", Status: unlock.StatusSkipped, Err: context.Canceled},
 		"neterr":   {PlatformID: "neterr", Status: unlock.StatusError, Err: fmt.Errorf("connection reset by peer")},
@@ -322,11 +322,11 @@ func TestCutUnlockResultsMarksCancelledAsSkipped(t *testing.T) {
 	}
 	cutUnlockResults(unlocks)
 
-	if unlocks["done"].Status != unlock.StatusUnlocked || unlocks["done"].Note != "" {
+	if unlocks["done"].RawValue != "原生" || unlocks["done"].Note != "" {
 		t.Fatalf("finished platform must stay untouched: %+v", unlocks["done"])
 	}
-	if unlocks["locked"].Status != unlock.StatusLocked || unlocks["locked"].Note != "" {
-		t.Fatalf("locked platform must stay untouched: %+v", unlocks["locked"])
+	if unlocks["observed"].RawValue != "12%" || unlocks["observed"].Note != "" {
+		t.Fatalf("observed platform must stay untouched: %+v", unlocks["observed"])
 	}
 	for _, id := range []string{"cut", "queued"} {
 		if unlocks[id].Status != unlock.StatusSkipped || unlocks[id].Note != nodeBudgetCutNote {

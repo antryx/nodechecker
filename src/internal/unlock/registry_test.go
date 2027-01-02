@@ -2,47 +2,12 @@ package unlock
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/antryx/nodechecker/internal/config"
 )
-
-func TestErrorCellIsNotLocked(t *testing.T) {
-	if got := (Result{Status: StatusError}).FormatCellWithRegion(false); got != "-" {
-		t.Fatalf("got %q", got)
-	}
-	if got := (Result{Status: StatusLocked}).FormatCellWithRegion(false); got != "×" {
-		t.Fatalf("got %q", got)
-	}
-}
-
-// ActivePlatformIDs：关闭时返回 nil，开启时原样返回用户列表（拼错/重复项由 -validate 提示、运行时跳过）。
-func TestActivePlatformIDs(t *testing.T) {
-	media := MediaPlatformIDs()
-	if len(media) == 0 {
-		t.Fatal("媒体平台注册表为空")
-	}
-	for _, id := range media {
-		if def, ok := GetPlatform(id); !ok || def.Category == CategoryRisk {
-			t.Fatalf("媒体平台列表不应包含 Risk 类或未注册的 ID: %q", id)
-		}
-	}
-	for _, id := range []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"} {
-		if def, ok := GetPlatform(id); !ok || def.Category != CategoryRisk {
-			t.Fatalf("内置 IP 归属项 %q 应为 Risk 类", id)
-		}
-	}
-
-	if got := ActivePlatformIDs(false, []string{"claude"}); got != nil {
-		t.Fatalf("解锁关闭时应返回 nil，got %#v", got)
-	}
-
-	platforms := []string{"claude", "claude", "bogus"}
-	if got := ActivePlatformIDs(true, platforms); len(got) != 3 || got[0] != "claude" || got[2] != "bogus" {
-		t.Fatalf("开启时应原样返回 platforms，got %#v", got)
-	}
-}
 
 func TestDefaultIPRiskCoverageOnlyInDiagnostics(t *testing.T) {
 	cfg := config.DefaultConfig()
@@ -89,45 +54,64 @@ func TestRemovedScoreColumnsDoNotAffectRiskEvidence(t *testing.T) {
 	}
 }
 
+// 公开目录只剩 5 个 IP 情报检测器：AI 解锁（ChatGPT / Claude）与媒体列已删除，
+// 任何回潮都会让这里先红。
 func TestRetainedPlatformCatalog(t *testing.T) {
-	want := map[string]bool{
-		"ip_native": true, "ip_usage": true, "ip_subnet": true,
-		"ip_anon": true, "ip_abuse": true,
-		"chatgpt_web": true, "claude": true,
+	want := []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"}
+	if got := AllPlatformIDs(); len(got) != len(want) {
+		t.Fatalf("registry has %d platforms %v, want %v", len(got), got, want)
 	}
-	ids := AllPlatformIDs()
-	if len(ids) != len(want) {
-		t.Fatalf("catalog has %d platforms, want %d: %v", len(ids), len(want), ids)
-	}
-	for _, id := range ids {
-		if !want[id] {
-			t.Errorf("unexpected platform %q", id)
+	for _, id := range want {
+		def, ok := GetPlatform(id)
+		if !ok {
+			t.Fatalf("missing retained platform %q", id)
 		}
-		delete(want, id)
-	}
-	if len(want) != 0 {
-		t.Fatalf("missing platforms: %v", want)
-	}
-	for _, id := range []string{
-		"openai", "chatgpt", "disney+", "disneyplus", "ip_type", "iptype", "ip_class", "native", "broadcast", "attribution", "isp",
-		"usage", "subnet", "ip_subnet_feature", "anon", "anonymity", "abuse", "risk_abuse", "coverage", "ip_cov",
-		"ippure_score", "pure_score", "scam_score", "scamalytics_score", "asn", "ip_org", "ip_pure_score", "ip_scam_score",
-		"ip_coverage", "ip_asn",
-	} {
-		if def, ok := GetPlatform(id); ok {
-			t.Errorf("removed platform or alias %q is still registered: %+v", id, def)
+		if def.Category != CategoryRisk {
+			t.Errorf("%s category = %v, want risk", id, def.Category)
+		}
+		if def.ColumnName == "" || def.Detect == nil {
+			t.Errorf("%s definition incomplete: %+v", id, def)
 		}
 	}
-	defs := AllPlatformDefs()
-	if len(defs) != len(ids) {
-		t.Fatalf("public definitions=%d, IDs=%d", len(defs), len(ids))
+	active := ActivePlatformIDs(true, want)
+	if len(active) != len(want) {
+		t.Fatalf("active = %v, want %v", active, want)
 	}
-	if len(MediaPlatformIDs()) != 2 {
-		t.Fatal("expected 2 media/AI detectors")
+	if got := ActivePlatformIDs(false, want); got != nil {
+		t.Fatalf("disabled unlock must activate nothing, got %v", got)
 	}
-	for _, id := range []string{"chatgpt_android", "chatgpt_ios", "copilot", "meta_ai", "steam", "youtube", "youtube_cdn", "tiktok", "bilibili_hkmctw", "bilibili_tw", "google_play", "hulu", "prime_video", "kktv", "dmm"} {
-		if _, ok := GetPlatform(id); ok {
-			t.Errorf("removed detector %q is still registered", id)
+}
+
+// 取消后不得发出探测请求，也不得产出任何标签：一律跳过。
+func TestCanceledPlatformIsSkipped(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	results := RunAllTraced(ctx, &SharedEnv{}, []string{"ip_native"}, 1, 1, 0, nil)
+	got, ok := results["ip_native"]
+	if !ok || (got.Outcome() != "skipped" && !errors.Is(got.Err, context.Canceled)) {
+		t.Fatalf("unexpected canceled result: %+v", results)
+	}
+	if cell := got.FormatCell(); cell != "-" {
+		t.Fatalf("canceled cell = %q, want -", cell)
+	}
+}
+
+// 单元格只有两种结局：有原始值就照抄，没有一律写 "-"（没测 ≠ 有风险）。
+func TestFormatCellOnlyEmitsRawValueOrDash(t *testing.T) {
+	cases := []struct {
+		res  Result
+		want string
+	}{
+		{Result{}, "-"},
+		{Result{Status: StatusError}, "-"},
+		{Result{Status: StatusSkipped}, "-"},
+		{Result{Status: StatusError, Err: errIPIntelUnavailable}, "-"},
+		{Result{RawValue: "原生"}, "原生"},
+		{Result{RawValue: "12%"}, "12%"},
+	}
+	for _, tc := range cases {
+		if got := tc.res.FormatCell(); got != tc.want {
+			t.Errorf("FormatCell(%+v) = %q, want %q", tc.res, got, tc.want)
 		}
 	}
 }

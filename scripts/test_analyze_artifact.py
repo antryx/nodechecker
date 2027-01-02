@@ -32,7 +32,7 @@ def archive_bytes(files):
 class ArtifactAnalysisTest(unittest.TestCase):
     def test_archive_summary_is_aggregate_only(self):
         rows = [
-            ["node-secret", "vless", "1.25", "120", "🇺🇸 US", "原生", "√ US", "×"],
+            ["node-secret", "vless", "1.25", "120", "🇺🇸 US", "原生", "住宅", "正常"],
             ["https://user:fakepass@example.com", "trojan", "0.00", "0", "-", "-", "-", "-"],
         ]
         evidence = {"run_id": "42", "parsed_nodes": 2, "sources": 1, "rows": 2, "alive": 1,
@@ -52,11 +52,8 @@ class ArtifactAnalysisTest(unittest.TestCase):
         self.assertEqual(source["regions"], {"US": 1})
         self.assertEqual((source["ttfb_positive"], source["bandwidth_positive"], source["bandwidth_zero"]), (1, 1, 1))
         self.assertEqual((source["bandwidth_zero_alive"], source["bandwidth_invalid"]), (0, 0))
-        self.assertEqual(source["platforms"]["ChatGPT网页"], {"yes": 1, "no": 0, "unknown": 1})
-        self.assertEqual(source["platforms"]["Claude"], {"yes": 0, "no": 1, "unknown": 1})
         self.assertEqual(source["risk"]["核心归属"], {"observed": 1, "unknown": 1})
         self.assertEqual(result["totals"]["bandwidth_positive"], 1)
-        self.assertEqual(result["totals"]["platforms"]["ChatGPT网页"], {"yes": 1, "no": 0, "unknown": 1})
         self.assertEqual(result["evidence"]["failure_reasons"], {"超时": 1})
         rendered = json.dumps(result, ensure_ascii=False)
         for secret in ("node-secret", "fakepass", "example.com", "private", "checker.log"):

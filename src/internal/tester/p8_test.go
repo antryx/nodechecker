@@ -70,10 +70,10 @@ func TestP8SpeedSuccessMarksAliveWhenLatencyDisabledSkip(t *testing.T) {
 func TestP8SyncCutUnlockTraceMatchesCutUnlockResults(t *testing.T) {
 	// Verify syncCutUnlockTrace matches cutUnlockResults.
 	cutMap := map[string]unlock.Result{
-		"claude": {PlatformID: "claude", Status: unlock.StatusSkipped, Err: context.DeadlineExceeded},
+		"ip_native": {PlatformID: "ip_native", Status: unlock.StatusSkipped, Err: context.DeadlineExceeded},
 	}
 	cutUnlockResults(cutMap)
-	cutLines := []debuglog.UnlockTraceLine{{Platform: "claude", Status: "网络错误", Outcome: "network_error"}}
+	cutLines := []debuglog.UnlockTraceLine{{Platform: "ip_native", Status: "网络错误", Outcome: "network_error"}}
 	syncCutUnlockTrace(cutLines, cutMap)
 	if cutLines[0].Outcome != "skipped" || cutLines[0].Status != "未检测" || cutLines[0].Note != nodeBudgetCutNote {
 		t.Fatalf("expected budget-cut trace line synced, got %+v", cutLines[0])

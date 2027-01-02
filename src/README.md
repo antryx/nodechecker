@@ -22,7 +22,7 @@
 | `preflight` | 测速前对服务器域名做可达性预检：解析全部 IP、逐个 TCP 探测，把可达 IP 钉进 mihomo 全局 hosts；不改变节点数量与顺序 |
 | `proxyclient` | 初始化 mihomo 日志级别与 DNS、创建代理拨号连接 |
 | `tester` | 单节点连通性、延迟（TTFB）、带宽测速与失败重试，产出 `NodeReport` |
-| `unlock` | 流媒体 / AI 解锁与 IP 归属检测器及其注册表 |
+| `unlock` | 出口 IP 情报检测器（5 个 `ip_*` 列）及其注册表；包名沿用历史命名 |
 | `exporter` | CSV 导出、按来源拆分、CSV 注入防护 |
 | `validate` | `-validate`：不发网络请求的静态配置检查 |
 | `debuglog` | `logs/<来源名>/<时间>/` 诊断日志（`README.md` 摘要、`env.txt`、`node-traces/`；程序级信息在 `logs/_runs/<时间>/`） |
