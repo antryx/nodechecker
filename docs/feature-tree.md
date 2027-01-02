@@ -158,8 +158,7 @@ speedtest:  enabled true / download_url / fallback_urls [cachefly, proof.ovh] / 
 unlock:     enabled true / concurrent 8 / timeout_sec 10 / retries 2 /
             platforms [ip_native ip_usage ip_subnet ip_anon ip_abuse] /
             ip_api_url / ip_https_url
-output:     csv_file "output/{source}_{time}.csv" / utf8_bom true / include_type_column true /
-            include_server_column false / include_ip_column false
+output:     csv_file "output/{source}_{time}.csv" / utf8_bom true / include_type_column true
 advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
             progress_bar{enabled,use_color} / debug false
 ```

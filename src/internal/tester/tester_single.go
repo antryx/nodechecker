@@ -18,7 +18,7 @@ import (
 // 情报 trace 与落地国家作为返回值交回；整节点重测共享同一份 nodeBudget，避免重置总预算。
 func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt, maxAttempts int, budget *nodeBudget, tr *debuglog.NodeTrace) (rep NodeReport, attemptCountry string, attemptUnlock []debuglog.UnlockTraceLine) {
 	defer func() {
-		if !rep.Alive && rep.ErrorMsg != "" && r.cfg != nil && !r.cfg.Output.IncludeServerColumn {
+		if !rep.Alive && rep.ErrorMsg != "" && r.cfg != nil {
 			rep.ErrorMsg = sanitizeServerFromError(rep.ErrorMsg, rep.Server)
 		}
 	}()

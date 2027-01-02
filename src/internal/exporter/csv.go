@@ -129,17 +129,11 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 	if cfg.Output.IncludeTypeColumn {
 		headers = append(headers, "协议")
 	}
-	if cfg.Output.IncludeServerColumn {
-		headers = append(headers, "入口地址")
-	}
 	headers = append(headers,
 		"带宽(MB/s)",
 		"TTFB(ms)",
 		"地区",
 	)
-	if cfg.Output.IncludeIPColumn {
-		headers = append(headers, "落地IP")
-	}
 	for _, p := range activePlatforms {
 		headers = append(headers, p.ColumnName)
 	}
@@ -153,17 +147,11 @@ func writeCSVToPath(cfg *config.Config, reports []tester.NodeReport, outPath str
 		if cfg.Output.IncludeTypeColumn {
 			row = append(row, safeCSVText(rep.Type))
 		}
-		if cfg.Output.IncludeServerColumn {
-			row = append(row, safeCSVText(emptyDash(rep.Server)))
-		}
 		row = append(row,
 			fmt.Sprintf("%.2f", rep.BandwidthMBps),
 			fmt.Sprintf("%.0f", rep.TTFBMs),
 			safeCSVText(formatRegion(rep.Region)),
 		)
-		if cfg.Output.IncludeIPColumn {
-			row = append(row, safeCSVText(emptyDash(rep.LandingIP)))
-		}
 		for _, p := range activePlatforms {
 			// 节点本身不可达时，所有情报项都是「没测」，一律填 -：
 			// 此时根本没发出过探测请求，写任何标签都属于把「没测」误报成「测过」。

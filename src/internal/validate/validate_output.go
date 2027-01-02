@@ -82,6 +82,13 @@ func hasInvalidWindowsPathChars(path string) bool {
 }
 
 func checkOutput(res *Result, cfg *config.Config) {
+	// 已删除的 CSV 可选列：旧配置仍可解析，但值被忽略，这里给出提示。
+	if cfg.Output.LegacyServerCol != nil {
+		res.add(LevelWarn, "output.include_server_column", "该列已删除，此配置项被忽略", "可从 config.yaml 中删除这一行")
+	}
+	if cfg.Output.LegacyIPCol != nil {
+		res.add(LevelWarn, "output.include_ip_column", "该列已删除，此配置项被忽略", "可从 config.yaml 中删除这一行")
+	}
 	o := cfg.Output
 	field := "output.csv_file"
 

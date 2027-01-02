@@ -227,10 +227,6 @@ output:
   # 说明：取值来自订阅/节点里“声明的协议类型”，并以此为基准真实建立代理栈去连接；
   #       声明写错时会真实连不上并写明原因，不会静默猜测或修正。
   include_type_column: true
-  # 是否输出节点“入口地址”列（host:port）
-  include_server_column: false
-  # 是否输出节点“落地IP”列
-  include_ip_column: false
 
   # --- 多订阅批量测速时的导出方式 ---
   # 每个订阅链接 / 本地文件始终单独导出一份 CSV，不生成合并总表。

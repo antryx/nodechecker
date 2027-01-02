@@ -441,3 +441,24 @@ func TestValidateRemovedSplitSubdirIsUnknown(t *testing.T) {
 		t.Fatalf("current config should not report the removed key: %+v", res.Issues)
 	}
 }
+
+// 已删除的 CSV 可选列开关：旧配置必须仍能解析（不得报“未知字段”），但应给出废弃警告。
+func TestDeprecatedCSVColumnKeysAreAcceptedWithWarning(t *testing.T) {
+	p := writeTemp(t, "output:\n  include_server_column: true\n  include_ip_column: false\n")
+	r := validateConfigFile(p)
+	warned := map[string]bool{}
+	for _, i := range r.Issues {
+		if strings.Contains(i.Problem, "拼写错误") {
+			t.Fatalf("legacy key rejected as unknown: %+v", i)
+		}
+		if i.Field == "output.include_server_column" || i.Field == "output.include_ip_column" {
+			if i.Level != LevelWarn {
+				t.Fatalf("legacy key should be a warning, got %+v", i)
+			}
+			warned[i.Field] = true
+		}
+	}
+	if !warned["output.include_server_column"] || !warned["output.include_ip_column"] {
+		t.Fatalf("missing deprecation warnings: %v", warned)
+	}
+}

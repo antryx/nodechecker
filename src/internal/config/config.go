@@ -158,11 +158,11 @@ type UnlockConfig struct {
 
 // OutputConfig 结果输出与 CSV 报表格式配置
 type OutputConfig struct {
-	CSVFile             string `yaml:"csv_file"`              // 导出的 CSV 文件路径
-	UTF8BOM             bool   `yaml:"utf8_bom"`              // 写入 UTF-8 BOM 头（确保 Windows Excel 直接双击打开中文及 √/× 不乱码）
-	IncludeTypeColumn   bool   `yaml:"include_type_column"`   // 是否输出“类型”列（如 vless, anytls, hysteria2, ss）
-	IncludeServerColumn bool   `yaml:"include_server_column"` // 是否输出“入口地址”列（server:port）
-	IncludeIPColumn     bool   `yaml:"include_ip_column"`     // 是否输出“落地IP”列
+	CSVFile           string `yaml:"csv_file"`                        // 导出的 CSV 文件路径
+	UTF8BOM           bool   `yaml:"utf8_bom"`                        // 写入 UTF-8 BOM 头（确保 Windows Excel 直接双击打开中文及 √/× 不乱码）
+	IncludeTypeColumn bool   `yaml:"include_type_column"`             // 是否输出“类型”列（如 vless, anytls, hysteria2, ss）
+	LegacyServerCol   *bool  `yaml:"include_server_column,omitempty"` // 已废弃（该列已删除），仅为兼容旧配置；值被忽略，validate 会提示
+	LegacyIPCol       *bool  `yaml:"include_ip_column,omitempty"`     // 已废弃（该列已删除），仅为兼容旧配置；值被忽略，validate 会提示
 }
 
 // DefaultConfig 返回默认配置
@@ -233,11 +233,9 @@ func DefaultConfig() *Config {
 			},
 		},
 		Output: OutputConfig{
-			CSVFile:             DefaultCSVFile,
-			UTF8BOM:             true,
-			IncludeTypeColumn:   true,
-			IncludeServerColumn: false,
-			IncludeIPColumn:     false,
+			CSVFile:           DefaultCSVFile,
+			UTF8BOM:           true,
+			IncludeTypeColumn: true,
 		},
 	}
 }

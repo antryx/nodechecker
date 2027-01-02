@@ -126,43 +126,36 @@ func TestFormatRegion(t *testing.T) {
 	}
 }
 
-// 风险/归属类列必须紧贴在地理基础列（「地区」及可选的「落地IP」）之后，不得被其他列穿插
+// 风险/归属类列必须紧贴在地理基础列「地区」之后，不得被其他列穿插
 func TestRiskColumnsFollowRegion(t *testing.T) {
 	want := []string{"核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号"}
-	for _, includeIP := range []bool{false, true} {
-		cfg := config.DefaultConfig()
-		cfg.Unlock.Enabled = true
-		cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"}
-		cfg.Output.IncludeIPColumn = includeIP
-		cfg.Output.CSVFile = filepath.Join(t.TempDir(), "all.csv")
+	cfg := config.DefaultConfig()
+	cfg.Unlock.Enabled = true
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"}
+	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "all.csv")
 
-		written, err := WriteCSVToPath(cfg, []tester.NodeReport{{Index: 1, Name: "n1", Type: "vless", Alive: true, Region: "JP", LandingIP: "1.2.3.4"}}, cfg.Output.CSVFile)
-		if err != nil {
-			t.Fatalf("includeIP=%v WriteCSVToPath failed: %v", includeIP, err)
-		}
-		raw, err := os.ReadFile(written)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
-		if err != nil {
-			t.Fatalf("csv parse failed: %v", err)
-		}
-		headers := rows[0]
+	written, err := WriteCSVToPath(cfg, []tester.NodeReport{{Index: 1, Name: "n1", Type: "vless", Alive: true, Region: "JP", LandingIP: "1.2.3.4"}}, cfg.Output.CSVFile)
+	if err != nil {
+		t.Fatalf("WriteCSVToPath failed: %v", err)
+	}
+	raw, err := os.ReadFile(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(raw), "\xEF\xBB\xBF"))).ReadAll()
+	if err != nil {
+		t.Fatalf("csv parse failed: %v", err)
+	}
+	headers := rows[0]
 
-		anchorCol := "地区"
-		if includeIP {
-			anchorCol = "落地IP"
-		}
-		anchorIdx := slices.Index(headers, anchorCol)
-		if anchorIdx < 0 {
-			t.Fatalf("includeIP=%v 缺少 %q 列: %v", includeIP, anchorCol, headers)
-		}
-		for i, col := range want {
-			got := slices.Index(headers, col)
-			if got != anchorIdx+1+i {
-				t.Errorf("includeIP=%v %q 应位于第 %d 列，实际第 %d 列（完整: %v）", includeIP, col, anchorIdx+2+i, got+1, headers)
-			}
+	anchorIdx := slices.Index(headers, "地区")
+	if anchorIdx < 0 {
+		t.Fatalf("缺少 地区 列: %v", headers)
+	}
+	for i, col := range want {
+		got := slices.Index(headers, col)
+		if got != anchorIdx+1+i {
+			t.Errorf("%q 应位于第 %d 列，实际第 %d 列（完整: %v）", col, anchorIdx+2+i, got+1, headers)
 		}
 	}
 }
@@ -305,7 +298,6 @@ func TestCSVRedactsCredentialsButKeepsNodeData(t *testing.T) {
 func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "out.csv")
-	cfg.Output.IncludeIPColumn = true
 	cfg.Unlock.Enabled = true
 	cfg.Unlock.Platforms = []string{"ip_usage", "ip_native"}
 	reports := []tester.NodeReport{{Name: "n", Type: "ss", Alive: true, Region: "=REGION", LandingIP: "=IP", Unlocks: map[string]unlock.Result{"ip_native": {RawValue: "=FORMULA"}}}}
@@ -328,7 +320,7 @@ func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 	if row["接入用途"] != "-" {
 		t.Fatalf("missing result shown locked: %q", row["接入用途"])
 	}
-	for _, k := range []string{"地区", "落地IP", "核心归属"} {
+	for _, k := range []string{"地区", "核心归属"} {
 		v, ok := row[k]
 		if !ok {
 			t.Fatalf("missing column %s in %v", k, rows[0])
