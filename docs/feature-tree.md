@@ -1,25 +1,25 @@
-# 功能树（v1.26.0，删净媒体解锁后重算）
+# 功能树（v1.26.1，删净媒体解锁后重算）
 
 一句话定位：**把一批代理节点跑一遍，输出「通不通 / 多快 / 出口 IP 干不干净」的 CSV 报表**。
 没有 GUI、没有常驻进程、不修改订阅，一切都是「一次性批处理 + 落地文件」。
 
-代码规模（本次逐文件统计，非估算）：生产 **17,104 行 / 30 个文件**，测试 **16,711 行 / 130 个文件**（**442 个 Go 测试 + 49 个 Python 测试**）；Go 1.27.5。
+代码规模（本次逐文件统计，非估算）：生产 **17,188 行 / 30 个文件**，测试 **16,984 行 / 131 个文件**（**451 个 Go 测试 + 49 个 Python 测试**）；Go 1.27.5。
 
 | 包 | 生产 | 文件 | 测试 | 文件 | Test |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `main`（仓库根 `src/`） | 1,028 | 1 | 552 | 6 | 18 |
 | `internal/parser` | 6,461 | 11 | 4,098 | 34 | 118 |
-| `internal/unlock` | 3,149 | 2 | 3,459 | 22 | 69 |
-| `internal/tester` | 2,236 | 1 | 3,717 | 22 | 88 |
-| `internal/validate` | 750 | 1 | 1,045 | 10 | 29 |
+| `internal/unlock` | 3,136 | 2 | 3,625 | 22 | 72 |
+| `internal/tester` | 2,309 | 1 | 3,827 | 23 | 94 |
+| `internal/validate` | 760 | 1 | 1,045 | 10 | 29 |
 | `internal/preflight` | 744 | 1 | 795 | 8 | 25 |
-| `internal/exporter` | 738 | 3 | 1,542 | 13 | 42 |
+| `internal/exporter` | 737 | 3 | 1,540 | 13 | 42 |
 | `internal/debuglog` | 707 | 4 | 774 | 6 | 20 |
 | `internal/progressbar` | 477 | 3 | 146 | 2 | 10 |
-| `internal/config` | 418 | 1 | 206 | 2 | 9 |
+| `internal/config` | 433 | 1 | 205 | 2 | 9 |
 | `internal/proxyclient` | 227 | 1 | 201 | 4 | 4 |
 | `internal/redact` | 169 | 1 | 176 | 1 | 10 |
-| **合计** | **17,104** | **30** | **16,711** | **130** | **442** |
+| **合计** | **17,188** | **30** | **16,984** | **131** | **451** |
 
 ---
 
@@ -55,7 +55,7 @@ node-checker
 │   ├── 1:1 行位语义：解析失败也保留一行（ParseError），绝不静默丢行
 │   └── 诊断：每来源独立告警、错误文案脱敏
 │
-├── 检测 internal/tester（2,236 行 / 单文件）
+├── 检测 internal/tester（2,309 行 / 单文件）
 │   ├── Runner：worker 池 + 三级闸门 speedPipeSem → heavySem → speedSem（排队不计入预算）
 │   ├── 同配置去重：仅名字不同的行共享一次拨号，输出仍 1:1（ReusedRowCount 上报）
 │   ├── 单节点预算 node_timeout_sec：各阶段共享，耗尽即截断并打 Truncated
@@ -72,19 +72,19 @@ node-checker
 │   ├── 落地 IP / 地区识别（Cloudflare trace + api.ip.sb + ipwho.is 三源交叉）
 │   └── 下载测速（1.5s 稳态目标窗口、读满即止、多流、死源看门狗、CDN 回退链）
 │
-├── 情报 internal/unlock（3,149 行 / 2 文件）
-│   ├── registry.go（564 行）：Register / ActivePlatformIDs / 分类 Risk / 去重 / 平台级超时收敛
+├── 情报 internal/unlock（3,136 行 / 2 文件）
+│   ├── registry.go（551 行）：Register / ActivePlatformIDs / 分类 Risk / 去重 / 平台级超时收敛
 │   ├── RunAllTraced：5 个 ip_* 共用一次「出口 IP 画像」（一个信号量位 + 单飞 + 进程级缓存）
 │   ├── ip_quality.go（2,585 行）：多源仲裁、限流冷却、缓存准入、CleanIP 归一化模型
 │   └── 检测器 5 项（见 §3）
 │
-├── 校验 internal/validate（750 行）
+├── 校验 internal/validate（760 行）
 │   ├── 9 组检查：normalized / inputs / network / latency / speed / unlock / output / advanced / proxy_env
 │   ├── 未知字段、平台 ID 拼错（最接近建议）、路径合法性、边界与溢出
 │   └── -online：实拉每个订阅，报 HTTP 状态与可解析节点数
 │
-├── 输出 internal/exporter（738 行）
-│   ├── csv.go（301 行）：列顺序固定、UTF-8 BOM、临时文件 + 原子落盘（硬链接，绝不覆盖旧文件）
+├── 输出 internal/exporter（737 行）
+│   ├── csv.go（300 行）：列顺序固定、UTF-8 BOM、临时文件 + 原子落盘（硬链接，绝不覆盖旧文件）
 │   ├── split.go（274 行）：按来源各写一份 CSV，{source}/{time} 占位符
 │   └── bucket.go（163 行）：桶名 = 别名 → 域名+路径片段 → 短哈希，绝不把凭据写进文件名
 │
@@ -215,15 +215,15 @@ advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
 
 ## 8. 结构观察
 
-**耦合热点（三文件占生产代码 37.7%）**
+**耦合热点（三文件占生产代码 42.2%）**
 
 | 文件 | 行数 | 为什么大 |
 | --- | ---: | --- |
 | `unlock/ip_quality.go` | 2,585 | 一个出口 IP 画像要同时喂 5 个 Risk 列，含多源仲裁、限速冷却、缓存准入 |
 | `parser/loader.go` | 2,365 | 7 级格式判定 + 25 类 scheme + 保序容错，全在一层 |
-| `tester/tester.go` | 2,236 | 四阶段 + 三级闸门 + 预算截断 + 重测 + 逐阶段诊断，单文件 |
+| `tester/tester.go` | 2,309 | 四阶段 + 三级闸门 + 预算截断 + 重测 + 逐阶段诊断，单文件 |
 
-**测试重心**：`parser` 118、`tester` 88、`unlock` 69、`exporter` 42 —— 四个包占 Go 测试的 71%，与「判定逻辑风险最高」一致；`redact`、`proxyclient`、`progressbar` 依赖人工核对。
+**测试重心**：`parser` 118、`tester` 94、`unlock` 72、`exporter` 42 —— 四个包占 Go 测试的 72%，与「判定逻辑风险最高」一致；`redact`、`proxyclient`、`progressbar` 依赖人工核对。
 
 **刻意的取舍（不是缺口）**
 - 一次性批处理：无守护进程、无定时任务、不写回订阅。
