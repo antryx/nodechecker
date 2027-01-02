@@ -120,7 +120,7 @@ type LatencyConfig struct {
 
 	// Samples 每个节点取几次冷启动样本、以最小值作为 TTFB（默认 2，上限 MaxLatencySamples）。
 	// 单次冷启动样本的抖动实测很大：同节点同地址间隔 5 分钟两次探测，比值 p10~p90 是
-	// 0.38~1.82（docs/optimization-review.md §3.18），取最小值能把噪声压掉而只多花一次握手。
+	// 0.38~1.82（docs/archive/optimization-review.md §3.18），取最小值能把噪声压掉而只多花一次握手。
 	Samples int `yaml:"samples"`
 }
 

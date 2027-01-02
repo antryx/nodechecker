@@ -19,14 +19,6 @@ type torExitListState struct {
 
 var torExitCache torExitListState
 
-func resetTorExitListCache() {
-	torExitCache.mu.Lock()
-	torExitCache.loaded = false
-	torExitCache.addrs = nil
-	torExitCache.expiresAt = time.Time{}
-	torExitCache.mu.Unlock()
-}
-
 type ipProfileRetryKey struct{}
 
 func withIPProfileRetries(ctx, from context.Context) context.Context {

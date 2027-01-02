@@ -30,7 +30,7 @@ func isNonRetryableDeadError(cur NodeReport) bool {
 		return true
 	}
 	// 重测只对「可能自己恢复」的故障有意义：超时、连接重置、提前关闭。
-	// 实测 65 次重测里 0 次转活、白花 77s 节点时间（docs/optimization-review.md §3.4）；
+	// 实测 65 次重测里 0 次转活、白花 77s 节点时间（docs/archive/optimization-review.md §3.4）；
 	// DNS 无结果 / 拒绝连接 / TLS 握手失败 / QUIC 失败 / 认证失败都是确定性故障，重试必然重复同一结果。
 	switch cur.FailureReason {
 	case ReasonRefused, ReasonDNS, ReasonTLS, ReasonQUIC, ReasonAuth:
@@ -231,7 +231,7 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 	}
 
 	// 单次冷启动样本的抖动远大于节点之间的真实差异（同节点同地址两次探测 p10~p90 = 0.38~1.82，
-	// 见 docs/optimization-review.md §3.18），因此按 latency.samples 再补采几次冷启动样本、取最小值：
+	// 见 docs/archive/optimization-review.md §3.18），因此按 latency.samples 再补采几次冷启动样本、取最小值：
 	// 最小值最接近节点「最好可达延迟」，也天然抵抗排队/丢包造成的尖峰。
 	if samples := r.cfg.Latency.Samples; samples > 1 && !errors.Is(ctx.Err(), context.Canceled) {
 		sampleTimeout := latencySampleTimeout(ttfbMs, pingTimeout)

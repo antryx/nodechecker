@@ -99,7 +99,7 @@ node-checker
     │   Windows 交叉编译）/ windows-exporter（Windows 上跑 exporter+validate+debuglog）/ remote（dispatch 远程执行）
     ├── CI govulncheck.yml：push / PR / 每周一 cron
     ├── node-checker-run.yml：run-checker（真实订阅矩阵 + 证据审计）/ package / publish_release
-    ├── scripts/：verify-matrix.sh（5 条真实订阅回归）、analyze_artifact.py（证据审计）、
+    ├── scripts/：analyze_artifact.py（证据审计）、
     │   arena_loop.py（借 Actions 当算力 + 验证闭环，只读不 merge/release）+ arena_redact.py（脱敏与任务校验）+ arena_evidence.py（证据解析与渲染），均从 arena_loop 拆出 + 4 个测试文件
     └── run.bat / build.bat：Windows 双击入口（带参数分流）与本地打包（release/ 目录）
 ```

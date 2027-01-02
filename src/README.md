@@ -10,7 +10,6 @@
 | `main.go` | 命令行入口：参数解析、配置加载、调度各包完成测速与导出 |
 | `main_cli_test.go` / `main_source_log_test.go` / `main_summary_test.go` / `main_url_trailing_regression_test.go` | 覆盖 CLI 参数合并、来源日志、汇总输出与 URL 尾随回归 |
 | `build.bat` | Windows 一键编译，见下文 |
-| `nodes.example.txt` | 示例节点文件（占位地址），可拖给 `release\run.bat` 做冒烟测试 |
 | `internal/` | 业务包，`internal` 保证不会被外部模块导入 |
 
 `internal/` 各包职责：
