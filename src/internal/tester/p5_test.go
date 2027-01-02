@@ -104,8 +104,9 @@ func TestP5RetryZeroSpeedSkipsStages123(t *testing.T) {
 	if !rep.Retried || rep.Attempts != 2 || rep.RetryReason != "带宽为 0" {
 		t.Fatalf("unexpected retry metadata: retried=%v attempts=%d reason=%q", rep.Retried, rep.Attempts, rep.RetryReason)
 	}
-	if got := probeHits.Load(); got != 1 {
-		t.Fatalf("latency stage should run exactly one TTFB probe, got %d", got)
+	// 延迟阶段每个节点固定采 latency.samples 次冷启动样本（默认 2）；重测只跑带宽阶段，不会再采。
+	if got, want := probeHits.Load(), int32(cfg.Latency.Samples); got != want {
+		t.Fatalf("latency stage should run exactly %d TTFB probes (latency.samples), got %d", want, got)
 	}
 	if got, want := downHits.Load(), 2*streams; got != want {
 		t.Fatalf("speed stage should run twice (%d down hits), got %d", want, got)
@@ -175,8 +176,8 @@ func TestP5RetryZeroSpeedRespectsMaxAttempts3(t *testing.T) {
 	if !rep.Alive || !rep.Retried || rep.Attempts != 3 || !rep.SpeedFailed || rep.RetryReason != "带宽为 0" {
 		t.Fatalf("unexpected report: %+v", rep)
 	}
-	if want := 3 * int32(config.DefaultConfig().SpeedTest.Streams); probeHits.Load() != 1 || downHits.Load() != want {
-		t.Fatalf("probeHits=%d downHits=%d, want 1（重测只跑带宽阶段）and %d", probeHits.Load(), downHits.Load(), want)
+	if wantProbes, wantDown := int32(cfg.Latency.Samples), 3*int32(config.DefaultConfig().SpeedTest.Streams); probeHits.Load() != wantProbes || downHits.Load() != wantDown {
+		t.Fatalf("probeHits=%d downHits=%d, want %d（重测只跑带宽阶段，延迟不再重复采样）and %d", probeHits.Load(), downHits.Load(), wantProbes, wantDown)
 	}
 }
 

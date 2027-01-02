@@ -74,10 +74,10 @@ func TestPickBestColdSampleSingleSampleProbesNothing(t *testing.T) {
 // 补充采样的超时以首样本为基准放宽 3 倍，下限 1s、上限 latency.timeout_ms。
 func TestLatencySampleTimeoutBounds(t *testing.T) {
 	cases := []struct {
-		firstMs  float64
-		ping     time.Duration
-		want     time.Duration
-		why      string
+		firstMs float64
+		ping    time.Duration
+		want    time.Duration
+		why     string
 	}{
 		{200, 5 * time.Second, time.Second, "3 倍后仍低于 1s，取下限"},
 		{400, 5 * time.Second, 1200 * time.Millisecond, "3 倍=1.2s"},
