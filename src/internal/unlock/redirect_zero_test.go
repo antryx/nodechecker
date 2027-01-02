@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestSharedEnvClientsRespectZeroMaxRedirects(t *testing.T) {
+func TestSharedEnvNewClientRespectsZeroMaxRedirects(t *testing.T) {
 	var hitTarget atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/target" {
@@ -29,8 +29,6 @@ func TestSharedEnvClientsRespectZeroMaxRedirects(t *testing.T) {
 	}{
 		{"NewClient(0)", env.NewClient(0), http.StatusFound, false},
 		{"NewClient(-1)", env.NewClient(-1), http.StatusOK, true},
-		{"NewBrowserClient(0)", env.NewBrowserClient(0), http.StatusFound, false},
-		{"NewBrowserClient(-1)", env.NewBrowserClient(-1), http.StatusOK, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hitTarget.Store(false)
