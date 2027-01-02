@@ -152,7 +152,7 @@ inputs:     subscriptions [] / local_files [] / manual_nodes [] / source_names {
             expand_providers true / allow_private_hosts false
 network:    concurrent 12 / speed_concurrent 4 / node_timeout_sec 180 / enable_ipv6 false /
             preflight true / dns_servers [223.5.5.5, 119.29.29.29, 1.1.1.1, 8.8.8.8]
-latency:    enabled true / probe_url / fallback_probe_url / timeout_ms 5000
+latency:    enabled true / probe_url / fallback_probe_url / timeout_ms 5000 / samples 2
 speedtest:  enabled true / download_url / fallback_urls [cachefly, proof.ovh] / download_mb 20 /
             timeout_sec 10 / streams 2 / skip_if_dead true
 unlock:     enabled true / concurrent 8 / timeout_sec 10 / retries 2 /

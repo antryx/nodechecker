@@ -1303,10 +1303,82 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 		}
 	}
 
+	// 单次冷启动样本的抖动远大于节点之间的真实差异（同节点同地址两次探测 p10~p90 = 0.38~1.82，
+	// 见 docs/optimization-review.md §3.18），因此按 latency.samples 再补采几次冷启动样本、取最小值：
+	// 最小值最接近节点「最好可达延迟」，也天然抵抗排队/丢包造成的尖峰。
+	if samples := r.cfg.Latency.Samples; samples > 1 && !errors.Is(ctx.Err(), context.Canceled) {
+		sampleTimeout := latencySampleTimeout(ttfbMs, pingTimeout)
+		best, bestMs, bestIdx, failed := pickBestColdSample(cold, ttfbMs, samples, sampleTimeout, func(timeout time.Duration) probeOutcome {
+			// 每条样本都必须是冷启动：先断掉上一条样本留下的空闲连接（含代理隧道），
+			// 否则复用 Keep-Alive 连接测到的只是「首包」，TTFB 会被压到真实值的零头。
+			if pClient.Transport != nil {
+				pClient.Transport.CloseIdleConnections()
+			}
+			return probeHTTPOnceTimed(ctx, httpCli, targetURL, timeout, true)
+		})
+		cold, ttfbMs = best, bestMs
+		if r.debug {
+			note := fmt.Sprintf("%d 次冷启动取最小", samples)
+			if bestIdx > 0 {
+				note += fmt.Sprintf("（第 %d 次最优）", bestIdx+1)
+			}
+			if failed > 0 {
+				note += fmt.Sprintf("，%d 次补充采样未成功", failed)
+			}
+			rep.fallbackNote = appendNote(rep.fallbackNote, note)
+		}
+	}
+
 	rep.Alive = true
 	rep.TTFBMs = math.Round(ttfbMs)
 	rep.ColdTiming = cold.Timing
 	return true, false
+}
+
+// appendNote 用诊断链路的分隔符追加一段说明，避免各处重复判空。
+func appendNote(existing, add string) string {
+	if add == "" {
+		return existing
+	}
+	if existing == "" {
+		return add
+	}
+	return existing + "｜" + add
+}
+
+// latencySampleTimeout 是补充采样的单次超时：以首个样本耗时为基准放宽 3 倍，下限 1 秒，
+// 上限仍是 latency.timeout_ms。补充样本只用于「取最小」，一次失败只是少一个候选，
+// 不必为它把整个 pingTimeout 再等一遍。
+func latencySampleTimeout(firstMs float64, pingTimeout time.Duration) time.Duration {
+	if firstMs <= 0 {
+		return pingTimeout
+	}
+	t := time.Duration(firstMs*3) * time.Millisecond
+	if t < time.Second {
+		t = time.Second
+	}
+	if pingTimeout > 0 && t > pingTimeout {
+		t = pingTimeout
+	}
+	return t
+}
+
+// pickBestColdSample 在首个冷启动样本之外再取 samples-1 个补充样本，返回耗时最小的那个。
+// 补充样本失败（超时 / 被探测地址限流）只计数，不改变已得结果，也不影响节点存活判定；
+// 返回值 bestIdx 是最优样本的序号（0 表示首次采样即最小）。
+func pickBestColdSample(first probeOutcome, firstMs float64, samples int, sampleTimeout time.Duration, probe func(time.Duration) probeOutcome) (probeOutcome, float64, int, int) {
+	best, bestMs, bestIdx, failed := first, firstMs, 0, 0
+	for i := 1; i < samples; i++ {
+		next := probe(sampleTimeout)
+		if !next.OK {
+			failed++
+			continue
+		}
+		if next.Ms < bestMs {
+			best, bestMs, bestIdx = next, next.Ms, i
+		}
+	}
+	return best, bestMs, bestIdx, failed
 }
 
 // probeHTTPOnceDetail 发一次探测请求，返回耗时 / 成功与否 / 失败原因（用于 -debug 诊断链路）
@@ -1316,7 +1388,8 @@ func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL 
 }
 
 // ProbeTiming 冷启动探测的分段耗时（毫秒，0 表示未捕获到该段）。
-// 只在本阶段第 1 次（冷启动）探测时有意义：后续采样复用 Keep-Alive 连接，不会再触发建连 / TLS 事件。
+// 只有「冷启动」那一次探测有意义：延迟阶段每次采样前都会断掉空闲连接重新建连，
+// 因此分段对应的是最优样本那一次的真实建连 / TLS / 首包，而不是复用连接后的读数。
 // 分段全部由 net/http 自身的 httptrace 钩子切出，不依赖节点协议的拨号实现（TCP / QUIC 类协议都适用）：
 //
 //	GetConn ──► TLS 握手开始 ──► TLS 握手完成 ──► GotConn ──► 首字节

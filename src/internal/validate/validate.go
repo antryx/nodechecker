@@ -143,6 +143,11 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 	if probe.Advanced.Retry.MaxAttempts > 3 {
 		res.add(LevelWarn, "advanced.retry.max_attempts", fmt.Sprintf("尝试次数 %d 超过上限", probe.Advanced.Retry.MaxAttempts), "程序将按 3 次执行；建议设为 2")
 	}
+	// 同理：latency.samples 超上限会被 Normalize 截断，提示时用原始值。
+	if probe.Latency.Samples > config.MaxLatencySamples {
+		res.add(LevelWarn, "latency.samples", fmt.Sprintf("延迟采样次数 %d 超过上限", probe.Latency.Samples),
+			fmt.Sprintf("程序将按 %d 次执行；2~3 次已足够压制抖动，再多只是让每个节点多一次握手", config.MaxLatencySamples))
+	}
 	checkInputs(res, cfg)
 	checkNetwork(res, cfg)
 	checkLatency(res, cfg)
@@ -177,6 +182,7 @@ func checkNormalizedNegativeValues(res *Result, raw, effective *config.Config) {
 		{"network.speed_concurrent", raw.Network.SpeedConcurrent, effective.Network.SpeedConcurrent},
 		{"network.node_timeout_sec", raw.Network.NodeTimeoutSec, effective.Network.NodeTimeoutSec},
 		{"latency.timeout_ms", raw.Latency.TimeoutMS, effective.Latency.TimeoutMS},
+		{"latency.samples", raw.Latency.Samples, effective.Latency.Samples},
 		{"speedtest.download_mb", raw.SpeedTest.DownloadMB, effective.SpeedTest.DownloadMB},
 		{"speedtest.timeout_sec", raw.SpeedTest.TimeoutSec, effective.SpeedTest.TimeoutSec},
 		{"speedtest.streams", raw.SpeedTest.Streams, effective.SpeedTest.Streams},
@@ -402,6 +408,10 @@ func checkLatency(res *Result, cfg *config.Config) {
 	}
 	if !validHTTPURL(l.FallbackProbeURL) {
 		res.add(LevelError, "latency.fallback_probe_url", "备用探测地址必须以 http:// 或 https:// 开头", "推荐 https://www.gstatic.com/generate_204")
+	}
+	if l.Samples <= 1 {
+		res.add(LevelInfo, "latency.samples", "只采样 1 次：单次冷启动样本的抖动 p10~p90 约 0.38~1.82 倍，按 TTFB 排序不稳",
+			"建议保持默认 2（取两次冷启动的最小值），代价只是每个节点多一次握手")
 	}
 	if strings.Contains(l.ProbeURL, "gstatic") || strings.Contains(strings.ToLower(l.ProbeURL), "google") {
 		res.add(LevelInfo, "latency.probe_url", "使用 Google 探测地址在国内部分网络下会额外增加延迟",

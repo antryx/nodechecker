@@ -117,7 +117,16 @@ type LatencyConfig struct {
 	ProbeURL         string `yaml:"probe_url"`          // 探测地址；冷启动测一次 TTFB（隧道建立 + TLS + 首字节）
 	FallbackProbeURL string `yaml:"fallback_probe_url"` // 主探测地址不可达时的备用探测地址
 	TimeoutMS        int    `yaml:"timeout_ms"`         // 单次探测超时时间（毫秒）
+
+	// Samples 每个节点取几次冷启动样本、以最小值作为 TTFB（默认 2，上限 MaxLatencySamples）。
+	// 单次冷启动样本的抖动实测很大：同节点同地址间隔 5 分钟两次探测，比值 p10~p90 是
+	// 0.38~1.82（docs/optimization-review.md §3.18），取最小值能把噪声压掉而只多花一次握手。
+	Samples int `yaml:"samples"`
 }
+
+// MaxLatencySamples 是 latency.samples 的上限：每多采一次就多一次完整冷启动握手
+// （隧道建立 + TLS + 首包），超过 5 次对压制抖动已没有边际收益，只是拖慢整轮检测。
+const MaxLatencySamples = 5
 
 // SpeedTestConfig 下载带宽测速配置
 type SpeedTestConfig struct {
@@ -182,6 +191,7 @@ func DefaultConfig() *Config {
 			ProbeURL:         "https://cp.cloudflare.com/generate_204",
 			FallbackProbeURL: "https://www.gstatic.com/generate_204",
 			TimeoutMS:        5000,
+			Samples:          2,
 		},
 		SpeedTest: SpeedTestConfig{
 			Enabled:     true,
@@ -329,6 +339,12 @@ func (c *Config) Normalize() {
 	}
 	if c.Latency.TimeoutMS <= 0 {
 		c.Latency.TimeoutMS = d.Latency.TimeoutMS
+	}
+	if c.Latency.Samples <= 0 {
+		c.Latency.Samples = d.Latency.Samples
+	}
+	if c.Latency.Samples > MaxLatencySamples {
+		c.Latency.Samples = MaxLatencySamples
 	}
 	if c.SpeedTest.DownloadMB <= 0 {
 		c.SpeedTest.DownloadMB = d.SpeedTest.DownloadMB
