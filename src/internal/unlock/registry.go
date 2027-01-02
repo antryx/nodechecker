@@ -361,6 +361,36 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	return results
 }
 
+// NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。
+func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
+	if maxRedirects < 0 {
+		maxRedirects = 5
+	}
+	return &http.Client{
+		Transport: e.BaseTransport,
+		// 注意：这里刻意不设置 http.Client.Timeout。
+		//
+		// 原因：外层 RunAllTraced 已经用 unlock.timeout_sec 建立了 attemptCtx；
+		// 检测器若再硬编码 10s/12s 的 Client.Timeout，两个时限取最小值，
+		// 用户调大 timeout_sec 时会被硬编码值抢先超时。
+		// http.Client.Timeout 是「整个请求的总时限」，会与 ctx 取最小值——
+		// 于是用户把 timeout_sec 调大（如 20s）时，会被这里的 10s 抢先超时，
+		// 配置静默失效。改为只依赖 ctx 超时后：
+		//   · 默认情况行为不变（attemptCtx 仍是 timeout_sec，默认 10s）
+		//   · 用户调大 timeout_sec 时能真正生效
+		//   · 未包 ctx 超时的调用点仍受外层 ctx 保护
+		Timeout: 0,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// via includes the initial request. Allow exactly maxRedirects
+			// redirects; stopping at >= would permit only maxRedirects-1.
+			if len(via) > maxRedirects {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
+}
+
 func normalizeUnlockRetries(retries int) int {
 	if retries < 0 {
 		return 0

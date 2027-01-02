@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul 2>&1
 setlocal EnableExtensions DisableDelayedExpansion
-title node-checker 节点测速与解锁检测
+title node-checker 节点测速与 IP 情报检测
 cd /d "%~dp0"
 set "EXE=node-checker-windows-amd64.exe"
 set "CFG=config.yaml"
