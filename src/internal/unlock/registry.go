@@ -489,7 +489,6 @@ func doRequestReadHeadersTruncated(
 	return resp.StatusCode, respHeader, data, finalURL, truncated, nil
 }
 
-
 // validISOAlpha2 要求代码精确等于 ISO 3166-1 alpha-2，排除 ByName 模糊别名
 // （如 UK→GB、JA→JM、XX→None）与历史/非国家码（AN）。
 func validISOAlpha2(cc string) bool {
@@ -506,7 +505,6 @@ func validISOAlpha2(cc string) bool {
 func IsValidISO2Country(cc string) bool {
 	return validISOAlpha2(cc)
 }
-
 
 func fmtErr(err error) Result {
 	return Result{Status: StatusError, Err: err}

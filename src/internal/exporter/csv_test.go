@@ -30,11 +30,11 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 			TTFBMs:        185,
 			Region:        "JP",
 			Unlocks: map[string]unlock.Result{
-				"ip_native":   {RawValue: "原生"},
-				"ip_usage":    {RawValue: "住宅"},
-				"ip_subnet":   {RawValue: "正常"},
-				"ip_anon":     {RawValue: "无"},
-				"ip_abuse":    {RawValue: "无"},
+				"ip_native": {RawValue: "原生"},
+				"ip_usage":  {RawValue: "住宅"},
+				"ip_subnet": {RawValue: "正常"},
+				"ip_anon":   {RawValue: "无"},
+				"ip_abuse":  {RawValue: "无"},
 			},
 		},
 		{

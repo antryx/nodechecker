@@ -769,15 +769,15 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 						statusText = "未检测"
 					}
 					line := debuglog.UnlockTraceLine{
-						Platform:     res.PlatformID,
-						Column:       res.ColumnName,
-						Status:       statusText,
-						Outcome:      res.Outcome(),
-						Reason:       res.Reason,
-						Evidence:     res.Evidence,
-						Note:         res.Note,
-						Error:        errMsg,
-						ElapsedMs:    float64(elapsed.Microseconds()) / 1000,
+						Platform:  res.PlatformID,
+						Column:    res.ColumnName,
+						Status:    statusText,
+						Outcome:   res.Outcome(),
+						Reason:    res.Reason,
+						Evidence:  res.Evidence,
+						Note:      res.Note,
+						Error:     errMsg,
+						ElapsedMs: float64(elapsed.Microseconds()) / 1000,
 					}
 					traceMu.Lock()
 					replaced := false

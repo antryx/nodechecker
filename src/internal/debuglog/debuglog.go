@@ -420,15 +420,15 @@ type Stage struct {
 
 // UnlockTraceLine 单个 IP 情报检测项的结果
 type UnlockTraceLine struct {
-	Platform     string  `json:"platform"`
-	Column       string  `json:"column"`
-	Status       string  `json:"status"`
-	Outcome      string  `json:"outcome,omitempty"`
-	Reason       string  `json:"reason,omitempty"`
-	Evidence     string  `json:"evidence,omitempty"`
-	Note         string  `json:"note,omitempty"`
-	Error        string  `json:"error,omitempty"`
-	ElapsedMs    float64 `json:"elapsed_ms"`
+	Platform  string  `json:"platform"`
+	Column    string  `json:"column"`
+	Status    string  `json:"status"`
+	Outcome   string  `json:"outcome,omitempty"`
+	Reason    string  `json:"reason,omitempty"`
+	Evidence  string  `json:"evidence,omitempty"`
+	Note      string  `json:"note,omitempty"`
+	Error     string  `json:"error,omitempty"`
+	ElapsedMs float64 `json:"elapsed_ms"`
 }
 
 var reUnsafeFileChars = strings.NewReplacer(
