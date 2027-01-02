@@ -3,15 +3,15 @@
 一句话定位：**把一批代理节点跑一遍，输出「通不通 / 多快 / 出口 IP 干不干净」的 CSV 报表**。
 没有 GUI、没有常驻进程、不修改订阅，一切都是「一次性批处理 + 落地文件」。
 
-代码规模（本次逐文件统计，非估算）：生产 **17,515 行 / 65 个文件**，测试 **16,984 行 / 131 个文件**（**451 个 Go 测试 + 49 个 Python 测试**）；Go 1.27.5。
+代码规模（本次逐文件统计，非估算）：生产 **17,474 行 / 65 个文件**，测试 **16,964 行 / 132 个文件**（**449 个 Go 测试 + 50 个 Python 测试**）；Go 1.27.5。
 
 | 包 | 生产 | 文件 | 测试 | 文件 | Test |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `main`（仓库根 `src/`） | 1,070 | 5 | 552 | 6 | 18 |
-| `internal/parser` | 6,579 | 27 | 4,098 | 34 | 118 |
-| `internal/unlock` | 3,208 | 10 | 3,625 | 22 | 72 |
-| `internal/tester` | 2,375 | 5 | 3,827 | 23 | 94 |
-| `internal/validate` | 760 | 1 | 1,045 | 10 | 29 |
+| `internal/parser` | 6,570 | 27 | 4,098 | 34 | 118 |
+| `internal/unlock` | 3,181 | 10 | 3,605 | 23 | 70 |
+| `internal/tester` | 2,370 | 5 | 3,827 | 23 | 94 |
+| `internal/validate` | 789 | 4 | 1,045 | 10 | 29 |
 | `internal/preflight` | 744 | 1 | 795 | 8 | 25 |
 | `internal/exporter` | 737 | 3 | 1,540 | 13 | 42 |
 | `internal/debuglog` | 707 | 4 | 774 | 6 | 20 |
@@ -19,7 +19,7 @@
 | `internal/config` | 433 | 1 | 205 | 2 | 9 |
 | `internal/proxyclient` | 227 | 1 | 201 | 4 | 4 |
 | `internal/redact` | 169 | 1 | 176 | 1 | 10 |
-| **合计** | **17,515** | **65** | **16,984** | **131** | **451** |
+| **合计** | **17,474** | **65** | **16,964** | **132** | **449** |
 
 ---
 
@@ -36,7 +36,7 @@ node-checker
 │   ├── 逐节点进度打印 + 汇总 + 失败分布（按 FailureReason 枚举，不做中文子串匹配）
 │   └── 收尾：失败明细落盘、链路自检、按来源分文件导出
 │
-├── 输入 internal/parser（6,461 行 / 11 文件）
+├── 输入 internal/parser（6,570 行 / 27 文件）
 │   ├── 来源编排 ParseSources：远程订阅（有界并发，按书写顺序归位）/ 本地文件 / 手贴节点，三路合并
 │   ├── 拉取与格式识别（loader*.go 共 8 个文件，7 级判定）
 │   │   ├── 0 整段 ssd://（ShadowsocksD，85 行）
@@ -50,12 +50,12 @@ node-checker
 │   ├── 分享链接协议表（nodekey.go，31 个别名 / 25 类 scheme）：ss / ssr / ssd / vmess / vless / trojan /
 │   │   hysteria(2) / tuic(5) / juicity / anytls / wireguard / mierus / snell / ssh / socks4|5(h) /
 │   │   http(s) / openvpn / sudoku / masque / trusttunnel
-│   ├── 转换 convert*.go（7 个文件，2,598 行）：URI ↔ Mihomo 配置
+│   ├── 转换 convert*.go（7 个文件，2,593 行）：URI ↔ Mihomo 配置
 │   ├── 归一化 normalize*.go（5 个文件，774 行）：别名映射、类型收敛、Clash ↔ Mihomo 兼容
 │   ├── 1:1 行位语义：解析失败也保留一行（ParseError），绝不静默丢行
 │   └── 诊断：每来源独立告警、错误文案脱敏
 │
-├── 检测 internal/tester（tester*.go 共 5 个文件，2,375 行）
+├── 检测 internal/tester（tester*.go 共 5 个文件，2,370 行）
 │   ├── Runner：worker 池 + 三级闸门 speedPipeSem → heavySem → speedSem（排队不计入预算）
 │   ├── 同配置去重：仅名字不同的行共享一次拨号，输出仍 1:1（ReusedRowCount 上报）
 │   ├── 单节点预算 node_timeout_sec：各阶段共享，耗尽即截断并打 Truncated
@@ -72,10 +72,10 @@ node-checker
 │   ├── 落地 IP / 地区识别（Cloudflare trace + api.ip.sb + ipwho.is 三源交叉）
 │   └── 下载测速（1.5s 稳态目标窗口、读满即止、多流、死源看门狗、CDN 回退链）
 │
-├── 情报 internal/unlock（3,136 行 / 2 文件）
-│   ├── registry.go（551 行）：Register / ActivePlatformIDs / 分类 Risk / 去重 / 平台级超时收敛
+├── 情报 internal/unlock（3,181 行 / 10 文件）
+│   ├── registry.go（532 行）：Register / ActivePlatformIDs / 分类 Risk / 去重 / 平台级超时收敛
 │   ├── RunAllTraced：5 个 ip_* 共用一次「出口 IP 画像」（一个信号量位 + 单飞 + 进程级缓存）
-│   ├── ip_quality*.go（9 个文件，约 2,660 行）：多源仲裁、限流冷却、缓存准入、CleanIP 归一化模型
+│   ├── ip_quality*.go（9 个文件，约 2,650 行）：多源仲裁、限流冷却、缓存准入、CleanIP 归一化模型
 │   └── 检测器 5 项（见 §3）
 │
 ├── 校验 internal/validate（4 个文件，789 行）
@@ -219,11 +219,11 @@ advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
 
 | 文件 | 行数 | 为什么大 |
 | --- | ---: | --- |
-| `unlock/ip_quality*.go`（原 ip_quality.go 2,585 行，现 9 个文件） | ~2,660 | 一个出口 IP 画像要同时喂 5 个 Risk 列，含多源仲裁、限速冷却、缓存准入；拆为 tables / build / cache / profile / http / sources / model / detect |
-| `parser/loader*.go`（原 loader.go 2,365 行，现 8 个文件） | ~2,430 | 7 级格式判定 + 25 类 scheme + 保序容错；拆为 fetch / content / mixed / lines / uri / sip008 / entries |
-| `tester/tester*.go`（原 tester.go 2,309 行，现 5 个文件） | ~2,375 | 四阶段 + 三级闸门 + 预算截断 + 重测 + 逐阶段诊断；拆为 single / probe / classify / speed |
+| `unlock/ip_quality*.go`（原 ip_quality.go 2,585 行，现 9 个文件） | ~2,650 | 一个出口 IP 画像要同时喂 5 个 Risk 列，含多源仲裁、限速冷却、缓存准入；拆为 tables / build / cache / profile / http / sources / model / detect |
+| `parser/loader*.go`（原 loader.go 2,365 行，现 8 个文件） | ~2,420 | 7 级格式判定 + 25 类 scheme + 保序容错；拆为 fetch / content / mixed / lines / uri / sip008 / entries |
+| `tester/tester*.go`（原 tester.go 2,309 行，现 5 个文件） | ~2,370 | 四阶段 + 三级闸门 + 预算截断 + 重测 + 逐阶段诊断；拆为 single / probe / classify / speed |
 
-**测试重心**：`parser` 118、`tester` 94、`unlock` 72、`exporter` 42 —— 四个包占 Go 测试的 72%，与「判定逻辑风险最高」一致；`redact`、`proxyclient`、`progressbar` 依赖人工核对。
+**测试重心**：`parser` 118、`tester` 94、`unlock` 70、`exporter` 42 —— 四个包占 Go 测试的 72%，与「判定逻辑风险最高」一致；`redact`、`proxyclient`、`progressbar` 依赖人工核对。
 
 **刻意的取舍（不是缺口）**
 - 一次性批处理：无守护进程、无定时任务、不写回订阅。
