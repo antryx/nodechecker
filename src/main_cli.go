@@ -58,7 +58,7 @@ func applyCLIOverrides(cfg *config.Config, opts cliOverrides) {
 	if opts.noPreflight {
 		cfg.Network.Preflight = false
 	}
-	// -debug 与 advanced.debug 共用同一个展开点：三个具体开关只在这里定义一次。
+	// -debug 展开点：具体开关只在 ApplyDebugBundle 里定义一次。
 	cfg.ApplyDebugBundle()
 }
 

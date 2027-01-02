@@ -160,7 +160,7 @@ unlock:     enabled true / concurrent 8 / timeout_sec 10 / retries 2 /
             ip_api_url / ip_https_url
 output:     csv_file "output/{source}_{time}.csv" / utf8_bom true / include_type_column true
 advanced:   retry{enabled,max_attempts 2} / logs{enabled false,dir "logs"} /
-            progress_bar{enabled,use_color} / debug false
+            （进度条开关与 debug 仅命令行）
 ```
 
 规模上限常量集中在 `config` 包（`MaxSpeedDownloadMB`、`MaxNodeTimeoutSec`、`MaxSpeedStreams 64`、`MaxUnlockRetries`、`MaxTotalSpeedLimitMiBS`…），`main` 与 `validate` 引用同一批常量 —— 结构性保证「校验通过 ≠ 运行时崩」。根目录 `config.yaml` 与 `DefaultConfig()` 的一致性有测试守护。

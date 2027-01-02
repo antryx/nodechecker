@@ -134,6 +134,17 @@ func checkOutput(res *Result, cfg *config.Config) {
 func checkAdvanced(res *Result, cfg *config.Config) {
 	a := cfg.Advanced
 
+	// 已删除的诊断/进度条配置键：旧配置仍可解析，但值被忽略。
+	if a.LegacyDebug != nil {
+		res.add(LevelWarn, "advanced.debug", "该配置项已删除，此值被忽略", "需要详细诊断请用命令行 -debug；只想留崩溃堆栈与失败明细请开 advanced.logs.enabled")
+	}
+	if a.ProgressBar.LegacyEnabled != nil {
+		res.add(LevelWarn, "advanced.progress_bar.enabled", "该配置项已删除，此值被忽略", "关闭进度条请用命令行 -no-progress")
+	}
+	if a.ProgressBar.LegacyUseColor != nil {
+		res.add(LevelWarn, "advanced.progress_bar.use_color", "该配置项已删除，此值被忽略", "关闭彩色输出请用命令行 -no-color")
+	}
+
 	if a.Retry.Enabled {
 	} else {
 		res.add(LevelInfo, "advanced.retry.enabled", "未启用失败自动重测，偶发抖动会被如实记为 0 分",

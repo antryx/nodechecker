@@ -462,3 +462,26 @@ func TestDeprecatedCSVColumnKeysAreAcceptedWithWarning(t *testing.T) {
 		t.Fatalf("missing deprecation warnings: %v", warned)
 	}
 }
+
+// 已删除的诊断/进度条配置键：旧配置必须仍能解析，但值被忽略并给出提示。
+func TestDeprecatedDebugAndProgressKeysAreAcceptedWithWarning(t *testing.T) {
+	p := writeTemp(t, "advanced:\n  debug: true\n  progress_bar:\n    enabled: false\n    use_color: false\n")
+	r := validateConfigFile(p)
+	warned := map[string]bool{}
+	for _, i := range r.Issues {
+		if strings.Contains(i.Problem, "拼写错误") {
+			t.Fatalf("legacy key rejected as unknown: %+v", i)
+		}
+		switch i.Field {
+		case "advanced.debug", "advanced.progress_bar.enabled", "advanced.progress_bar.use_color":
+			if i.Level != LevelWarn {
+				t.Fatalf("legacy key should be a warning, got %+v", i)
+			}
+			warned[i.Field] = true
+		}
+	}
+	if len(warned) != 3 {
+		t.Fatalf("missing deprecation warnings: %v", warned)
+	}
+}
+

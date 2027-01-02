@@ -52,9 +52,10 @@ type AdvancedConfig struct {
 	Retry       RetryConfig       `yaml:"retry"`        // 失败节点自动重测
 	Logs        LogsConfig        `yaml:"logs"`         // 诊断日志（崩溃堆栈 + 失败明细；键名与目录名统一为 logs）
 	ProgressBar ProgressBarConfig `yaml:"progress_bar"` // 实时进度条
-	// Debug 是「详细诊断」总开关，等价于命令行的 -debug：开启后展开成 logs.enabled，
-	// 即逐节点链路与失败明细一次性打开。只想留崩溃堆栈/失败明细就别开它，直接开 logs.enabled。
-	Debug bool `yaml:"debug"`
+	// Debug 是「详细诊断」运行时开关，只由命令行 -debug 设置（配置键 advanced.debug 已删除）。
+	Debug bool `yaml:"-"`
+	// LegacyDebug 仅为兼容旧配置：值被忽略，validate 会提示改用 -debug 或 advanced.logs.enabled。
+	LegacyDebug *bool `yaml:"debug,omitempty"`
 }
 
 // RetryConfig 失败节点自动重测配置
@@ -76,8 +77,12 @@ type LogsConfig struct {
 
 // ProgressBarConfig 实时进度条配置
 type ProgressBarConfig struct {
-	Enabled  bool `yaml:"enabled"`   // 是否显示单行实时进度条
-	UseColor bool `yaml:"use_color"` // 是否使用 ANSI 颜色（Windows 10+ / Windows Terminal 支持）
+	// Enabled / UseColor 只由命令行 -no-progress / -no-color 关闭（配置键已删除）。
+	Enabled  bool `yaml:"-"`
+	UseColor bool `yaml:"-"`
+	// 以下为兼容旧配置的废弃键：值被忽略，validate 会提示。
+	LegacyEnabled  *bool `yaml:"enabled,omitempty"`
+	LegacyUseColor *bool `yaml:"use_color,omitempty"`
 }
 
 // InputsConfig 节点来源配置（支持远程订阅链接、本地文件、配置内直接粘贴）
@@ -396,8 +401,7 @@ func (c *Config) Normalize() {
 	c.ApplyDebugBundle()
 }
 
-// ApplyDebugBundle 把 Advanced.Debug 展开成两个具体开关（幂等）。
-// 命令行 -debug 与配置文件 advanced.debug 走同一个展开点，避免两处各写一遍后漂移。
+// ApplyDebugBundle 把 Advanced.Debug（即命令行 -debug）展开成具体开关（幂等）。
 func (c *Config) ApplyDebugBundle() {
 	if !c.Advanced.Debug {
 		return

@@ -6,7 +6,7 @@ import (
 )
 
 // TestNormalizeDebugBundleExpands 锁住「详细诊断」总开关的展开规则：
-// advanced.debug 等价于命令行 -debug，展开成崩溃日志 + 失败明细两个具体开关。
+// 命令行 -debug 展开成崩溃日志 + 失败明细等具体开关。
 func TestNormalizeDebugBundleExpands(t *testing.T) {
 	t.Run("关闭时不改动其它开关", func(t *testing.T) {
 		cfg := DefaultConfig()

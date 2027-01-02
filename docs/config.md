@@ -95,7 +95,7 @@ v1.26.0 起不再有媒体 / AI 平台解锁检测（ChatGPT、Claude 等列已�
 
 ## 4. 诊断日志：开关如何展开、文件放在哪
 
-`advanced.debug: true`（等价命令行 `-debug`）是总开关，会自动展开为：
+命令行 `-debug` 是总开关（配置键 `advanced.debug` 已删除），会自动展开为：
 
 ```
 logs.enabled = true    # 落盘：崩溃堆栈 + 失败明细 + 逐节点链路（有 -debug 时才写链路）
