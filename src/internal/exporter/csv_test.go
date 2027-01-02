@@ -30,12 +30,11 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 			TTFBMs:        185,
 			Region:        "JP",
 			Unlocks: map[string]unlock.Result{
-				"ip_native":   {RawValue: "原生"},
-				"ip_usage":    {RawValue: "住宅"},
-				"ip_subnet":   {RawValue: "正常"},
-				"ip_anon":     {RawValue: "无"},
-				"ip_abuse":    {RawValue: "无"},
-				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "JP"},
+				"ip_native": {RawValue: "原生"},
+				"ip_usage":  {RawValue: "住宅"},
+				"ip_subnet": {RawValue: "正常"},
+				"ip_anon":   {RawValue: "无"},
+				"ip_abuse":  {RawValue: "无"},
 			},
 		},
 		{
@@ -70,14 +69,15 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 
 	headers := rows[0]
 	// 禁止项只保留「曾从主表移除且不应回归」的列。
-	forbidden := []string{"延迟(ms)", "P50(ms)", "P90(ms)", "IP纯净度", "IP风险", "抖动(ms)", "丢包率(%)"}
+	forbidden := []string{"延迟(ms)", "P50(ms)", "P90(ms)", "IP纯净度", "IP风险", "抖动(ms)", "丢包率(%)",
+		"ChatGPT网页", "Claude", "Gemini", "Netflix", "Disney+"}
 	for _, col := range forbidden {
 		if slices.Contains(headers, col) {
 			t.Errorf("CSV header still contains removed column %q: %v", col, headers)
 		}
 	}
 
-	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "地区", "核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号", "ChatGPT网页"}
+	wantPrefix := []string{"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "地区", "核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号"}
 	for i, want := range wantPrefix {
 		if i >= len(headers) {
 			t.Fatalf("header[%d] missing, want %q (len=%d, full headers: %v)", i, want, len(headers), headers)
@@ -107,9 +107,6 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 	if rows[1][4] != "🇯🇵 JP" {
 		t.Errorf("地区 cell 应为国旗+码，got %q", rows[1][5])
 	}
-	if rows[1][10] != "√" {
-		t.Errorf("解锁 cell 应只有符号，got %q", rows[1][10])
-	}
 }
 
 func TestFormatRegion(t *testing.T) {
@@ -129,13 +126,13 @@ func TestFormatRegion(t *testing.T) {
 	}
 }
 
-// 风险/归属类列排在地理基础列（「地区」及可选的「落地IP」）之后、媒体解锁列之前，不得穿插在媒体解锁列中间
+// 风险/归属类列必须紧贴在地理基础列（「地区」及可选的「落地IP」）之后，不得被其他列穿插
 func TestRiskColumnsFollowRegion(t *testing.T) {
 	want := []string{"核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号"}
 	for _, includeIP := range []bool{false, true} {
 		cfg := config.DefaultConfig()
 		cfg.Unlock.Enabled = true
-		cfg.Unlock.Platforms = []string{"chatgpt_web", "claude", "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"}
+		cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"}
 		cfg.Output.IncludeIPColumn = includeIP
 		cfg.Output.CSVFile = filepath.Join(t.TempDir(), "all.csv")
 
@@ -167,11 +164,6 @@ func TestRiskColumnsFollowRegion(t *testing.T) {
 				t.Errorf("includeIP=%v %q 应位于第 %d 列，实际第 %d 列（完整: %v）", includeIP, col, anchorIdx+2+i, got+1, headers)
 			}
 		}
-		if firstMedia := anchorIdx + 1 + len(want); firstMedia < len(headers) {
-			if slices.Contains(want, headers[firstMedia]) {
-				t.Errorf("includeIP=%v 媒体列位置异常: %v", includeIP, headers)
-			}
-		}
 	}
 }
 
@@ -180,7 +172,7 @@ func TestNoDuplicateColumns(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "dup.csv")
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"ip_native", "ip_native", "claude", "claude", "claude"}
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_native", "ip_usage", "ip_usage", "ip_usage"}
 
 	written, err := WriteCSVToPath(cfg, []tester.NodeReport{{Index: 1, Name: "n1", Alive: true, Region: "JP"}}, cfg.Output.CSVFile)
 	if err != nil {
@@ -201,8 +193,8 @@ func TestNoDuplicateColumns(t *testing.T) {
 	}
 }
 
-// 死节点的所有解锁列必须是「-」（没测），绝不能是「×」（被封）。
-// 语义区别：节点连不上时根本没发出探测请求，填 × 等于把「没测」误报成「被封」。
+// 死节点的所有情报列必须是「-」（没测），绝不能凭空给出任何结论。
+// 语义区别：节点连不上时根本没发出探测请求，填值等于把「没测」误报成「测过」。
 func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "dead.csv")
@@ -232,11 +224,10 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 	if slices.Contains(headers, "状态备注") {
 		t.Fatalf("CSV must not include the status notes column: %v", headers)
 	}
+	// 除基础元信息列之外的全部列都必须来自检测器，死节点上一律是「没测」。
 	metaCols := map[string]bool{
 		"节点": true, "协议": true, "入口地址": true, "带宽(MB/s)": true,
 		"TTFB(ms)": true, "地区": true, "落地IP": true,
-		"核心归属": true, "接入用途": true, "网段特征": true, "匿名属性": true,
-		"滥用信号": true,
 	}
 	checked := 0
 	for i, h := range headers {
@@ -245,11 +236,11 @@ func TestDeadNodeUnlockCellsAreDash(t *testing.T) {
 		}
 		checked++
 		if row[i] != "-" {
-			t.Errorf("死节点的解锁列 %q = %q，应为 \"-\"（没测）", h, row[i])
+			t.Errorf("死节点的情报列 %q = %q，应为 \"-\"（没测）", h, row[i])
 		}
 	}
 	if checked == 0 {
-		t.Fatal("未检查到任何解锁列，测试无效")
+		t.Fatal("未检查到任何情报列，测试无效")
 	}
 }
 
@@ -316,7 +307,7 @@ func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "out.csv")
 	cfg.Output.IncludeIPColumn = true
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"chatgpt_web", "ip_native"}
+	cfg.Unlock.Platforms = []string{"ip_usage", "ip_native"}
 	reports := []tester.NodeReport{{Name: "n", Type: "ss", Alive: true, Region: "=REGION", LandingIP: "=IP", Unlocks: map[string]unlock.Result{"ip_native": {RawValue: "=FORMULA"}}}}
 	p, e := WriteCSVToPath(cfg, reports, cfg.Output.CSVFile)
 	if e != nil {
@@ -334,8 +325,8 @@ func TestMissingUnlockIsUnknownAndExternalCellsSafe(t *testing.T) {
 	for i, k := range rows[0] {
 		row[k] = rows[1][i]
 	}
-	if row["ChatGPT网页"] != "-" {
-		t.Fatalf("missing result shown locked: %q", row["ChatGPT网页"])
+	if row["接入用途"] != "-" {
+		t.Fatalf("missing result shown locked: %q", row["接入用途"])
 	}
 	for _, k := range []string{"地区", "落地IP", "核心归属"} {
 		v, ok := row[k]
@@ -352,7 +343,7 @@ func TestWriteCSVDeduplicatesCanonicalPlatformIDs(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Output.CSVFile = filepath.Join(t.TempDir(), "alias.csv")
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"chatgpt", "chatgpt_web", "ChatGPT_WEB", "Claude", "claude"}
+	cfg.Unlock.Platforms = []string{"ip_usage", "IP_USAGE", "ip_native", "IP_Native"}
 
 	p, err := WriteCSVToPath(cfg, []tester.NodeReport{{Name: "n", Type: "ss", Alive: true, Region: "US"}}, cfg.Output.CSVFile)
 	if err != nil {
@@ -370,102 +361,9 @@ func TestWriteCSVDeduplicatesCanonicalPlatformIDs(t *testing.T) {
 	for _, h := range rows[0] {
 		counts[h]++
 	}
-	for _, col := range []string{"ChatGPT网页", "Claude"} {
+	for _, col := range []string{"接入用途", "核心归属"} {
 		if counts[col] != 1 {
 			t.Errorf("column %q appeared %d times, want 1 (headers: %v)", col, counts[col], rows[0])
 		}
 	}
-}
-
-func TestCSVShowUnlockRegionGatedByProvenance(t *testing.T) {
-	platforms := []string{"ip_native", "chatgpt_web", "claude"}
-	reports := []tester.NodeReport{
-		{
-			Index: 1, Name: "de-evidenced", Type: "vless", Alive: true, Region: "DE", BandwidthMBps: 3.2,
-			Unlocks: map[string]unlock.Result{
-				"ip_native":   {Status: unlock.StatusUnlocked, RawValue: "原生"},
-				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "openai_compliance"},
-				"claude":      {Status: unlock.StatusUnlocked, Region: "DE", RegionSource: "claude_bootstrap"},
-			},
-		},
-		{
-			Index: 2, Name: "it-mixed", Type: "vless", Alive: true, Region: "IT", BandwidthMBps: 1.1,
-			Unlocks: map[string]unlock.Result{
-				"chatgpt_web": {Status: unlock.StatusUnlocked, Region: "IT", RegionSource: "openai_compliance"},
-				// anthropic_api 不在「访问者地区」白名单里：只出符号，不带地区。
-				"claude": {Status: unlock.StatusUnlocked, Region: "IT", RegionSource: "anthropic_api"},
-			},
-		},
-		{
-			Index: 3, Name: "dead-node", Type: "ss", Alive: false, Region: "-", ErrorMsg: "dial failed",
-		},
-	}
-
-	readRows := func(t *testing.T, path string) [][]string {
-		t.Helper()
-		b, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(b), "\xEF\xBB\xBF"))).ReadAll()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rows
-	}
-
-	cfg := config.DefaultConfig()
-	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = platforms
-	withRegion := filepath.Join(t.TempDir(), "with_region.csv")
-	cfg.Output.CSVFile = withRegion
-	if _, err := WriteCSVToPath(cfg, reports, withRegion); err != nil {
-		t.Fatal(err)
-	}
-	rowsOn := readRows(t, withRegion)
-
-	symbolOnly := filepath.Join(t.TempDir(), "symbol_only.csv")
-	cfg.Output.ShowUnlockRegion = false
-	cfg.Output.CSVFile = symbolOnly
-	if _, err := WriteCSVToPath(cfg, reports, symbolOnly); err != nil {
-		t.Fatal(err)
-	}
-	rowsOff := readRows(t, symbolOnly)
-
-	wantOn := map[string][3]string{
-		"ip_native":   {"原生", "-", "-"},
-		"chatgpt_web": {"√ DE", "√ IT", "-"},
-		"claude":      {"√ DE", "√", "-"},
-	}
-	wantOff := map[string][3]string{
-		"ip_native":   {"原生", "-", "-"},
-		"chatgpt_web": {"√", "√", "-"},
-		"claude":      {"√", "√", "-"},
-	}
-	header := map[string]string{
-		"ip_native": "核心归属", "chatgpt_web": "ChatGPT网页", "claude": "Claude",
-	}
-	if slices.Contains(rowsOn[0], "状态备注") {
-		t.Fatalf("CSV must not include the status notes column: %v", rowsOn[0])
-	}
-	if len(rowsOn) != len(rowsOff) || len(rowsOn) < 4 {
-		t.Fatalf("row count mismatch: on=%d off=%d", len(rowsOn), len(rowsOff))
-	}
-	for id, want := range wantOn {
-		colOn := slices.Index(rowsOn[0], header[id])
-		colOff := slices.Index(rowsOff[0], header[id])
-		if colOn < 0 || colOff < 0 {
-			t.Fatalf("missing column %s (%s): on=%v off=%v", id, header[id], rowsOn[0], rowsOff[0])
-		}
-		offWant := wantOff[id]
-		for r := range 3 {
-			if got := rowsOn[r+1][colOn]; got != want[r] {
-				t.Errorf("show_unlock_region=true %s row%d = %q, want %q", id, r+1, got, want[r])
-			}
-			if got := rowsOff[r+1][colOff]; got != offWant[r] {
-				t.Errorf("show_unlock_region=false %s row%d = %q, want %q", id, r+1, got, offWant[r])
-			}
-		}
-	}
-
 }

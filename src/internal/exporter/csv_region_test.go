@@ -1,82 +1,15 @@
 package exporter
 
 import (
-	"encoding/csv"
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/antryx/nodechecker/internal/config"
 	"github.com/antryx/nodechecker/internal/tester"
-	"github.com/antryx/nodechecker/internal/unlock"
 )
 
-func unlockedReport(name, region string) tester.NodeReport {
-	rep := tester.NodeReport{
-		Index: 1, Name: name, Type: "ss", Server: "1.2.3.4:8388",
-		Alive: true, Region: region,
-		BandwidthMBps: 1.5, TTFBMs: 50,
-	}
-	rep.Unlocks = map[string]unlock.Result{
-		"chatgpt_web": {
-			PlatformID: "chatgpt_web", ColumnName: "ChatGPT网页",
-			Status: unlock.StatusUnlocked, Region: "US", Note: "无会员", Evidence: "probe",
-		},
-	}
-	return rep
-}
-
-// TestCSVKeepsUnlockResultWhenRegionUnknown 锁住「地区识别失败但节点存活时解锁结果被写成 -」的回归。
-func TestCSVKeepsUnlockResultWhenRegionUnknown(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Normalize()
-	cfg.Unlock.Platforms = []string{"chatgpt_web"}
-	cfg.Output.UTF8BOM = false
-	outPath := filepath.Join(t.TempDir(), "unknown-region.csv")
-	cfg.Output.CSVFile = outPath
-
-	if _, err := WriteCSVToPath(cfg, []tester.NodeReport{unlockedReport("no-region", "-")}, outPath); err != nil {
-		t.Fatalf("WriteCSVToPath: %v", err)
-	}
-	f, err := os.Open(outPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	rows, err := csv.NewReader(f).ReadAll()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 2 {
-		t.Fatalf("rows = %d, want 2（表头 + 1 行）", len(rows))
-	}
-	header, row := rows[0], rows[1]
-	col := -1
-	for i, h := range header {
-		if h == "ChatGPT网页" {
-			col = i
-		}
-	}
-	if col < 0 {
-		t.Fatalf("找不到 ChatGPT网页 列: %v", header)
-	}
-	if got := row[col]; got == "-" {
-		t.Fatalf("地区未知时解锁结果被丢弃（单元格 = %q），期望输出真实结论", got)
-	}
-	if !strings.Contains(row[col], "√") {
-		t.Fatalf("单元格 = %q, 期望包含 √", row[col])
-	}
-	// 地区列本身仍应是占位符
-	for i, h := range header {
-		if h == "地区" && row[i] != "-" {
-			t.Fatalf("地区 = %q, want -", row[i])
-		}
-	}
-}
-
-// TestCSVFileModeIsPrivate 新建 CSV 不应对其他用户开放（Windows 跳过）。
 func TestCSVFileModeIsPrivate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows 不使用 Unix 权限位")

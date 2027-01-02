@@ -1,5 +1,5 @@
 // Package tester 负责单节点检测：代理拨号、TTFB 探测、落地识别、
-// 媒体/AI 解锁检测、带宽测速、失败自动重测与单节点总预算，产出与输入严格 1:1 的 NodeReport。
+// IP 情报检测、带宽测速、失败自动重测与单节点总预算，产出与输入严格 1:1 的 NodeReport。
 package tester
 
 import (
@@ -64,7 +64,7 @@ const (
 const retryBackoffStep = 700 * time.Millisecond
 
 // retryReuseDetail 只列出本次实际已有结果的阶段，避免在前置阶段失败时
-// 仍然声称复用了延迟、落地或解锁结论。
+// 仍然声称复用了延迟、落地或情报结论。
 func retryReuseDetail(rep NodeReport) string {
 	var reused []string
 	if rep.TTFBMs > 0 {
@@ -74,7 +74,7 @@ func retryReuseDetail(rep NodeReport) string {
 		reused = append(reused, "落地")
 	}
 	if len(rep.Unlocks) > 0 {
-		reused = append(reused, "解锁")
+		reused = append(reused, "情报")
 	}
 	if len(reused) == 0 {
 		return "仅重测带宽；前置阶段未获得可复用结果"
@@ -82,7 +82,7 @@ func retryReuseDetail(rep NodeReport) string {
 	return "仅重测带宽；复用已获得的" + strings.Join(reused, "、") + "结果"
 }
 
-// NodeReport 单个节点的完整测速与流媒体解锁报告（严格对应输入的第 Index 个节点）
+// NodeReport 单个节点的完整测速与 IP 情报报告（严格对应输入的第 Index 个节点）
 type NodeReport struct {
 	Index         int
 	Name          string
@@ -122,7 +122,7 @@ type NodeReport struct {
 
 	// 单节点总预算（network.node_timeout_sec）耗尽时的截断标记：后续阶段被跳过，已得结果保留，不影响 Alive 结论
 	Truncated      bool   // 是否因总预算耗尽而截断
-	TruncatedStage string // 被截断的阶段短名：延迟采样 / 落地识别 / 解锁检测 / 带宽测速
+	TruncatedStage string // 被截断的阶段短名：延迟采样 / 落地识别 / IP 情报检测 / 带宽测速
 	SpeedFailed    bool   // 节点存活且未因预算截断，但下载测速未能测得有效带宽（0 MB/s）
 }
 
@@ -348,7 +348,7 @@ func entryFingerprint(e parser.NodeEntry) string {
 	return e.Type + "\x00" + string(encoded)
 }
 
-// cloneUnlockResults 浅拷贝解锁结果表，避免多行共享同一个 map（下游可能写入或读取后缓存）。
+// cloneUnlockResults 浅拷贝情报结果表，避免多行共享同一个 map（下游可能写入或读取后缓存）。
 func cloneUnlockResults(src map[string]unlock.Result) map[string]unlock.Result {
 	if src == nil {
 		return make(map[string]unlock.Result)
@@ -388,7 +388,7 @@ func deadReportKind(entry parser.NodeEntry, reason string, kind string) NodeRepo
 
 // nodeBudget 单节点整轮检测的总时间预算（network.node_timeout_sec）。
 //
-// 各阶段本就有独立超时，但慢节点把「延迟采样 + 落地识别 + 解锁重试 + 测速回退」叠加起来，
+// 各阶段本就有独立超时，但慢节点把「延迟采样 + 落地识别 + 情报源重试 + 测速回退」叠加起来，
 // 仍可能占住一个并发位数分钟，进度条长时间停在 n-1/n。预算只在各阶段真正执行时计时：
 // 等待测速信号量 speedSem 的排队时间不计入，否则排队靠后的节点会因别人的慢被误截断。
 // 预算耗尽后当前阶段的 ctx 立即取消、后续阶段整体跳过；已拿到的结果保留，节点不会因此被判死。
@@ -397,7 +397,7 @@ type nodeBudget struct {
 	disabled  bool
 }
 
-// nodeBudgetCutNote 解锁项被预算截断时写入 Result.Note 的说明
+// nodeBudgetCutNote 情报项被预算截断时写入 Result.Note 的说明
 const nodeBudgetCutNote = "超出单节点总预算，未完成"
 
 func newNodeBudget(total time.Duration) *nodeBudget {
@@ -463,13 +463,13 @@ func markRetryBudgetTruncated(rep *NodeReport, b *nodeBudget, stage string, tr *
 	return true
 }
 
-// cutUnlockResults 预算在解锁阶段耗尽时，把因 ctx 取消而失败/跳过的平台统一标成「未检测」，
-// 避免诊断链路把它们显示成「网络错误」（那是平台的 10s 超时或节点不通的语义，不是预算）。
-// 已经得出解锁/锁定结论的平台保持原样。
+// cutUnlockResults 预算在情报阶段耗尽时，把因 ctx 取消而失败/跳过的平台统一标成「未检测」，
+// 避免诊断链路把它们显示成「网络错误」（那是单个数据源的超时或节点不通的语义，不是预算）。
+// 已经拿到原始值的平台保持原样。
 func cutUnlockResults(unlocks map[string]unlock.Result) {
 	for id, res := range unlocks {
-		// 已完成的解锁/锁区结论不会因为后续预算耗尽而被改写。
-		if res.Status == unlock.StatusUnlocked || res.Status == unlock.StatusLocked {
+		// 已得出结论的检测项不会因为后续预算耗尽而被改写。
+		if !isWeakUnlockResult(res) {
 			continue
 		}
 		// 本函数只在节点总预算耗尽后调用。此时 Reason=timeout 不再代表
@@ -487,7 +487,7 @@ func cutUnlockResults(unlocks map[string]unlock.Result) {
 
 func hasConclusiveUnlock(unlocks map[string]unlock.Result) bool {
 	for _, res := range unlocks {
-		if res.Status == unlock.StatusUnlocked || res.Status == unlock.StatusLocked {
+		if !isWeakUnlockResult(res) {
 			return true
 		}
 	}
@@ -504,8 +504,8 @@ func (r *Runner) nodeBudgetDuration() time.Duration {
 	return time.Duration(r.cfg.Network.NodeTimeoutSec) * time.Second
 }
 
-// testSingleNodeAttempt 单次完整检测（一个节点一轮：延迟 → 落地识别 → 解锁 → 带宽），并把过程写入诊断链路。
-// 解锁 trace 与落地国家作为返回值交回；整节点重测共享同一份 nodeBudget，避免重置总预算。
+// testSingleNodeAttempt 单次完整检测（一个节点一轮：延迟 → 落地识别 → IP 情报 → 带宽），并把过程写入诊断链路。
+// 情报 trace 与落地国家作为返回值交回；整节点重测共享同一份 nodeBudget，避免重置总预算。
 func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEntry, attempt, maxAttempts int, budget *nodeBudget, tr *debuglog.NodeTrace) (rep NodeReport, attemptCountry string, attemptUnlock []debuglog.UnlockTraceLine) {
 	defer func() {
 		if !rep.Alive && rep.ErrorMsg != "" && r.cfg != nil && !r.cfg.Output.IncludeServerColumn {
@@ -617,7 +617,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 		}
 	}
 
-	// 进入重阶段（落地识别 → 解锁检测）：严格受 concurrent 并发位限制，
+	// 进入重阶段（落地识别 → IP 情报检测）：严格受 concurrent 并发位限制，
 	// 排队时间不计入单节点预算，且在进入阶段 4 测速前释放 heavySem。
 	earlyExit := false
 	releaseHeavy := func() {}
@@ -728,7 +728,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 			}
 		}
 
-		// 阶段 3：流媒体与 AI 多平台并发解锁检测
+		// 阶段 3：IP 情报多检测项并发（共用一次出口 IP 画像）
 		platformIDs := unlock.ActivePlatformIDs(r.cfg.Unlock.Enabled, r.cfg.Unlock.Platforms)
 		if len(platformIDs) > 0 && (rep.Alive || !r.cfg.Latency.Enabled || !r.cfg.SpeedTest.SkipIfDead) {
 			unlockStart := time.Now()
@@ -761,30 +761,23 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 					}
 					statusText := "未知"
 					switch res.Outcome() {
-					case "unlocked":
-						statusText = "解锁"
 					case "observed":
 						statusText = "已获取"
-					case "restricted":
-						statusText = "锁定"
 					case "network_error":
 						statusText = "网络错误"
 					case "skipped":
 						statusText = "未检测"
 					}
 					line := debuglog.UnlockTraceLine{
-						Platform:     res.PlatformID,
-						Column:       res.ColumnName,
-						Status:       statusText,
-						Outcome:      res.Outcome(),
-						Reason:       res.Reason,
-						Evidence:     res.Evidence,
-						RegionSource: res.RegionSource,
-						Region:       res.Region,
-						PageRegion:   res.PageRegion,
-						Note:         res.Note,
-						Error:        errMsg,
-						ElapsedMs:    float64(elapsed.Microseconds()) / 1000,
+						Platform:  res.PlatformID,
+						Column:    res.ColumnName,
+						Status:    statusText,
+						Outcome:   res.Outcome(),
+						Reason:    res.Reason,
+						Evidence:  res.Evidence,
+						Note:      res.Note,
+						Error:     errMsg,
+						ElapsedMs: float64(elapsed.Microseconds()) / 1000,
 					}
 					traceMu.Lock()
 					replaced := false
@@ -810,15 +803,15 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 				rep.ErrorMsg = ""
 				rep.FailureKind = ""
 			}
-			addStage(tr, "阶段3 流媒体 / AI 解锁检测", unlockStart, true, fmt.Sprintf("%d 项检测完成", len(rep.Unlocks)))
+			addStage(tr, "阶段3 IP 情报检测", unlockStart, true, fmt.Sprintf("%d 项检测完成", len(rep.Unlocks)))
 			if budget.exhausted() {
 				cutUnlockResults(rep.Unlocks)
 				syncCutUnlockTrace(attemptUnlock, rep.Unlocks)
 				if !rep.Alive {
 					rep.FailureKind = "budget"
-					rep.ErrorMsg = "单节点总预算耗尽，解锁检测未完成"
+					rep.ErrorMsg = "单节点总预算耗尽，IP 情报检测未完成"
 				}
-				if budget.markTruncated(&rep, "解锁检测", tr, unlockStart) {
+				if budget.markTruncated(&rep, "IP 情报检测", tr, unlockStart) {
 					earlyExit = true
 					return
 				}
@@ -830,7 +823,7 @@ func (r *Runner) testSingleNodeAttempt(ctx context.Context, entry parser.NodeEnt
 	}
 
 	// 阶段 4：受控并发下载测速（独立信号量，避免大量节点同时抢占本地下行带宽导致测速失真）
-	// 零带宽自动重测仅重跑阶段 4，复用已测得的延迟、落地与解锁结果，避免重复消耗 30 次 RTT 与全部解锁请求。
+	// 零带宽自动重测仅重跑阶段 4，复用已测得的延迟、落地与情报结果，避免重复消耗 30 次 RTT 与全部情报请求。
 	if r.cfg.SpeedTest.Enabled && (rep.Alive || tunnelProvenHTTP || !r.cfg.Latency.Enabled || !r.cfg.SpeedTest.SkipIfDead) {
 		for {
 			if budget.exhausted() {
@@ -1053,7 +1046,7 @@ func (r *Runner) testSingleNode(ctx context.Context, entry parser.NodeEntry) Nod
 			break
 		}
 
-		// 判断是否需要整节点重测（零带宽已在阶段 4 内部就地重测，不重跑延迟/落地/解锁）
+		// 判断是否需要整节点重测（零带宽已在阶段 4 内部就地重测，不重跑延迟/落地/情报）
 		// 预算截断（FailureKind=budget / Truncated）以及确定性解析/认证失败不重测。
 		reason := ""
 		if !cur.Alive && !isNonRetryableDeadError(cur) && r.cfg.Advanced.Retry.Enabled {
@@ -1151,10 +1144,10 @@ func extractDomainHost(server string) string {
 }
 
 func isWeakUnlockResult(r unlock.Result) bool {
-	if r.RawValue != "" {
-		return r.RawValue == "-" || r.RawValue == "未知" || r.RawValue == "未核全"
+	if r.RawValue == "" {
+		return true
 	}
-	return r.Status != unlock.StatusUnlocked && r.Status != unlock.StatusLocked
+	return r.RawValue == "-" || r.RawValue == "未知" || r.RawValue == "未核全"
 }
 
 func syncCutUnlockTrace(lines []debuglog.UnlockTraceLine, unlocks map[string]unlock.Result) {
@@ -1209,7 +1202,7 @@ func (r *Runner) shouldSkipFallbackProbe(proto, server, firstErr string) bool {
 }
 
 // hasHTTPResponse 只判断是否已经收到 HTTP 响应。非 2xx 不能作为可用延迟样本，
-// 但它仍证明请求到达了 HTTP 层，后续应使用独立的落地、解锁和测速证据，而不是直接判死。
+// 但它仍证明请求到达了 HTTP 层，后续应使用独立的落地、情报和测速证据，而不是直接判死。
 // 拨号/代理握手失败等没有响应的错误仍由 StatusCode==0 表示，会走 skip_if_dead 的快速判死。
 func hasHTTPResponse(code int) bool {
 	return code != 0
@@ -1310,10 +1303,82 @@ func (r *Runner) probeColdConnect(ctx context.Context, pClient *proxyclient.Clie
 		}
 	}
 
+	// 单次冷启动样本的抖动远大于节点之间的真实差异（同节点同地址两次探测 p10~p90 = 0.38~1.82，
+	// 见 docs/optimization-review.md §3.18），因此按 latency.samples 再补采几次冷启动样本、取最小值：
+	// 最小值最接近节点「最好可达延迟」，也天然抵抗排队/丢包造成的尖峰。
+	if samples := r.cfg.Latency.Samples; samples > 1 && !errors.Is(ctx.Err(), context.Canceled) {
+		sampleTimeout := latencySampleTimeout(ttfbMs, pingTimeout)
+		best, bestMs, bestIdx, failed := pickBestColdSample(cold, ttfbMs, samples, sampleTimeout, func(timeout time.Duration) probeOutcome {
+			// 每条样本都必须是冷启动：先断掉上一条样本留下的空闲连接（含代理隧道），
+			// 否则复用 Keep-Alive 连接测到的只是「首包」，TTFB 会被压到真实值的零头。
+			if pClient.Transport != nil {
+				pClient.Transport.CloseIdleConnections()
+			}
+			return probeHTTPOnceTimed(ctx, httpCli, targetURL, timeout, true)
+		})
+		cold, ttfbMs = best, bestMs
+		if r.debug {
+			note := fmt.Sprintf("%d 次冷启动取最小", samples)
+			if bestIdx > 0 {
+				note += fmt.Sprintf("（第 %d 次最优）", bestIdx+1)
+			}
+			if failed > 0 {
+				note += fmt.Sprintf("，%d 次补充采样未成功", failed)
+			}
+			rep.fallbackNote = appendNote(rep.fallbackNote, note)
+		}
+	}
+
 	rep.Alive = true
 	rep.TTFBMs = math.Round(ttfbMs)
 	rep.ColdTiming = cold.Timing
 	return true, false
+}
+
+// appendNote 用诊断链路的分隔符追加一段说明，避免各处重复判空。
+func appendNote(existing, add string) string {
+	if add == "" {
+		return existing
+	}
+	if existing == "" {
+		return add
+	}
+	return existing + "｜" + add
+}
+
+// latencySampleTimeout 是补充采样的单次超时：以首个样本耗时为基准放宽 3 倍，下限 1 秒，
+// 上限仍是 latency.timeout_ms。补充样本只用于「取最小」，一次失败只是少一个候选，
+// 不必为它把整个 pingTimeout 再等一遍。
+func latencySampleTimeout(firstMs float64, pingTimeout time.Duration) time.Duration {
+	if firstMs <= 0 {
+		return pingTimeout
+	}
+	t := time.Duration(firstMs*3) * time.Millisecond
+	if t < time.Second {
+		t = time.Second
+	}
+	if pingTimeout > 0 && t > pingTimeout {
+		t = pingTimeout
+	}
+	return t
+}
+
+// pickBestColdSample 在首个冷启动样本之外再取 samples-1 个补充样本，返回耗时最小的那个。
+// 补充样本失败（超时 / 被探测地址限流）只计数，不改变已得结果，也不影响节点存活判定；
+// 返回值 bestIdx 是最优样本的序号（0 表示首次采样即最小）。
+func pickBestColdSample(first probeOutcome, firstMs float64, samples int, sampleTimeout time.Duration, probe func(time.Duration) probeOutcome) (probeOutcome, float64, int, int) {
+	best, bestMs, bestIdx, failed := first, firstMs, 0, 0
+	for i := 1; i < samples; i++ {
+		next := probe(sampleTimeout)
+		if !next.OK {
+			failed++
+			continue
+		}
+		if next.Ms < bestMs {
+			best, bestMs, bestIdx = next, next.Ms, i
+		}
+	}
+	return best, bestMs, bestIdx, failed
 }
 
 // probeHTTPOnceDetail 发一次探测请求，返回耗时 / 成功与否 / 失败原因（用于 -debug 诊断链路）
@@ -1323,7 +1388,8 @@ func probeHTTPOnceDetail(parentCtx context.Context, cli *http.Client, targetURL 
 }
 
 // ProbeTiming 冷启动探测的分段耗时（毫秒，0 表示未捕获到该段）。
-// 只在本阶段第 1 次（冷启动）探测时有意义：后续采样复用 Keep-Alive 连接，不会再触发建连 / TLS 事件。
+// 只有「冷启动」那一次探测有意义：延迟阶段每次采样前都会断掉空闲连接重新建连，
+// 因此分段对应的是最优样本那一次的真实建连 / TLS / 首包，而不是复用连接后的读数。
 // 分段全部由 net/http 自身的 httptrace 钩子切出，不依赖节点协议的拨号实现（TCP / QUIC 类协议都适用）：
 //
 //	GetConn ──► TLS 握手开始 ──► TLS 握手完成 ──► GotConn ──► 首字节

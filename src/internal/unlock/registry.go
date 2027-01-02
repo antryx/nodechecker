@@ -6,12 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,87 +20,41 @@ import (
 	"github.com/antryx/nodechecker/internal/config"
 )
 
-// Status 解锁检测状态
+// Status 单个检测项的执行状态。
+//
+// IP 情报列只有两种结局：拿到原始值（RawValue，直接进单元格）或没拿到
+// （错误 / 预算截断导致的跳过）。因此这里不再有「已解锁 / 已锁定」这类
+// 二元判定状态，单元格也不会出现 √ / ×。
 type Status uint8
 
 const (
-	StatusError Status = iota // zero value is unknown, never a definite restriction
-	StatusLocked
-	StatusUnlocked
-	StatusSkipped
+	StatusError   Status = iota // zero value：没拿到结论，按 - 输出
+	StatusSkipped               // 预算截断等主动跳过，未发出请求
 )
 
-// Result 单平台解锁检测结果
+// Result 单个 IP 情报检测项的结果
 type Result struct {
-	PlatformID   string
-	ColumnName   string
-	Status       Status
-	Region       string // 解锁地区码，如 US / SG / TW / USA
-	Note         string // 补充说明，如 自制 / 无会员 / 仅网页
-	Evidence     string // 简短、非敏感的判断依据，不包含响应体或凭据
-	Reason       string // 诊断原因分类，不改变 CSV 的解锁状态
-	RegionSource string // 地区证据来源
-	PageRegion   string // 诊断用：页面自报地区码（仅写入 trace，不参与 CSV 输出）
-	RawValue     string // 若非空（如 IP 风险百分比 "12%"），直接作为单元格文本输出
-	Err          error
+	PlatformID string
+	ColumnName string
+	Status     Status
+	Note       string // 补充说明，如「预算截断」
+	Evidence   string // 简短、非敏感的判断依据，不包含响应体或凭据
+	Reason     string // 诊断原因分类，不改变 CSV 的输出值
+	RawValue   string // 若非空（如「原生」「企业」「12%」），直接作为单元格文本输出
+	Err        error
 }
 
-// FormatCellWithRegion 在 showRegion 为 true 时，对「解锁且地区来自平台访问者证据」的结果
-// 在符号与括号备注之后追加严格 ISO-2 国家码（如 "√ US"、"√(无会员) DE"）。
-// "地区支持"、"风控未验证" 是诊断信息，不作为 CSV 单元格备注输出；
-// × / - / RawValue（如 IP 风险列）以及无独立访问者地区来源的结果保持不变。
-func (r Result) FormatCellWithRegion(showRegion bool) string {
+// FormatCell 把结果渲染成 CSV 单元格：有 RawValue 直接用它，
+// 否则一律输出 "-"（没测出结论，不是「封了」）。
+func (r Result) FormatCell() string {
 	if r.RawValue != "" {
 		return r.RawValue
 	}
-	switch r.Status {
-	case StatusUnlocked:
-		// 继续走下方 √ 组装
-	case StatusLocked:
-		return "×"
-	default:
-		return "-" // 请求失败 / 未测不是明确锁区
-	}
-	var sb strings.Builder
-	sb.WriteString("√")
-	note := r.Note
-	if note == "地区支持" || note == "风控未验证" {
-		note = ""
-	}
-	if note != "" {
-		sb.WriteByte('(')
-		sb.WriteString(note)
-		sb.WriteByte(')')
-	}
-	if showRegion {
-		if cc := r.csvViewerRegion(); cc != "" {
-			sb.WriteByte(' ')
-			sb.WriteString(cc)
-		}
-	}
-	return sb.String()
+	return "-"
 }
 
-// csvViewerRegion 仅接受「平台响应直接给出访问者国家」的来源，并归一为严格 ISO-2：
-//   - 接受：OpenAI 合规接口与 ChatGPT 服务边缘、Claude bootstrap statsig / 服务边缘。
-//   - 排除：未注明来源的历史结果、旧版 Claude API 落地国（anthropic_api）、
-//     UK/XX/AN/LAX 等非严格 ISO 码。
-func (r Result) csvViewerRegion() string {
-	switch r.RegionSource {
-	case "openai_compliance", "chatgpt_trace",
-		"claude_bootstrap", "claude_trace":
-	default:
-		return ""
-	}
-	raw := strings.ToUpper(strings.TrimSpace(r.Region))
-	if validISOAlpha2(raw) {
-		return raw
-	}
-	return alpha3ToAlpha2(raw)
-}
-
-// Outcome 把检测结果归类为解锁 / 明确限制 / 已获取 / 跳过 / 网络错误 / 未知，
-// 供 -debug 诊断日志区分「证据不足」与「传输失败、已取消」，避免把网络抖动误判成锁区。
+// Outcome 把检测结果归类为已获取 / 跳过 / 网络错误 / 未知，
+// 供 -debug 诊断日志区分「证据不足」与「传输失败、已取消」，避免把网络抖动误判成情报结论。
 func (r Result) Outcome() string {
 	if r.RawValue != "" {
 		if r.RawValue == "-" || r.RawValue == "未知" || r.RawValue == "未核全" {
@@ -112,10 +63,6 @@ func (r Result) Outcome() string {
 		return "observed"
 	}
 	switch r.Status {
-	case StatusUnlocked:
-		return "unlocked"
-	case StatusLocked:
-		return "restricted"
 	case StatusSkipped:
 		return "skipped"
 	default:
@@ -130,23 +77,17 @@ func (r Result) Outcome() string {
 	}
 }
 
-// normalizeUncertainReason 把各检测器的 snake_case Reason 与底层错误统一归并为
+// normalizeUncertainReason 把检测器的 Reason 与底层错误统一归并为
 // timeout / challenge / request_error / insufficient_evidence 四类。
 func normalizeUncertainReason(r Result) string {
 	switch r.Reason {
-	case "timeout", "session_timeout":
+	case "timeout":
 		return "timeout"
-	case "challenge", "bot_detected", "forbidden_ambiguous", "api_forbidden_ambiguous", "rate_limited", "challenge_or_forbidden", "soft_block_shell":
+	case "challenge", "rate_limited":
 		return "challenge"
-	case "request_error", "http_error", "foreign_redirect", "session_request_error", "session_foreign_redirect":
+	case "request_error", "http_error":
 		return "request_error"
-	case "insufficient_evidence", "ip_source_conflict", "login_wall", "no_region", "invalid_region", "invalid_state", "empty_scope", "truncated_state",
-		"suspect_region", "region_conflict", "region_ambiguous", "contradictory_pages", "contradictory_flags", "missing_flags",
-		"static_region", "static_region_inconclusive", "missing_country", "session_unverified",
-		"catalog_unavailable", "entitlement_unverified", "no_stream", "scope_mismatch", "invalid_response", "business_error",
-		"consent_redirect", "signin_redirect", "country_unverified", "client_auth_error", "coming_soon":
-		// 已明确归为证据不足的原因不再落入错误文案子串兜底，避免「可验证」「/login」「受限」
-		// 等描述词被误判成风控。
+	case "insufficient_evidence", "ip_source_conflict":
 		return "insufficient_evidence"
 	}
 	if r.Err != nil {
@@ -187,10 +128,10 @@ func normalizeUncertainReason(r Result) string {
 	return "insufficient_evidence"
 }
 
-// settleUncertainReason 给「既没判定成解锁/锁定/跳过，也没有有效原始值」的结果补一个可统计的 Reason。
-// 并发批次（detectAllRisk）与逐平台重试两条路径共用，避免同一套归并规则写两遍后各自漂移。
+// settleUncertainReason 给「既没拿到有效原始值、也不是主动跳过」的结果补一个可统计的 Reason，
+// 让 -debug 能把「证据不足」与「传输失败 / 超时」分开统计。
 func settleUncertainReason(res *Result, attemptExpired bool) {
-	if res.Status == StatusUnlocked || res.Status == StatusLocked || res.Status == StatusSkipped {
+	if res.Status == StatusSkipped {
 		return
 	}
 	if res.RawValue != "" && res.RawValue != "-" && res.RawValue != "未知" {
@@ -213,17 +154,14 @@ func settleUncertainReason(res *Result, attemptExpired bool) {
 type PlatformDef struct {
 	ID         string
 	ColumnName string
-	// Category 为 -list-platforms 的「所属分类」：行为分类用常量 CategoryAI / CategoryRisk
-	//（Risk 决定是否计入「全部媒体/AI 检测项」及默认列），其余为纯展示用的地区分组标签。
+	// Category 为 -list-platforms 的「所属分类」；当前只剩 IP 情报/Risk 一类。
 	Category string
 	Detect   func(ctx context.Context, env *SharedEnv) Result
 }
 
 const (
-	// CategoryRisk 风险/归属类（IP类型、核心归属…），非媒体解锁项
+	// CategoryRisk 风险/归属类（IP 类型、核心归属、接入用途…）
 	CategoryRisk = "Risk"
-	// CategoryAI AI 平台类（ChatGPT / Claude 等）
-	CategoryAI = "AI"
 )
 
 var (
@@ -260,20 +198,6 @@ func AllPlatformIDs() []string {
 	return append([]string(nil), registryOrder...)
 }
 
-// MediaPlatformIDs 返回所有公开「媒体解锁」类平台 ID（排除 Risk 风险/归属类），保持注册顺序。
-func MediaPlatformIDs() []string {
-	registryMu.RLock()
-	defer registryMu.RUnlock()
-	out := make([]string, 0, len(registryOrder))
-	for _, id := range registryOrder {
-		if registryMap[id].Category == CategoryRisk {
-			continue
-		}
-		out = append(out, id)
-	}
-	return out
-}
-
 // ActivePlatformIDs 返回实际生效的平台 ID 列表，是 -validate 摘要、启动参数行与 CSV 列的统一口径：
 //   - enabled 为 false 时没有任何检测项；
 //   - enabled 为 true 时原样返回用户列表（未知/重复项由 -validate 提示、运行时跳过）。
@@ -295,7 +219,7 @@ func AllPlatformDefs() []PlatformDef {
 	return out
 }
 
-// SharedEnv 单节点内多平台共享的检测上下文（避免重复请求 Google/OpenAI 公共探测页）
+// SharedEnv 单节点内多个检测项共享的上下文：同一份出口 IP 画像只抓一次，5 个 ip_* 列共用。
 type SharedEnv struct {
 	BaseTransport  *http.Transport
 	RootCtx        context.Context
@@ -306,241 +230,16 @@ type SharedEnv struct {
 	// IPHTTPSURL 免费 HTTPS 伴生查询端点（"off" 关闭；为空回退到 ipinfo.io 默认）
 	IPHTTPSURL string
 
-	googleMu       sync.Mutex
-	googlePending  chan struct{}
-	googleCountry  string
-	googleAlpha3   string
-	googleMatches  int
-	googleDistinct int
-
 	ipProfileMu      sync.Mutex
 	ipProfilePending chan struct{}
 	ipProfileData    *IPProfile
-
-	browserOnce sync.Once
-	browserRT   http.RoundTripper
-
-	chatGPTMu      sync.Mutex
-	chatGPTPending chan struct{}
-	chatGPTLoc     string
-
-	chatGPTRegionMu      sync.Mutex
-	chatGPTRegionPending chan struct{}
-	chatGPTRegionDone    bool
-	chatGPTRegionData    chatGPTRegionEvidence
-
-	chatGPTWebMu      sync.Mutex
-	chatGPTWebPending chan struct{}
-	chatGPTWebDone    bool
-	chatGPTWebData    chatGPTWebEvidence
 }
 
-// NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。
-// maxRedirects == 0 表示禁止跟随重定向；maxRedirects < 0 使用默认值 5。
-func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
-	if maxRedirects < 0 {
-		maxRedirects = 5
-	}
-	return &http.Client{
-		Transport: e.BaseTransport,
-		// 注意：这里刻意不设置 http.Client.Timeout。
-		//
-		// 原因：外层 detectWithRetry 已经用 unlock.timeout_sec 建立了
-		// attemptCtx；检测器若再硬编码 10s/12s 的 Client.Timeout，两个
-		// 时限取最小值，用户调大 timeout_sec 时会被硬编码值抢先超时。
-		// http.Client.Timeout 是「整个请求的总时限」，会与 ctx 取最小值——
-		// 于是用户把 timeout_sec 调大（如 20s）时，会被这里的 10s 抢先超时，
-		// 配置静默失效。改为只依赖 ctx 超时后：
-		//   · 默认情况行为不变（attemptCtx 仍是 timeout_sec，默认 10s）
-		//   · 用户调大 timeout_sec 时能真正生效
-		//   · 未包 ctx 超时的调用点仍受外层 ctx 保护
-		Timeout: 0,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// via includes the initial request. Allow exactly maxRedirects
-			// redirects; stopping at >= would permit only maxRedirects-1.
-			if len(via) > maxRedirects {
-				return http.ErrUseLastResponse
-			}
-			return nil
-		},
-	}
-}
-
-var reGooglePoliciesAlpha3 = regexp.MustCompile(`\d,\d,200,\\?"([A-Z]{3})\\?"`)
-
-type googleGeoEvidence struct {
-	alpha2   string
-	alpha3   string
-	matches  int
-	distinct int
-}
-
-// getGoogleCountryEvidence 单飞读取 policies.google.com 的 OneGoogle 国家字段。
-// 与 sync.Once 不同：传输失败、缺少有效字段或出现多个不同有效国家码时不缓存，
-// 避免一次抖动让该节点后续所有重试与其他平台永久失去 Google 自识别国家。
-// 出现多个不同有效 ISO-3 时不盲取第一个（防止静态表/多组件数据被当作出口国家）。
-func (e *SharedEnv) getGoogleCountryEvidence(ctx context.Context) (googleGeoEvidence, error) {
-	for {
-		e.googleMu.Lock()
-		if e.googleCountry != "" {
-			ev := googleGeoEvidence{alpha2: e.googleCountry, alpha3: e.googleAlpha3, matches: e.googleMatches, distinct: e.googleDistinct}
-			e.googleMu.Unlock()
-			return ev, nil
-		}
-		if pending := e.googlePending; pending != nil {
-			e.googleMu.Unlock()
-			select {
-			case <-pending:
-				continue
-			case <-ctx.Done():
-				return googleGeoEvidence{}, ctx.Err()
-			}
-		}
-		pending := make(chan struct{})
-		e.googlePending = pending
-		e.googleMu.Unlock()
-
-		// 使用桌面浏览器 TLS 指纹，减少部分出口下标准 Go TLS 失败而浏览器指纹成功（200）的差异。
-		cli := e.NewBrowserClient(3)
-		code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://policies.google.com/terms?hl=en-US", nil, nil, 512*1024)
-		ev := googleGeoEvidence{}
-		var geoErr error
-		switch {
-		case err != nil:
-			geoErr = err
-		case code != http.StatusOK:
-			geoErr = fmt.Errorf("Google policies HTTP %d", code)
-		default:
-			if u, parseErr := url.Parse(finalURL); parseErr != nil {
-				geoErr = fmt.Errorf("Google policies 最终地址无效")
-			} else if host := strings.ToLower(u.Hostname()); host != "policies.google.com" {
-				geoErr = fmt.Errorf("Google policies 跳转到非预期主机")
-			}
-			if geoErr == nil {
-				seen := make(map[string]bool, 2)
-				first := ""
-				for _, m := range reGooglePoliciesAlpha3.FindAllSubmatch(body, -1) {
-					a3 := string(m[1])
-					if _, ok := exactISOAlpha3(a3); !ok {
-						continue
-					}
-					ev.matches++
-					if !seen[a3] {
-						seen[a3] = true
-						if first == "" {
-							first = a3
-						}
-					}
-				}
-				ev.distinct = len(seen)
-				switch {
-				case ev.distinct == 1:
-					c, _ := exactISOAlpha3(first)
-					ev.alpha3, ev.alpha2 = first, c.Alpha2()
-				case ev.distinct > 1:
-					geoErr = fmt.Errorf("Google policies 国家字段存在 %d 个不同有效代码", ev.distinct)
-				default:
-					geoErr = fmt.Errorf("Google policies 缺少有效国家字段")
-				}
-			}
-		}
-		if ctx.Err() != nil {
-			ev.alpha2, ev.alpha3 = "", ""
-			if geoErr == nil {
-				geoErr = ctx.Err()
-			}
-		}
-
-		e.googleMu.Lock()
-		if ev.alpha2 != "" {
-			e.googleCountry = ev.alpha2
-			e.googleAlpha3 = ev.alpha3
-			e.googleMatches = ev.matches
-			e.googleDistinct = ev.distinct
-		}
-		e.googlePending = nil
-		close(pending)
-		e.googleMu.Unlock()
-		return ev, geoErr
-	}
-}
-
-// getChatGPTTrace 返回访问 chatgpt.com 时 Cloudflare 边缘节点识别到的地区码与失败原因：
-// 合规接口只给 Cookie 配置、必须依赖 trace 取国家时，
-// 拨号重置/超时应按网络错误重试与归类，不能被吞成「证据不足」。
-// 仅缓存成功且有效的国家码；失败或占位码（如 XX）留给后续调用重试。
-func (e *SharedEnv) getChatGPTTrace(ctx context.Context) (string, error) {
-	for {
-		e.chatGPTMu.Lock()
-		if e.chatGPTLoc != "" {
-			loc := e.chatGPTLoc
-			e.chatGPTMu.Unlock()
-			return loc, nil
-		}
-		if pending := e.chatGPTPending; pending != nil {
-			e.chatGPTMu.Unlock()
-			select {
-			case <-pending:
-				continue
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-		}
-		pending := make(chan struct{})
-		e.chatGPTPending = pending
-		e.chatGPTMu.Unlock()
-
-		cli := e.NewClient(3)
-		code, body, finalURL, err := doRequestRead(ctx, cli, http.MethodGet, "https://chatgpt.com/cdn-cgi/trace", nil, nil, 16*1024)
-		loc := ""
-		var traceErr error
-		switch {
-		case err != nil:
-			traceErr = err
-		case code != http.StatusOK:
-			traceErr = fmt.Errorf("ChatGPT 服务边缘 trace HTTP %d", code)
-		case !isChatGPTTraceResponseURL(finalURL):
-			traceErr = fmt.Errorf("ChatGPT 服务边缘 trace 重定向到非预期主机")
-		default:
-			loc = parseCFTraceLoc(body)
-			if !validOpenAIRegion(loc) {
-				// 200 但缺少 loc 或为占位码（XX / T1）：属于确实无有效国家证据，不是传输失败。
-				loc = ""
-			}
-		}
-		if ctx.Err() != nil {
-			loc = ""
-			if traceErr == nil {
-				traceErr = ctx.Err()
-			}
-		}
-
-		e.chatGPTMu.Lock()
-		if loc != "" {
-			e.chatGPTLoc = loc
-		}
-		e.chatGPTPending = nil
-		close(pending)
-		e.chatGPTMu.Unlock()
-		return loc, traceErr
-	}
-}
-
-// TraceFunc 解锁检测逐项结果回调（用于崩溃日志 / 深度诊断记录每个平台的耗时与错误）
+// TraceFunc 情报检测逐项结果回调（用于崩溃日志 / 深度诊断记录每个平台的耗时与错误）
 type TraceFunc func(result Result, elapsed time.Duration)
 
-// isBuiltinIPProfilePlatform 标记共用单次 getOrFetchIPProfile 的内置 IP 情报列。
-// RunAllTraced 将它们合并到同一个信号量槽位中，避免多个 IP 列同时占用 unlock.concurrent 阻塞媒体/AI 探测。
-func isBuiltinIPProfilePlatform(id string) bool {
-	switch id {
-	case "ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse":
-		return true
-	default:
-		return false
-	}
-}
-
-// RunAllTraced 与 RunAll 相同，但每完成一个平台即回调一次 trace，便于落盘诊断
+// RunAllTraced 并发跑完所有选中的 IP 情报平台：它们共用一次出口 IP 画像（一个信号量槽位、一次外部请求），
+// 每完成一项即回调一次 trace，便于落盘诊断。
 func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, concurrent, timeoutSec, retries int, trace TraceFunc) map[string]Result {
 	results := make(map[string]Result, len(platformIDs))
 	if len(platformIDs) == 0 {
@@ -560,10 +259,7 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	seenRun := make(map[string]struct{}, len(platformIDs))
-	var (
-		mediaDefs []PlatformDef
-		riskDefs  []PlatformDef
-	)
+	var defs []PlatformDef
 
 	for _, rawID := range platformIDs {
 		def, ok := GetPlatform(rawID)
@@ -574,11 +270,7 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			continue
 		}
 		seenRun[def.ID] = struct{}{}
-		if isBuiltinIPProfilePlatform(def.ID) {
-			riskDefs = append(riskDefs, def)
-		} else {
-			mediaDefs = append(mediaDefs, def)
-		}
+		defs = append(defs, def)
 	}
 
 	record := func(def PlatformDef, res Result, elapsed time.Duration) {
@@ -593,33 +285,14 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	}
 
 	timeout := time.Duration(timeoutSec) * time.Second
-	for _, def := range mediaDefs {
-		def := def
+	if len(defs) > 0 {
 		wg.Add(1)
 		goSafe(func() {
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
 			case <-ctx.Done():
-				record(def, Result{Status: StatusSkipped, Err: ctx.Err()}, 0)
-				return
-			}
-			defer func() { <-sem }()
-
-			started := time.Now()
-			res := detectSafely(ctx, def, env, timeout, retries)
-			record(def, res, time.Since(started))
-		})
-	}
-
-	if len(riskDefs) > 0 {
-		wg.Add(1)
-		goSafe(func() {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				for _, def := range riskDefs {
+				for _, def := range defs {
 					record(def, Result{Status: StatusSkipped, Err: ctx.Err()}, 0)
 				}
 				return
@@ -642,12 +315,12 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 			cancel()
 
 			snapEnv := &SharedEnv{ipProfileData: prof}
-			riskResults := make([]Result, len(riskDefs))
-			for i, def := range riskDefs {
+			riskResults := make([]Result, len(defs))
+			for i, def := range defs {
 				riskResults[i] = func() (out Result) {
 					defer func() {
 						if recovered := recover(); recovered != nil {
-							out = fmtErr(fmt.Errorf("解锁检测内部异常: %v", recovered))
+							out = fmtErr(fmt.Errorf("IP 情报检测内部异常: %v", recovered))
 						}
 					}()
 					if ctx.Err() != nil {
@@ -676,7 +349,7 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 					}
 				}
 			}
-			for i, def := range riskDefs {
+			for i, def := range defs {
 				res := riskResults[i]
 				settleUncertainReason(&res, attemptExpired)
 				record(def, res, fetchElapsed)
@@ -688,19 +361,35 @@ func RunAllTraced(ctx context.Context, env *SharedEnv, platformIDs []string, con
 	return results
 }
 
-// detectSafely 把单个检测器的 panic 限制在该输入行内，不能让一个出错的平台终止整轮检测。
-func detectSafely(ctx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) (result Result) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			result = fmtErr(fmt.Errorf("解锁检测内部异常: %v", recovered))
-		}
-	}()
-	return detectWithRetry(ctx, def, env, timeout, retries)
+// NewClient 基于当前节点连接池创建 HTTP 客户端（不设 Timeout，理由见下方注释）。
+func (e *SharedEnv) NewClient(maxRedirects int) *http.Client {
+	if maxRedirects < 0 {
+		maxRedirects = 5
+	}
+	return &http.Client{
+		Transport: e.BaseTransport,
+		// 注意：这里刻意不设置 http.Client.Timeout。
+		//
+		// 原因：外层 RunAllTraced 已经用 unlock.timeout_sec 建立了 attemptCtx；
+		// 检测器若再硬编码 10s/12s 的 Client.Timeout，两个时限取最小值，
+		// 用户调大 timeout_sec 时会被硬编码值抢先超时。
+		// http.Client.Timeout 是「整个请求的总时限」，会与 ctx 取最小值——
+		// 于是用户把 timeout_sec 调大（如 20s）时，会被这里的 10s 抢先超时，
+		// 配置静默失效。改为只依赖 ctx 超时后：
+		//   · 默认情况行为不变（attemptCtx 仍是 timeout_sec，默认 10s）
+		//   · 用户调大 timeout_sec 时能真正生效
+		//   · 未包 ctx 超时的调用点仍受外层 ctx 保护
+		Timeout: 0,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			// via includes the initial request. Allow exactly maxRedirects
+			// redirects; stopping at >= would permit only maxRedirects-1.
+			if len(via) > maxRedirects {
+				return http.ErrUseLastResponse
+			}
+			return nil
+		},
+	}
 }
-
-// maxTimeoutRetries 限制整轮单平台超时后的重试次数：单次耗尽完整 timeout（默认 10s）后再连续重试 2 次会拖出 31s 长尾，
-// 对快失败（ECONNRESET/EOF）仍保留完整 retries 预算。
-const maxTimeoutRetries = 1
 
 func normalizeUnlockRetries(retries int) int {
 	if retries < 0 {
@@ -713,100 +402,8 @@ func normalizeUnlockRetries(retries int) int {
 	return retries
 }
 
-func markRetryCancelled(last Result) Result {
-	const note = "重试未开始：父级已取消"
-	if last.Note == "" {
-		last.Note = note
-	} else if !strings.Contains(last.Note, note) {
-		last.Note += "；" + note
-	}
-	return last
-}
-
-func detectWithRetry(parentCtx context.Context, def PlatformDef, env *SharedEnv, timeout time.Duration, retries int) Result {
-	var last Result
-	retries = normalizeUnlockRetries(retries)
-	attempts := max(retries+1, 1)
-	timeoutRetries := 0
-
-	for i := range attempts {
-		if err := parentCtx.Err(); err != nil {
-			if i > 0 && last.Err != nil {
-				return markRetryCancelled(last)
-			}
-			return Result{Status: StatusSkipped, Err: err}
-		}
-		if i > 0 {
-			backoff := time.Duration(i)*250*time.Millisecond + time.Duration(rand.IntN(250))*time.Millisecond
-			select {
-			case <-parentCtx.Done():
-				if last.Err != nil {
-					return markRetryCancelled(last)
-				}
-				return Result{Status: StatusSkipped, Err: parentCtx.Err()}
-			case <-time.After(backoff):
-			}
-		}
-
-		var res Result
-		var attemptExpired bool
-		func() {
-			attemptCtx, cancel := context.WithTimeout(parentCtx, timeout)
-			defer cancel()
-			res = def.Detect(attemptCtx, env)
-			attemptExpired = attemptCtx.Err() == context.DeadlineExceeded && parentCtx.Err() == nil
-		}()
-
-		settleUncertainReason(&res, attemptExpired)
-
-		last = res
-		if res.Err == nil || !isTransientNetError(res.Err) {
-			return res
-		}
-		if attemptExpired || errors.Is(res.Err, context.DeadlineExceeded) {
-			timeoutRetries++
-			if timeoutRetries > maxTimeoutRetries {
-				return res
-			}
-		}
-	}
-	return last
-}
-
-func isTransientNetError(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) {
-		return false
-	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return false
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
-		return true
-	}
-	var sysErr *os.SyscallError
-	if errors.As(err, &sysErr) {
-		return errors.Is(sysErr.Err, syscall.ECONNRESET) ||
-			errors.Is(sysErr.Err, syscall.EPIPE) ||
-			errors.Is(sysErr.Err, syscall.ETIMEDOUT)
-	}
-	return false
-}
-
-// defaultDesktopUA 与 chromeVersion / defaultSecCHUA 的版本统一来自
-// config.Chrome* 常量，须与 tls_client.go 的 utls.HelloChrome_133 一致。
+// defaultDesktopUA 与全仓统一的 Chrome 指纹保持一致（config.ChromeDesktopUA）。
 const defaultDesktopUA = config.ChromeDesktopUA
-
-const chromeVersion = config.ChromeVersion
-
-const defaultSecCHUA = `"Not(A:Brand";v="99", "Google Chrome";v="` + config.ChromeMajorVersion + `", "Chromium";v="` + config.ChromeMajorVersion + `"`
 
 // doRequestRead 发送 HTTP 请求并安全读取（自动解压 gzip/br 且限制最大读取字节数）
 func doRequestRead(
@@ -892,62 +489,6 @@ func doRequestReadHeadersTruncated(
 	return resp.StatusCode, respHeader, data, finalURL, truncated, nil
 }
 
-func fetchCFTraceLoc(ctx context.Context, client *http.Client, traceURL string) string {
-	code, body, _, err := doRequestRead(ctx, client, http.MethodGet, traceURL, nil, nil, 16*1024)
-	if err != nil || code != http.StatusOK {
-		return ""
-	}
-	return parseCFTraceLoc(body)
-}
-
-func parseCFTraceLoc(body []byte) string {
-	for _, line := range strings.Split(string(body), "\n") {
-		if loc, ok := strings.CutPrefix(strings.TrimSpace(line), "loc="); ok && loc != "" {
-			return strings.ToUpper(strings.TrimSpace(loc))
-		}
-	}
-	return ""
-}
-
-// isExpectedHTTPSResponseURL ensures that a redirect cannot turn an arbitrary
-// response into evidence for a different origin. Userinfo and non-default ports
-// are rejected as well, so lookalike hosts cannot impersonate the endpoint.
-func isExpectedHTTPSResponseURL(raw, hostname string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u == nil || u.User != nil {
-		return false
-	}
-	port := u.Port()
-	return strings.EqualFold(u.Scheme, "https") &&
-		strings.EqualFold(u.Hostname(), hostname) &&
-		(port == "" || port == "443")
-}
-
-// isChatGPTTraceResponseURL ensures that a redirect cannot turn an arbitrary
-// response into Cloudflare region evidence for chatgpt.com.
-func isChatGPTTraceResponseURL(raw string) bool {
-	return isExpectedHTTPSResponseURL(raw, "chatgpt.com")
-}
-
-func isChatGPTComplianceResponseURL(raw string) bool {
-	return isExpectedHTTPSResponseURL(raw, "api.openai.com")
-}
-
-// orNone 与 orDash 为结构化诊断字段提供稳定占位符；媒体检测器共用。
-func orNone(s string) string {
-	if s == "" {
-		return "none"
-	}
-	return s
-}
-
-func orDash(cc string) string {
-	if validISOAlpha2(cc) {
-		return strings.ToUpper(cc)
-	}
-	return "-"
-}
-
 // validISOAlpha2 要求代码精确等于 ISO 3166-1 alpha-2，排除 ByName 模糊别名
 // （如 UK→GB、JA→JM、XX→None）与历史/非国家码（AN）。
 func validISOAlpha2(cc string) bool {
@@ -965,59 +506,15 @@ func IsValidISO2Country(cc string) bool {
 	return validISOAlpha2(cc)
 }
 
-func exactISOAlpha3(a3 string) (countries.CountryCode, bool) {
-	a3 = strings.ToUpper(strings.TrimSpace(a3))
-	if len(a3) != 3 || a3[0] < 'A' || a3[0] > 'Z' || a3[1] < 'A' || a3[1] > 'Z' || a3[2] < 'A' || a3[2] > 'Z' {
-		return countries.Unknown, false
-	}
-	c := countries.ByName(a3)
-	if c == countries.Unknown || c.Alpha3() != a3 || c.Alpha2() == "XX" {
-		return countries.Unknown, false
-	}
-	return c, true
-}
-
-func alpha3ToAlpha2(a3 string) string {
-	if c, ok := exactISOAlpha3(a3); ok {
-		return c.Alpha2()
-	}
-	return ""
-}
-
-// sizeBucket 安全诊断用的读取/偏移字节档（固定枚举，不暴露原始长度或正文）。
-func sizeBucket(n int) string {
-	switch {
-	case n < 0:
-		return "none"
-	case n < 64*1024:
-		return "lt64k"
-	case n < 128*1024:
-		return "lt128k"
-	case n < 256*1024:
-		return "lt256k"
-	case n < 512*1024:
-		return "lt512k"
-	case n < 768*1024:
-		return "lt768k"
-	case n < 1024*1024:
-		return "lt1m"
-	case n < 2*1024*1024:
-		return "lt2m"
-	default:
-		return "ge2m"
-	}
-}
-
 func fmtErr(err error) Result {
 	return Result{Status: StatusError, Err: err}
 }
 
 // goSafe 启动一个带 recover 的子 goroutine。
 //
-// 解锁探测器的主要工作发生在子 goroutine 里（并发拉第三方网页/API、解析完全不可信的 JSON），
-// 而 detectSafely 的 recover 只能覆盖它自己那个 goroutine：子 goroutine 一旦 panic，
-// 整个进程直接退出，主 goroutine 的 defer 不会执行 → 连 panic.txt / failed-nodes.log 都写不下。
-// 检测阶段的所有子 goroutine 都应通过它启动。
+// 情报探测器的主要工作发生在子 goroutine 里（并发拉第三方 API、解析完全不可信的 JSON），
+// 主 goroutine 的 recover 覆盖不到它们：子 goroutine 一旦 panic，整个进程直接退出，
+// 连 panic.txt / failed-nodes.log 都写不下。检测阶段的所有子 goroutine 都应通过它启动。
 func goSafe(fn func()) {
 	go func() {
 		defer func() {
@@ -1050,5 +547,5 @@ func goSafeSend[T any](ch chan<- T, zero T, fn func() T) {
 
 // reportSubtaskPanic 统一记录子 goroutine 的 panic：不当成进程崩溃，也不静默吞掉。
 func reportSubtaskPanic(recovered any) {
-	fmt.Fprintf(os.Stderr, "[警告] 解锁检测子任务内部异常，已跳过该项: %v\n", recovered)
+	fmt.Fprintf(os.Stderr, "[警告] IP 情报检测子任务内部异常，已跳过该项: %v\n", recovered)
 }

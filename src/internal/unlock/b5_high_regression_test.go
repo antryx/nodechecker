@@ -2,14 +2,12 @@ package unlock
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // b5RoundTripFunc keeps the Disney+ auxiliary-path regressions independent of
@@ -26,128 +24,6 @@ func b5TestResponse(req *http.Request, status int, body string) *http.Response {
 		Header:     make(http.Header),
 		Body:       io.NopCloser(strings.NewReader(body)),
 		Request:    req,
-	}
-}
-
-func TestB5ChatGPTSessionBusinessErrorIsNotSuccess(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		body       string
-		wantStatus Status
-		wantReason string
-	}{
-		{name: "unknown error", body: `{"error":"upstream_busy"}`, wantStatus: StatusError, wantReason: "business_error"},
-		{name: "unknown code", body: `{"code":"upstream_busy"}`, wantStatus: StatusError, wantReason: "business_error"},
-		{name: "numeric success code", body: `{"code":200}`, wantStatus: StatusUnlocked, wantReason: "session_ok"},
-		{name: "named success code", body: `{"code":"OK"}`, wantStatus: StatusUnlocked, wantReason: "session_ok"},
-		{name: "zero error", body: `{"error":0}`, wantStatus: StatusUnlocked, wantReason: "session_ok"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			routes := chatGPTOKRoutes()
-			routes["chatgpt.com/api/auth/session"] = chatGPTRoute{code: http.StatusOK, body: tc.body}
-			env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-			defer cleanup()
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			got := detectChatGPTWeb(ctx, env)
-			if got.Status != tc.wantStatus || got.Reason != tc.wantReason {
-				t.Fatalf("got status=%v reason=%q err=%v; want %v/%q", got.Status, got.Reason, got.Err, tc.wantStatus, tc.wantReason)
-			}
-			if tc.wantReason == "business_error" && normalizeUncertainReason(got) != "insufficient_evidence" {
-				t.Fatalf("business error must remain uncertain, got category %q", normalizeUncertainReason(got))
-			}
-		})
-	}
-}
-
-func TestB5ChatGPTBusinessErrorIsRetryable(t *testing.T) {
-	routes := chatGPTOKRoutes()
-	routes["chatgpt.com/api/auth/session"] = chatGPTRoute{code: http.StatusOK, body: `{"error":"upstream_busy"}`}
-	var sessionCalls atomic.Int32
-	env, cleanup := newChatGPTRouteEnv(t, routes, map[string]*atomic.Int32{
-		"chatgpt.com/api/auth/session": &sessionCalls,
-	}, nil)
-	defer cleanup()
-
-	first := env.assessChatGPTWeb(context.Background())
-	if first.passed || first.reason != "business_error" {
-		t.Fatalf("first response should be a business error, got %+v", first)
-	}
-	routes["chatgpt.com/api/auth/session"] = chatGPTRoute{code: http.StatusOK, body: `{}`}
-	second := env.assessChatGPTWeb(context.Background())
-	if !second.passed || second.reason != "session_ok" {
-		t.Fatalf("business error was pinned in cache: %+v", second)
-	}
-	if got := sessionCalls.Load(); got != 2 {
-		t.Fatalf("session requests=%d, want 2 after retry", got)
-	}
-}
-
-func TestB5ChatGPTAppShellDoesNotUseFullTextBlockWords(t *testing.T) {
-	routes := chatGPTOKRoutes()
-	routes["chatgpt.com/api/auth/session"] = chatGPTRoute{code: http.StatusOK, body: `<html><head><title>ChatGPT</title></head><body>` +
-		`<script src="https://cdn.oaistatic.com/app.js"></script>` +
-		`<script>window.i18n={"region":"unsupported_country","challenge":"cf_chl","denied":"access denied"};</script>` +
-		`</body></html>`}
-	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-	defer cleanup()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	got := detectChatGPTWeb(ctx, env)
-	if got.Status != StatusUnlocked || got.Reason != "document_only" || got.Note != "风控未验证" {
-		t.Fatalf("application shell was misclassified from inline words: %+v", got)
-	}
-}
-
-func TestB5ChatGPTAppShellDoesNotHideVisibleChallenge(t *testing.T) {
-	shellPrefix := `<html><head><title>ChatGPT</title><script src="https://cdn.oaistatic.com/app.js"></script></head><body>`
-	for _, tc := range []struct {
-		name    string
-		session chatGPTRoute
-		home    *chatGPTRoute
-	}{
-		{
-			name:    "session visible challenge",
-			session: chatGPTRoute{code: http.StatusOK, body: shellPrefix + `Just a moment... cf_chl</body></html>`},
-		},
-		{
-			name:    "home visible challenge",
-			session: chatGPTRoute{code: http.StatusNotFound, body: `Not Found`},
-			home:    &chatGPTRoute{code: http.StatusOK, body: shellPrefix + `Just a moment... cf_chl</body></html>`},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			routes := chatGPTOKRoutes()
-			routes["chatgpt.com/api/auth/session"] = tc.session
-			if tc.home != nil {
-				routes["chatgpt.com/"] = *tc.home
-			}
-			env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-			defer cleanup()
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			got := detectChatGPTWeb(ctx, env)
-			if got.Status != StatusError || got.Reason != "challenge" {
-				t.Fatalf("visible challenge was hidden by the app shell: %+v", got)
-			}
-		})
-	}
-}
-
-func TestB5ChatGPTTruncatedHomeShellIsNotDocumentOnly(t *testing.T) {
-	routes := chatGPTOKRoutes()
-	routes["chatgpt.com/api/auth/session"] = chatGPTRoute{code: http.StatusNotFound, body: `Not Found`}
-	routes["chatgpt.com/"] = chatGPTRoute{
-		code: http.StatusOK,
-		body: `<html><head><title>ChatGPT</title><script src="https://cdn.oaistatic.com/app.js"></script></head><body><div id="root"></div>` +
-			strings.Repeat(" ", 768*1024),
-	}
-	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-	defer cleanup()
-
-	got := env.assessChatGPTWeb(context.Background())
-	if got.shellOK || got.passed || got.reason != "session_unverified" || !errors.Is(got.err, io.ErrUnexpectedEOF) {
-		t.Fatalf("truncated home shell was accepted as complete evidence: %+v", got)
 	}
 }
 
@@ -192,86 +68,5 @@ func TestB5IPProfileTimeoutIsNotCachedAndIsRetried(t *testing.T) {
 	_ = newEnv().getOrFetchIPProfile(context.Background())
 	if got := scamDials.Load(); got < 2 {
 		t.Fatalf("timeout profile was reused instead of retried; scamalytics dials=%d", got)
-	}
-}
-
-func TestB5ChatGPTTraceRejectsForeignRedirect(t *testing.T) {
-	routes := chatGPTOKRoutes()
-	routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{
-		code: http.StatusFound,
-		headers: map[string]string{
-			"Location": "https://foreign.example/trace",
-		},
-	}
-	routes["foreign.example/trace"] = chatGPTRoute{code: http.StatusOK, body: "loc=US\n"}
-	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-	defer cleanup()
-
-	loc, err := env.getChatGPTTrace(context.Background())
-	if err == nil || loc != "" {
-		t.Fatalf("foreign trace response was accepted: loc=%q err=%v", loc, err)
-	}
-	if env.chatGPTLoc != "" {
-		t.Fatalf("foreign trace response was cached as official region: %q", env.chatGPTLoc)
-	}
-
-	// A later official response must be able to retry instead of being hidden
-	// by the rejected redirect.
-	routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: http.StatusOK, body: "loc=DE\n"}
-	loc, err = env.getChatGPTTrace(context.Background())
-	if err != nil || loc != "DE" {
-		t.Fatalf("official retry failed: loc=%q err=%v", loc, err)
-	}
-}
-
-func TestB5ChatGPTComplianceRejectsForeignRedirect(t *testing.T) {
-	routes := chatGPTOKRoutes()
-	routes["api.openai.com/compliance/cookie_requirements"] = chatGPTRoute{
-		code: http.StatusFound,
-		headers: map[string]string{
-			"Location": "https://foreign.example/compliance",
-		},
-	}
-	routes["foreign.example/compliance"] = chatGPTRoute{code: http.StatusOK, body: `{"country":"HK"}`}
-	routes["chatgpt.com/cdn-cgi/trace"] = chatGPTRoute{code: http.StatusServiceUnavailable}
-	env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-	defer cleanup()
-
-	got := env.probeChatGPTRegion(context.Background())
-	if got.locked || got.reason != "foreign_redirect" || got.err == nil {
-		t.Fatalf("foreign compliance response was accepted as region evidence: %+v", got)
-	}
-}
-
-func TestB5ClaudeChallengeDoesNotWashRestrictedRegion(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		bootstrapCode int
-		bootstrapBody string
-		wantStatus    Status
-		wantReason    string
-		wantRegion    string
-		wantSource    string
-	}{
-		{name: "bootstrap still restricted", bootstrapCode: http.StatusOK, bootstrapBody: `{"statsig":{"user":{"country":"HK"}}}`, wantStatus: StatusError, wantReason: "region_conflict", wantRegion: "HK", wantSource: "claude_bootstrap"},
-		{name: "bootstrap unavailable", bootstrapCode: http.StatusForbidden, bootstrapBody: `Forbidden`, wantStatus: StatusError, wantReason: "region_conflict", wantRegion: "HK", wantSource: "claude_trace"},
-		{name: "backend explicitly allowed", bootstrapCode: http.StatusOK, bootstrapBody: `{"statsig":{"user":{"country":"US"}}}`, wantStatus: StatusUnlocked, wantReason: "api_region_allowed", wantRegion: "US", wantSource: "claude_bootstrap"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			routes := map[string]chatGPTRoute{
-				"claude.ai/cdn-cgi/trace":     {code: http.StatusOK, body: "loc=HK\n"},
-				"claude.ai/login":             {code: http.StatusForbidden, body: `Just a moment... cf_chl`, headers: map[string]string{"cf-mitigated": "challenge"}},
-				"claude.ai/api/bootstrap":     {code: tc.bootstrapCode, body: tc.bootstrapBody},
-				"api.anthropic.com/v1/models": {code: http.StatusUnauthorized, body: `{"type":"error","error":{"type":"authentication_error"}}`},
-			}
-			env, cleanup := newChatGPTRouteEnv(t, routes, nil, nil)
-			defer cleanup()
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-			defer cancel()
-			got := detectClaude(ctx, env)
-			if got.Status != tc.wantStatus || got.Reason != tc.wantReason || got.Region != tc.wantRegion || got.RegionSource != tc.wantSource {
-				t.Fatalf("got status=%v reason=%q region=%q source=%q err=%v; want %v/%q %s/%s", got.Status, got.Reason, got.Region, got.RegionSource, got.Err, tc.wantStatus, tc.wantReason, tc.wantRegion, tc.wantSource)
-			}
-		})
 	}
 }

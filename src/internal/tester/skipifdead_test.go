@@ -21,7 +21,7 @@ import (
 //
 // 所有出站地址都指向同一台毒化代理，由代理统一回 502：
 //   - 延迟探测非 2xx ⇒ Alive=false，且不需要等待超时；
-//   - 落地识别 / 解锁 / 测速即使继续执行，也拿不到任何真实数据；
+//   - 落地识别 / IP 情报 / 测速即使继续执行，也拿不到任何真实数据；
 //   - 关闭重试，避免死节点按「瞬态失败重测」规则重复两轮，让 Attempts 断言稳定。
 func skipIfDeadConfig(skipIfDead bool) *config.Config {
 	cfg := config.DefaultConfig()
@@ -37,7 +37,7 @@ func skipIfDeadConfig(skipIfDead bool) *config.Config {
 	cfg.SpeedTest.TimeoutSec = 2
 	cfg.SpeedTest.SkipIfDead = skipIfDead
 	cfg.Unlock.Enabled = true
-	cfg.Unlock.Platforms = []string{"claude"}
+	cfg.Unlock.Platforms = []string{"ip_native"}
 	cfg.Unlock.TimeoutSec = 2
 	cfg.Unlock.Retries = 0
 	cfg.Advanced.Retry.Enabled = false
@@ -49,7 +49,7 @@ func skipIfDeadConfig(skipIfDead bool) *config.Config {
 //
 // 为什么不能用 startLocalHTTPProxy：它会真的把请求转发出去，于是
 // detectLandingGeo 会打到真实 Cloudflare trace 拿到真实国家（把死节点标成
-// Alive=true），解锁请求也会打到真实平台拿到真实结论。整个用例就变成
+// Alive=true），情报请求也会真的打到外部数据源并拿到真实结论。整个用例就变成
 // 「依赖外网的假通过/假失败」，还会污染 CI 网络。
 //
 // 用 502 而不是挂起：探测对非 2xx 立即判失败，用例是确定性的、不等待超时。
@@ -229,8 +229,8 @@ func TestSkipGeoSkipsBasicGeoButKeepsConnectivity(t *testing.T) {
 }
 
 // TestSkipIfDeadTrueReturnsAfterLatencyStage 覆盖 SkipIfDead=true（默认）的分支：
-// 死节点在延迟采样后立即返回，不进入落地识别 / 解锁 / 测速阶段，
-// 且解锁结果为空（CSV 因此写 -，而不是把「没测」误报成 ×）。
+// 死节点在延迟采样后立即返回，不进入落地识别 / IP 情报 / 测速阶段，
+// 且情报结果为空（CSV 因此写 -，而不是把「没测」误报成测过）。
 func TestSkipIfDeadTrueReturnsAfterLatencyStage(t *testing.T) {
 	pHost, pPort, _ := startPoisonProxy(t)
 	cfg := skipIfDeadConfig(true)
@@ -246,9 +246,9 @@ func TestSkipIfDeadTrueReturnsAfterLatencyStage(t *testing.T) {
 	if rep.Region != "-" {
 		t.Fatalf("死节点 Region 应为 \"-\"，got %q", rep.Region)
 	}
-	// 关键：跳过后续阶段 ⇒ 没有任何解锁结果 ⇒ CSV 输出 "-"
+	// 关键：跳过后续阶段 ⇒ 没有任何情报结果 ⇒ CSV 输出 "-"
 	if len(rep.Unlocks) != 0 {
-		t.Fatalf("SkipIfDead=true 时死节点必须跳过解锁检测，却拿到 %d 项结果: %v", len(rep.Unlocks), rep.Unlocks)
+		t.Fatalf("SkipIfDead=true 时死节点必须跳过 IP 情报检测，却拿到 %d 项结果: %v", len(rep.Unlocks), rep.Unlocks)
 	}
 	if rep.BandwidthMBps != 0 {
 		t.Fatalf("SkipIfDead=true 时死节点必须跳过测速，带宽应为 0，got %.2f", rep.BandwidthMBps)
@@ -261,28 +261,29 @@ func TestSkipIfDeadTrueReturnsAfterLatencyStage(t *testing.T) {
 // TestSkipIfDeadFalseStillProbesUnlockAndSpeed 覆盖 SkipIfDead=false 的分支：
 // 这是唯一「死节点仍会继续发请求」的路径，此前完全没有测试。
 //
-// 断言重点不是「能不能解锁」（代理恒 502，当然不能），而是：
-//  1. 解锁阶段确实被执行了（拿到结果条目），而不是像 true 分支那样空手返回；
-//  2. 拿到的那条结果绝不能是 StatusLocked —— 探测失败必须落成 unknown / skipped，
-//     否则就会把「节点连不上」误报成「平台封了它」，破坏 README 承诺的 - / × 语义。
+// 断言重点不是「能不能拿到情报」（代理恒 502，当然拿不到），而是：
+//  1. 情报阶段确实被执行了（拿到结果条目），而不是像 true 分支那样空手返回；
+//  2. 拿到的那条结果绝不能带任何确定的标签 —— 探测失败必须落成 unknown / skipped，
+//     否则就会把「节点连不上」误报成「这个出口 IP 有问题」，破坏 README 承诺的「- 只代表没测」。
 func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
 	pHost, pPort, stats := startPoisonProxyStats(t)
 	cfg := skipIfDeadConfig(false)
 
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 
-	res, ok := rep.Unlocks["claude"]
+	res, ok := rep.Unlocks["ip_native"]
 	if !ok {
-		t.Fatalf("SkipIfDead=false 时应继续执行解锁检测，却没有 claude 结果；Unlocks=%v", rep.Unlocks)
+		t.Fatalf("SkipIfDead=false 时应继续执行 IP 情报检测，却没有 ip_native 结果；Unlocks=%v", rep.Unlocks)
 	}
-	if res.Status == unlock.StatusLocked {
-		t.Fatalf("节点不可达时不能判为锁区（×）：%+v", res)
+	// 唯一允许的「值」是占位符 -：既不能有标签词，也不能出现 √ / × 这类确定性符号。
+	if cell := res.FormatCell(); cell != "-" {
+		t.Fatalf("节点不可达时情报单元格必须为 -，got %q（result=%+v）", cell, res)
 	}
 	switch res.Status {
 	case unlock.StatusError, unlock.StatusSkipped:
 		// 期望：unknown 或 skipped
 	default:
-		t.Fatalf("不可达节点的解锁结果应为 unknown/skipped，got status=%v result=%+v", res.Status, res)
+		t.Fatalf("不可达节点的情报结果应为 unknown/skipped，got status=%v result=%+v", res.Status, res)
 	}
 	if rep.BandwidthMBps != 0 {
 		t.Fatalf("代理恒 502，带宽必须为 0，got %.2f", rep.BandwidthMBps)
@@ -301,8 +302,8 @@ func TestSkipIfDeadFalseStillProbesUnlockAndSpeed(t *testing.T) {
 }
 
 // TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols 把上一条推到 CSV 层：
-// 即使 false 分支拿到了解锁条目，导出也必须还原成 "-"，
-// 绝不能因为「请求发出去过」就产生 √ 或 × 这样的确定符号。
+// 即使 false 分支拿到了条目，导出也必须还原成 "-"，
+// 绝不能因为「请求发出去过」就写出任何看似测过的值。
 func TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols(t *testing.T) {
 	pHost, pPort, _ := startPoisonProxy(t)
 	cfg := skipIfDeadConfig(false)
@@ -310,7 +311,7 @@ func TestSkipIfDeadFalseDoesNotFabricateUnlockSymbols(t *testing.T) {
 	rep := NewRunner(cfg).testSingleNode(context.Background(), deadTestEntry(pHost, pPort))
 
 	for id, res := range rep.Unlocks {
-		cell := res.FormatCellWithRegion(true)
+		cell := res.FormatCell()
 		if cell != "-" {
 			t.Fatalf("死节点平台 %s 的单元格必须是 \"-\"，got %q（status=%v reason=%q）",
 				id, cell, res.Status, res.Reason)

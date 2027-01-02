@@ -69,19 +69,19 @@ class WorkflowSafetyTest(unittest.TestCase):
             traces = pathlib.Path(directory) / "logs/example.com/2026-12-18_1200/node-traces"
             traces.mkdir(parents=True)
             malformed = [[], {"unlock": {}}, {"unlock": [None]},
-                         {"unlock": [{"platform": "netflix", "evidence": []}]},
+                         {"unlock": [{"platform": "ip_native", "evidence": []}]},
                          {"landing_country": 12, "unlock": []}]
             for i, data in enumerate(malformed):
                 (traces / f"bad{i}.json").write_text(json.dumps(data), encoding="utf-8")
             (traces / "good.json").write_text(json.dumps({"unlock": [{
-                "platform": "chatgpt_web", "outcome": "unlocked", "reason": "session_ok"
+                "platform": "ip_native", "outcome": "observed", "reason": "ip_source_conflict"
             }]}), encoding="utf-8")
             result = subprocess.run(["python3", "-c", script], cwd=directory,
                                     env={**os.environ, "RUN_URL": "https://example.invalid/run"},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             body = (pathlib.Path(directory) / "issue-body.md").read_text(encoding="utf-8")
-            self.assertIn("chatgpt_web unlocked - session_ok -: 1", body)
+            self.assertIn("plat ip_native: observed:1", body)
 
     def test_issue_publication_is_explicit_opt_in(self):
         text = (ROOT / ".github/workflows/node-checker-run.yml").read_text(encoding="utf-8")
@@ -199,7 +199,7 @@ exit 0
                 "type": "ss",
                 "attempts": 1,
                 "stages": [{"name": "第 1 次尝试 · 内核节点解析", "elapsed_ms": 1, "ok": True}],
-                "unlock": [{"platform": "claude", "outcome": "unlocked", "elapsed_ms": 2}],
+                "unlock": [{"platform": "ip_native", "outcome": "observed", "elapsed_ms": 2}],
             }), encoding="utf-8")
             result = subprocess.run(["python3", "-c", script], cwd=directory,
                                     env={**os.environ, "RUN_URL": "https://example.invalid/run"},
@@ -208,7 +208,7 @@ exit 0
             body = (pathlib.Path(directory) / "issue-body.md").read_text(encoding="utf-8")
             self.assertIn("failed_lines=2 auth:1 refused_or_reset:1", body)
             self.assertIn("stage parse: ok=1 fail=0", body)
-            self.assertIn("plat claude: unlocked:1", body)
+            self.assertIn("plat ip_native: observed:1", body)
 
 
 if __name__ == "__main__":

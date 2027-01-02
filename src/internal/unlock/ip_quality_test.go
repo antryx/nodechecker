@@ -432,18 +432,6 @@ func TestPartialProfileNotPinnedInGlobalCacheAndRetriesAfterTotalFailure(t *test
 	}
 }
 
-func TestCanUseUTLSSelection(t *testing.T) {
-	dial := func(ctx context.Context, network, addr string) (net.Conn, error) { return nil, net.ErrClosed }
-	prodEnv := &SharedEnv{BaseTransport: &http.Transport{DialContext: dial}}
-	if !prodEnv.canUseUTLS() {
-		t.Fatal("expected proxy transport without custom TLSClientConfig to enable uTLS")
-	}
-	testEnv := &SharedEnv{BaseTransport: &http.Transport{DialContext: dial, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
-	if testEnv.canUseUTLS() {
-		t.Fatal("expected transport with custom TLSClientConfig to bypass uTLS")
-	}
-}
-
 func newRoutedTLSTransport(t *testing.T, handler http.Handler) *http.Transport {
 	t.Helper()
 	srv := httptest.NewTLSServer(handler)

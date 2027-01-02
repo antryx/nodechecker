@@ -22,7 +22,7 @@ func TestApplyCLIOverrides(t *testing.T) {
 	cfg.Network.Concurrent = 6
 	cfg.SpeedTest.Enabled = true
 	cfg.Unlock.Enabled = false
-	cfg.Unlock.Platforms = []string{"claude", "chatgpt_web"}
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage"}
 	cfg.Advanced.Retry.Enabled = true
 
 	commaPath := filepath.Join(t.TempDir(), "local,nodes.yaml")
@@ -70,15 +70,15 @@ func TestApplyCLIOverrides(t *testing.T) {
 		t.Errorf("progress overrides not applied: %+v", cfg.Advanced.ProgressBar)
 	}
 
-	// -platforms：覆盖 platforms 列表并隐式启用解锁检测。
+	// -platforms：覆盖 platforms 列表并隐式启用 IP 情报检测。
 	cfg = config.DefaultConfig()
 	cfg.Unlock.Enabled = false
-	cfg.Unlock.Platforms = []string{"claude", "chatgpt_web"}
-	applyCLIOverrides(cfg, cliOverrides{platforms: " Claude ,, chatgpt_web ", nodeTimeout: -1})
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage"}
+	applyCLIOverrides(cfg, cliOverrides{platforms: " IP_Native ,, ip_usage ", nodeTimeout: -1})
 	if !cfg.Unlock.Enabled {
 		t.Errorf("-platforms should enable unlock: %+v", cfg.Unlock)
 	}
-	if want := []string{"Claude", "chatgpt_web"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
+	if want := []string{"IP_Native", "ip_usage"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms = %#v, want %#v", cfg.Unlock.Platforms, want)
 	}
 	if !cfg.Network.Preflight {
@@ -88,13 +88,13 @@ func TestApplyCLIOverrides(t *testing.T) {
 		t.Errorf("nodeTimeout=-1 should keep default budget, got %d", cfg.Network.NodeTimeoutSec)
 	}
 
-	// -no-unlock 仍然优先于 -platforms：平台列表被覆盖，但解锁检测保持关闭。
+	// -no-unlock 仍然优先于 -platforms：平台列表被覆盖，但情报检测保持关闭。
 	cfg = config.DefaultConfig()
-	applyCLIOverrides(cfg, cliOverrides{platforms: "claude", noUnlock: true, nodeTimeout: -1})
+	applyCLIOverrides(cfg, cliOverrides{platforms: "ip_subnet", noUnlock: true, nodeTimeout: -1})
 	if cfg.Unlock.Enabled {
 		t.Error("-no-unlock should take precedence over -platforms")
 	}
-	if want := []string{"claude"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
+	if want := []string{"ip_subnet"}; !reflect.DeepEqual(cfg.Unlock.Platforms, want) {
 		t.Errorf("-platforms with -no-unlock = %#v, want %#v", cfg.Unlock.Platforms, want)
 	}
 }
@@ -131,7 +131,7 @@ func TestPlatformCatalogHidesOptInIPColumn(t *testing.T) {
 			t.Fatalf("hidden or removed column %q leaked into public platform catalog: %s", hidden, text)
 		}
 	}
-	for _, public := range []string{"ip_abuse", "ip_subnet", "claude"} {
+	for _, public := range []string{"ip_abuse", "ip_subnet", "ip_anon"} {
 		if !strings.Contains(text, public) {
 			t.Fatalf("public platform %q missing from catalog: %s", public, text)
 		}
@@ -140,8 +140,8 @@ func TestPlatformCatalogHidesOptInIPColumn(t *testing.T) {
 
 func TestCLIPlatformOverrideKeepsInputForValidation(t *testing.T) {
 	cfg := config.DefaultConfig()
-	applyCLIOverrides(cfg, cliOverrides{platforms: "chatgpt_web,ip_subnet", nodeTimeout: -1})
-	if !cfg.Unlock.Enabled || !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"chatgpt_web", "ip_subnet"}) {
+	applyCLIOverrides(cfg, cliOverrides{platforms: "ip_usage,ip_subnet", nodeTimeout: -1})
+	if !cfg.Unlock.Enabled || !reflect.DeepEqual(cfg.Unlock.Platforms, []string{"ip_usage", "ip_subnet"}) {
 		t.Fatalf("explicit platform IDs were not preserved: %+v", cfg.Unlock)
 	}
 }
@@ -150,7 +150,7 @@ func TestNoUnlockAndNoGeoAreIndependent(t *testing.T) {
 	cfg := config.DefaultConfig()
 	applyCLIOverrides(cfg, cliOverrides{noUnlock: true, nodeTimeout: -1})
 	if cfg.Unlock.Enabled || cfg.Network.SkipGeo {
-		t.Fatalf("-no-unlock must disable risk/media only: unlock=%v geo=%v", cfg.Unlock.Enabled, cfg.Network.SkipGeo)
+		t.Fatalf("-no-unlock must disable risk columns only: unlock=%v geo=%v", cfg.Unlock.Enabled, cfg.Network.SkipGeo)
 	}
 	cfg = config.DefaultConfig()
 	applyCLIOverrides(cfg, cliOverrides{noGeo: true, nodeTimeout: -1})

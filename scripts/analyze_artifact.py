@@ -26,10 +26,8 @@ MAX_TOTAL = 20 * 1024 * 1024
 KNOWN_HEADERS = {
     "节点", "协议", "入口地址", "带宽(MB/s)", "TTFB(ms)", "地区", "落地IP",
     "核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号",
-    "ChatGPT网页", "Claude",
 }
 CORE_HEADERS = {"节点", "协议", "带宽(MB/s)", "TTFB(ms)", "地区"}
-PLATFORMS = ("ChatGPT网页", "Claude")
 RISK_COLUMNS = ("核心归属", "接入用途", "网段特征", "匿名属性", "滥用信号")
 PROTOCOLS = {
     "ss", "ssr", "vmess", "vless", "trojan", "hysteria", "hysteria2", "hy2", "tuic", "wireguard",
@@ -211,14 +209,14 @@ def merge_counts(target, source):
 def aggregate(summaries):
     totals = {"ttfb_positive": 0, "bandwidth_positive": 0, "bandwidth_zero": 0,
               "bandwidth_zero_alive": 0, "bandwidth_invalid": 0,
-              "protocols": {}, "regions": {}, "platforms": {}, "risk": {}}
+              "protocols": {}, "regions": {}, "risk": {}}
     for item in summaries:
         for key in ("ttfb_positive", "bandwidth_positive", "bandwidth_zero", "bandwidth_zero_alive",
                     "bandwidth_invalid"):
             totals[key] += item[key]
         merge_counts(totals["protocols"], item["protocols"])
         merge_counts(totals["regions"], item["regions"])
-        for key in ("platforms", "risk"):
+        for key in ("risk",):
             for name, counts in item[key].items():
                 merge_counts(totals[key].setdefault(name, {}), counts)
     totals["protocols"] = dict(sorted(totals["protocols"].items()))
@@ -242,7 +240,6 @@ def csv_summary(raw, label):
         raise ArtifactError("CSV 无法按 UTF-8 解析") from None
     positions = {name: headers.index(name) for name in headers if name in KNOWN_HEADERS}
     protocols, regions = {}, {}
-    platforms = {name: {"yes": 0, "no": 0, "unknown": 0} for name in PLATFORMS if name in positions}
     risk = {name: {"observed": 0, "unknown": 0} for name in RISK_COLUMNS if name in positions}
     bandwidth, ttfb = [], []
     bandwidth_zero = bandwidth_zero_alive = bandwidth_invalid = bad_width = 0
@@ -270,14 +267,6 @@ def csv_summary(raw, label):
             bandwidth.append(bw)
         if latency is not None and latency > 0:
             ttfb.append(latency)
-        for name, counts in platforms.items():
-            value = row[positions[name]].strip()
-            if value.startswith("√"):
-                counts["yes"] += 1
-            elif value == "×":
-                counts["no"] += 1
-            else:
-                counts["unknown"] += 1
         for name, counts in risk.items():
             value = row[positions[name]].strip()
             if value and value not in {"-", "未知", "未核全"}:
@@ -294,7 +283,7 @@ def csv_summary(raw, label):
         "bandwidth_zero_alive": bandwidth_zero_alive, "bandwidth_invalid": bandwidth_invalid,
         "bandwidth_max": max(bandwidth) if bandwidth else None,
         "bandwidth_median_positive": round(statistics.median(bandwidth), 2) if bandwidth else None,
-        "platforms": platforms, "risk": risk,
+        "risk": risk,
     }
 
 

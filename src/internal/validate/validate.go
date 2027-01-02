@@ -143,6 +143,11 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 	if probe.Advanced.Retry.MaxAttempts > 3 {
 		res.add(LevelWarn, "advanced.retry.max_attempts", fmt.Sprintf("尝试次数 %d 超过上限", probe.Advanced.Retry.MaxAttempts), "程序将按 3 次执行；建议设为 2")
 	}
+	// 同理：latency.samples 超上限会被 Normalize 截断，提示时用原始值。
+	if probe.Latency.Samples > config.MaxLatencySamples {
+		res.add(LevelWarn, "latency.samples", fmt.Sprintf("延迟采样次数 %d 超过上限", probe.Latency.Samples),
+			fmt.Sprintf("程序将按 %d 次执行；2~3 次已足够压制抖动，再多只是让每个节点多一次握手", config.MaxLatencySamples))
+	}
 	checkInputs(res, cfg)
 	checkNetwork(res, cfg)
 	checkLatency(res, cfg)
@@ -155,7 +160,7 @@ func ConfigWith(path string, applyOverrides func(*config.Config)) *Result {
 	res.Summary = append(res.Summary,
 		fmt.Sprintf("节点来源：订阅 %d 个 / 本地文件 %d 个 / 手动粘贴 %d 条",
 			len(cfg.Inputs.Subscriptions), len(cfg.Inputs.LocalFiles), len(cfg.Inputs.ManualNodes)),
-		fmt.Sprintf("解锁检测：%s（实际生效 %d 项）", onOff(cfg.Unlock.Enabled), activePlatformCount(cfg)),
+		fmt.Sprintf("IP 情报检测：%s（实际生效 %d 项）", onOff(cfg.Unlock.Enabled), activePlatformCount(cfg)),
 		fmt.Sprintf("带宽测速：%s（每次尝试单地址预算 %d MB，换源与重测另计）", onOff(cfg.SpeedTest.Enabled), cfg.SpeedTest.DownloadMB),
 		fmt.Sprintf("失败自动重测：%s（最多 %d 次尝试）", onOff(cfg.Advanced.Retry.Enabled), max(cfg.Advanced.Retry.MaxAttempts, 1)),
 		fmt.Sprintf("诊断日志：%s（目录 %s）", onOff(cfg.Advanced.Logs.Enabled), cfg.Advanced.Logs.Dir),
@@ -177,6 +182,7 @@ func checkNormalizedNegativeValues(res *Result, raw, effective *config.Config) {
 		{"network.speed_concurrent", raw.Network.SpeedConcurrent, effective.Network.SpeedConcurrent},
 		{"network.node_timeout_sec", raw.Network.NodeTimeoutSec, effective.Network.NodeTimeoutSec},
 		{"latency.timeout_ms", raw.Latency.TimeoutMS, effective.Latency.TimeoutMS},
+		{"latency.samples", raw.Latency.Samples, effective.Latency.Samples},
 		{"speedtest.download_mb", raw.SpeedTest.DownloadMB, effective.SpeedTest.DownloadMB},
 		{"speedtest.timeout_sec", raw.SpeedTest.TimeoutSec, effective.SpeedTest.TimeoutSec},
 		{"speedtest.streams", raw.SpeedTest.Streams, effective.SpeedTest.Streams},
@@ -387,7 +393,7 @@ func checkNetwork(res *Result, cfg *config.Config) {
 func checkLatency(res *Result, cfg *config.Config) {
 	l := cfg.Latency
 	if !l.Enabled {
-		res.add(LevelInfo, "latency.enabled", "已关闭延迟检测，TTFB 将无法反映真实情况", "除非只需解锁结果，否则建议开启")
+		res.add(LevelInfo, "latency.enabled", "已关闭延迟检测，TTFB 将无法反映真实情况", "除非只需 IP 情报结果，否则建议开启")
 	}
 	if l.TimeoutMS > config.MaxLatencyTimeoutMS {
 		res.add(LevelError, "latency.timeout_ms", fmt.Sprintf("单次探测超时超出安全上限（%d ms，最大 %d）", l.TimeoutMS, config.MaxLatencyTimeoutMS),
@@ -402,6 +408,10 @@ func checkLatency(res *Result, cfg *config.Config) {
 	}
 	if !validHTTPURL(l.FallbackProbeURL) {
 		res.add(LevelError, "latency.fallback_probe_url", "备用探测地址必须以 http:// 或 https:// 开头", "推荐 https://www.gstatic.com/generate_204")
+	}
+	if l.Samples <= 1 {
+		res.add(LevelInfo, "latency.samples", "只采样 1 次：单次冷启动样本的抖动 p10~p90 约 0.38~1.82 倍，按 TTFB 排序不稳",
+			"建议保持默认 2（取两次冷启动的最小值），代价只是每个节点多一次握手")
 	}
 	if strings.Contains(l.ProbeURL, "gstatic") || strings.Contains(strings.ToLower(l.ProbeURL), "google") {
 		res.add(LevelInfo, "latency.probe_url", "使用 Google 探测地址在国内部分网络下会额外增加延迟",
@@ -461,7 +471,7 @@ func checkSpeed(res *Result, cfg *config.Config) {
 func checkUnlock(res *Result, cfg *config.Config) {
 	u := cfg.Unlock
 	// timeout_sec / retries 的安全上限必须无条件校验：运行时是硬报错（见 main.go），
-	// 只在启用时校验会让「关闭解锁检测 + 超限」在 -validate 放行、正式运行时退出。
+	// 只在启用时校验会让「关闭情报检测 + 超限」在 -validate 放行、正式运行时退出。
 	// 平台清单校验与调优警告仍随 Enabled 门控。
 	if u.TimeoutSec > config.MaxNodeTimeoutSec {
 		res.add(LevelError, "unlock.timeout_sec", fmt.Sprintf("单平台超时超出 64 位时长上限（%d 秒）", u.TimeoutSec),
@@ -472,7 +482,7 @@ func checkUnlock(res *Result, cfg *config.Config) {
 			fmt.Sprintf("请不超过 %d，避免重试计数或退避时间溢出", config.MaxUnlockRetries))
 	}
 	if !u.Enabled {
-		res.add(LevelInfo, "unlock.enabled", "已关闭解锁检测，CSV 中不会有任何流媒体/AI 列", "除非只关心带宽，否则建议开启")
+		res.add(LevelInfo, "unlock.enabled", "已关闭 IP 情报检测，CSV 中不会有任何 ip_* 列", "除非只关心带宽，否则建议开启")
 		return
 	}
 	platforms := u.Platforms
@@ -499,14 +509,14 @@ func checkUnlock(res *Result, cfg *config.Config) {
 			seen[def.ID] = i
 		}
 		if def.Category == unlock.CategoryRisk {
-			res.add(LevelInfo, field, fmt.Sprintf("平台 %q 属于 IP 属性类检测（依赖外部 IP 情报服务）", def.ID), "若只需要流媒体结果，可以关闭以减少请求量")
+			res.add(LevelInfo, field, fmt.Sprintf("检测项 %q 依赖外部 IP 情报服务", def.ID), "只关心带宽时可整体关闭 unlock")
 		}
 	}
 	if u.Concurrent > 16 {
-		res.add(LevelWarn, "unlock.concurrent", fmt.Sprintf("单节点内并发平台数过大（%d）", u.Concurrent), "过大会触发平台风控（尤其 ChatGPT），建议 4~8")
+		res.add(LevelWarn, "unlock.concurrent", fmt.Sprintf("单节点内并发检测项过多（%d）", u.Concurrent), "过大会触发外部 IP 情报源限流，建议 4~8")
 	}
 	if u.TimeoutSec > 25 {
-		res.add(LevelWarn, "unlock.timeout_sec", fmt.Sprintf("单平台超时过长（%d 秒）", u.TimeoutSec), "解锁检测是「短请求」，10 秒足够；过长只会让死节点拖慢整体")
+		res.add(LevelWarn, "unlock.timeout_sec", fmt.Sprintf("单平台超时过长（%d 秒）", u.TimeoutSec), "IP 情报是「短请求」，10 秒足够；过长只会让死节点拖慢整体")
 	}
 	if u.Retries > 3 {
 		res.add(LevelWarn, "unlock.retries", fmt.Sprintf("重试次数过多（%d）", u.Retries), "配合全平台检测会产生大量冗余请求，建议 1~2")
@@ -619,8 +629,7 @@ func suggestPlatform(input string) string {
 	lower := strings.ToLower(strings.TrimSpace(input))
 	// 常见拼写纠正仅给建议；不会把它们当作有效 ID。
 	shortForms := map[string]string{
-		"gpt": "chatgpt_web",
-		"ip":  "ip_usage", "ipcategory": "ip_usage",
+		"ip": "ip_usage", "ipcategory": "ip_usage",
 	}
 	if v, ok := shortForms[lower]; ok {
 		return fmt.Sprintf("是不是想写 %q？（可用 -list-platforms 查看公开 ID 与列名）", v)

@@ -57,7 +57,7 @@ speedtest:
   streams: 1
 unlock:
   enabled: true
-  platforms: ["ip_usage", "chatgpt_web", "claude"]
+  platforms: ["ip_usage", "ip_native", "ip_subnet"]
 output:
   csv_file: "result.csv"
   utf8_bom: true
@@ -107,7 +107,7 @@ speedtest:
   streams: 8
 unlock:
   enabled: true
-  platforms: ["chatgpt", "claud", "claude", "claude", ""]
+  platforms: ["ip", "ip_usag", "ip_usage", "ip_usage", ""]
   concurrent: 32
 output:
   csv_file: "res:ult*.csv"
@@ -138,8 +138,8 @@ advanced:
 		{"latency.probe_url", LevelError}, // 缺协议头
 		{"speedtest.download_url", LevelError},
 		{"speedtest.download_mb", LevelWarn},
-		{`unlock.platforms["1"]`, LevelError}, // claud 拼错 → 给出建议
-		{`unlock.platforms["3"]`, LevelWarn},  // claude 重复
+		{`unlock.platforms["1"]`, LevelError}, // ip_usag 拼错 → 给出建议
+		{`unlock.platforms["3"]`, LevelWarn},  // ip_usage 重复
 		{"output.csv_file", LevelError},       // 非法字符
 		{"output.utf8_bom", LevelWarn},
 		{"advanced.logs.dir", LevelError}, // Windows 非法字符
@@ -155,14 +155,14 @@ advanced:
 		}
 	}
 
-	// chatgpt 不是正式 ID，校验应报错并建议 chatgpt_web。
-	if is := findIssue(res.Issues, `unlock.platforms["0"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Suggestion, "chatgpt_web") {
-		t.Errorf("平台别名 chatgpt 应报错并建议正式 ID，got %+v", is)
+	// ip 不是正式 ID，校验应报错并建议 ip_usage。
+	if is := findIssue(res.Issues, `unlock.platforms["0"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Suggestion, "ip_usage") {
+		t.Errorf("平台别名 ip 应报错并建议正式 ID，got %+v", is)
 	}
 
 	// 拼写错误应给出修正建议
-	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is != nil && !strings.Contains(is.Suggestion, "claude") {
-		t.Errorf("建议中应包含 claude, got %q", is.Suggestion)
+	if is := findIssue(res.Issues, `unlock.platforms["1"]`); is != nil && !strings.Contains(is.Suggestion, "ip_usage") {
+		t.Errorf("建议中应包含 ip_usage, got %q", is.Suggestion)
 	}
 }
 
@@ -244,9 +244,6 @@ func TestEmptyYAMLNotSyntaxErrorAndNoValidationDirectoryCreation(t *testing.T) {
 	}
 }
 func TestSuggestShortFormBeforeFuzzy(t *testing.T) {
-	if got := suggestPlatform("gpt"); !strings.Contains(got, "chatgpt_web") {
-		t.Fatal(got)
-	}
 	if got := suggestPlatform("ip"); !strings.Contains(got, "ip_usage") {
 		t.Fatal(got)
 	}
@@ -313,10 +310,10 @@ unlock:
     - "ip_natve"
 `)
 	res := validateConfigFile(path)
-	want := "解锁检测：开启（实际生效 1 项）"
+	want := "IP 情报检测：开启（实际生效 1 项）"
 	var found bool
 	for _, line := range res.Summary {
-		if strings.HasPrefix(line, "解锁检测：") {
+		if strings.HasPrefix(line, "IP 情报检测：") {
 			found = true
 			if line != want {
 				t.Fatalf("summary = %q, want %q", line, want)
@@ -324,7 +321,7 @@ unlock:
 		}
 	}
 	if !found {
-		t.Fatalf("summary 缺少解锁检测统计: %#v", res.Summary)
+		t.Fatalf("summary 缺少 IP 情报检测统计: %#v", res.Summary)
 	}
 	if is := findIssue(res.Issues, `unlock.platforms["2"]`); is == nil || is.Level != LevelError || !strings.Contains(is.Problem, "ip_natve") {
 		t.Fatalf("拼错的平台 ID 应报错，got %+v", res.Issues)
@@ -336,7 +333,7 @@ unlock:
 
 func TestRemovedPlatformIDsAreErrors(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Unlock.Platforms = []string{"ip_native", "chatgpt_web", "hulu", "primevideo", "youtube_cdn"}
+	cfg.Unlock.Platforms = []string{"ip_native", "ip_usage", "hulu", "primevideo", "youtube_cdn"}
 	res := &Result{}
 	checkUnlock(res, cfg)
 	for _, field := range []string{`unlock.platforms["2"]`, `unlock.platforms["3"]`, `unlock.platforms["4"]`} {

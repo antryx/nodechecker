@@ -31,10 +31,6 @@ func TestNewClientRespectsContextTimeout(t *testing.T) {
 	if cli.Timeout != 0 {
 		t.Fatalf("NewClient introduced an internal total timeout: %v", cli.Timeout)
 	}
-	browserCLI := env.NewBrowserClient(3)
-	if browserCLI.Timeout != 0 {
-		t.Fatalf("NewBrowserClient introduced an internal total timeout: %v", browserCLI.Timeout)
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

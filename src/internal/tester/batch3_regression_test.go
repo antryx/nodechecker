@@ -26,7 +26,7 @@ import (
 
 func TestB3ProbeColdConnectTargetHTTPBlockStatus(t *testing.T) {
 	// 任意非 2xx 响应都证明已经到达 HTTP 层；它们不能作为可用延迟样本，
-	// 但也不能仅因此跳过独立的落地/解锁/测速证据阶段。
+	// 但也不能仅因此跳过独立的落地/情报/测速证据阶段。
 	for _, tc := range []struct {
 		code int
 		want bool

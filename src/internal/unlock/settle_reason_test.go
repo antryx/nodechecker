@@ -8,7 +8,7 @@ import (
 )
 
 // TestSettleUncertainReason 锁住两条调用路径共用的归并规则：
-// 只有「非解锁/锁定/跳过且没有有效原始值」的结果才会被补 Reason，
+// 只有「不是主动跳过、也没有有效原始值」的结果才会被补 Reason，
 // 时间窗耗尽的兜底优先于 normalizeUncertainReason。
 func TestSettleUncertainReason(t *testing.T) {
 	cases := []struct {
@@ -40,14 +40,8 @@ func TestSettleUncertainReason(t *testing.T) {
 			wantReason: "timeout",
 		},
 		{
-			name:       "unlocked_result_untouched",
-			res:        Result{Status: StatusUnlocked},
-			expired:    true,
-			wantReason: "",
-		},
-		{
-			name:       "locked_result_untouched",
-			res:        Result{Status: StatusLocked},
+			name:       "raw_value_result_untouched",
+			res:        Result{RawValue: "原生"},
 			expired:    true,
 			wantReason: "",
 		},

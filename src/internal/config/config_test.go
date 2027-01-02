@@ -106,8 +106,8 @@ func TestNetworkSkipGeoConfig(t *testing.T) {
 
 func TestDefaultPlatformsIncludeIPIntel(t *testing.T) {
 	cfg := DefaultConfig()
-	if got, want := len(cfg.Unlock.Platforms), 7; got != want {
-		t.Fatalf("默认平台数 = %d，期望启用 7 项（5 项 IP 情报 + 2 项 AI）", got)
+	if got, want := len(cfg.Unlock.Platforms), 5; got != want {
+		t.Fatalf("默认平台数 = %d，期望启用 5 项 IP 情报", got)
 	}
 	for _, id := range []string{"ip_native", "ip_usage", "ip_subnet", "ip_anon", "ip_abuse"} {
 		found := false
@@ -150,34 +150,5 @@ func TestNormalizeEmptyListsAreNonNil(t *testing.T) {
 	}
 	if len(cfg.Inputs.Subscriptions)+len(cfg.Inputs.LocalFiles)+len(cfg.Inputs.ManualNodes)+len(cfg.Network.DNSServers)+len(cfg.SpeedTest.FallbackURLs)+len(cfg.Unlock.Platforms) != 0 {
 		t.Fatalf("Normalize 不应凭空填充列表内容")
-	}
-}
-
-func TestShowUnlockRegionDefaultAndConfigValues(t *testing.T) {
-	if !DefaultConfig().Output.ShowUnlockRegion {
-		t.Fatal("ShowUnlockRegion 默认应为 true")
-	}
-	for _, tc := range []struct {
-		name    string
-		content string
-		want    bool
-	}{
-		{"no key keeps default", "output:\n  utf8_bom: true\n", true},
-		{"explicit true", "output:\n  show_unlock_region: true\n", true},
-		{"explicit false restores symbol only", "output:\n  show_unlock_region: false\n", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := filepath.Join(t.TempDir(), "config.yaml")
-			if err := os.WriteFile(p, []byte(tc.content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := Load(p)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := cfg.Output.ShowUnlockRegion; got != tc.want {
-				t.Fatalf("ShowUnlockRegion=%v want %v", got, tc.want)
-			}
-		})
 	}
 }
