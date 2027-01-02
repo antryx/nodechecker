@@ -93,11 +93,6 @@ func formatSpeedStageDetail(sr speedMeasureResult, queued time.Duration) string 
 	return detail
 }
 
-// measureDownloadSpeed 下载定量数据流并按底层网卡实际字节读取速率计算 MB/s（支持单流/多流及备用 CDN 自动回退）
-func (r *Runner) measureDownloadSpeed(ctx context.Context, pClient *proxyclient.Client) float64 {
-	return r.measureDownloadSpeedDetailed(ctx, pClient).mbps
-}
-
 func (r *Runner) measureDownloadSpeedDetailed(ctx context.Context, pClient *proxyclient.Client) speedMeasureResult {
 	dlMB := r.cfg.SpeedTest.DownloadMB
 	if dlMB > config.MaxSpeedDownloadMB {

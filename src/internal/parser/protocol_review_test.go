@@ -41,10 +41,10 @@ func TestECHConfigAndSingBoxPorts(t *testing.T) {
 	if !strings.Contains(encoded, "+") {
 		t.Fatal("fixture must contain +")
 	}
-	if got := parseECHParam(encoded); got["config"] != encoded {
+	if got, _ := parseECHParamChecked(encoded); got["config"] != encoded {
 		t.Fatalf("static ECH lost: %v", got)
 	}
-	if got := parseECHParam("ech.example+https://dns.example/dns-query"); got != nil {
+	if got, _ := parseECHParamChecked("ech.example+https://dns.example/dns-query"); got != nil {
 		t.Fatalf("unsupported DNS resolver must not silently fall back: %v", got)
 	}
 	if _, err := parseECHParamChecked("ech.example+https://dns.example/dns-query"); err == nil {

@@ -313,7 +313,7 @@ func TestB3SpeedFallbackFairReserveMultiURL(t *testing.T) {
 
 	pc := &proxyclient.Client{Transport: &http.Transport{}}
 	defer pc.Transport.CloseIdleConnections()
-	got := (&Runner{cfg: cfg}).measureDownloadSpeed(context.Background(), pc)
+	got := (&Runner{cfg: cfg}).measureDownloadSpeedDetailed(context.Background(), pc).mbps
 	if !hit4.Load() || got <= 0 {
 		t.Fatalf("4th fallback URL starved or failed: hit4=%v speed=%.2f", hit4.Load(), got)
 	}
@@ -341,7 +341,7 @@ func TestB3SpeedClampsExtremeConfig(t *testing.T) {
 	defer cancel()
 	pc := &proxyclient.Client{Transport: &http.Transport{}}
 	defer pc.Transport.CloseIdleConnections()
-	if got := (&Runner{cfg: cfg}).measureDownloadSpeed(ctx, pc); got != 0 {
+	if got := (&Runner{cfg: cfg}).measureDownloadSpeedDetailed(ctx, pc).mbps; got != 0 {
 		t.Fatalf("expected 0 speed on 500 response, got %.2f", got)
 	}
 }

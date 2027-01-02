@@ -87,25 +87,25 @@ func TestWriteCSVOmitRemovedColumns(t *testing.T) {
 		}
 	}
 	if rows[1][5] != "原生" {
-		t.Errorf("核心归属 cell: got %q", rows[1][6])
+		t.Errorf("核心归属 cell: got %q", rows[1][5])
 	}
 	if rows[1][6] != "住宅" {
-		t.Errorf("接入用途 cell: got %q", rows[1][7])
+		t.Errorf("接入用途 cell: got %q", rows[1][6])
 	}
 	if rows[1][7] != "正常" {
-		t.Errorf("网段特征 cell: got %q", rows[1][8])
+		t.Errorf("网段特征 cell: got %q", rows[1][7])
 	}
 	if rows[1][8] != "无" {
-		t.Errorf("匿名属性 cell 无命中时应为「无」，got %q", rows[1][9])
+		t.Errorf("匿名属性 cell 无命中时应为「无」，got %q", rows[1][8])
 	}
 	if rows[1][9] != "无" {
-		t.Errorf("滥用信号 cell 无命中时应为「无」，got %q", rows[1][10])
+		t.Errorf("滥用信号 cell 无命中时应为「无」，got %q", rows[1][9])
 	}
 	if rows[2][5] != "-" {
-		t.Errorf("dead node 核心归属 cell should be '-', got %q", rows[2][6])
+		t.Errorf("dead node 核心归属 cell should be '-', got %q", rows[2][5])
 	}
 	if rows[1][4] != "🇯🇵 JP" {
-		t.Errorf("地区 cell 应为国旗+码，got %q", rows[1][5])
+		t.Errorf("地区 cell 应为国旗+码，got %q", rows[1][4])
 	}
 }
 

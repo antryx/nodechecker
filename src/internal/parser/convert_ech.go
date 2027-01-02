@@ -10,13 +10,8 @@ import (
 
 const unsupportedECHResolverMessage = "不支持的 ECH resolver（Unsupported format）：Mihomo v1.19.35 不支持自定义 DoH resolver，请改为静态 Base64 ECH ConfigList"
 
-// parseECHParam 将 URI 的 ech= 或 Xray echConfigList 转换为 Mihomo 的 ech-opts。
-// 不支持的 resolver 返回 nil；生产路径应使用 parseECHParamChecked，避免静默降级为系统 DNS。
-func parseECHParam(raw string) map[string]any {
-	opts, _ := parseECHParamChecked(raw)
-	return opts
-}
-
+// parseECHParamChecked 将 URI 的 ech= 或 Xray echConfigList 转换为 Mihomo 的 ech-opts。
+// 不支持的 resolver 返回 error；调用方必须显式处理，避免静默降级为系统 DNS。
 func parseECHParamChecked(raw string) (map[string]any, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.EqualFold(raw, "false") || raw == "0" {

@@ -35,7 +35,7 @@ func TestAuditSpeedRejectHTMLAndFallBack(t *testing.T) {
 	cfg.SpeedTest.TimeoutSec = 5
 	pc := &proxyclient.Client{Transport: &http.Transport{}}
 	defer pc.Transport.CloseIdleConnections()
-	got := (&Runner{cfg: cfg}).measureDownloadSpeed(context.Background(), pc)
+	got := (&Runner{cfg: cfg}).measureDownloadSpeedDetailed(context.Background(), pc).mbps
 	if got <= 0 || fallback.Load() != 1 {
 		t.Fatalf("fallback=%d speed=%.2f", fallback.Load(), got)
 	}

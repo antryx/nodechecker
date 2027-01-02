@@ -70,7 +70,7 @@ func TestFixedBaselineUser04UnsupportedECHResolverIsExplicit(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if opts := parseECHParam(tc.raw); opts != nil {
+			if opts, _ := parseECHParamChecked(tc.raw); opts != nil {
 				t.Fatalf("unsupported resolver was silently converted: %#v", opts)
 			}
 			if _, err := parseECHParamChecked(tc.raw); err == nil || !strings.Contains(err.Error(), "Unsupported format") {
@@ -108,7 +108,7 @@ func TestFixedBaselineUser04UnsupportedECHResolverIsExplicit(t *testing.T) {
 	}
 
 	static := "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
-	if opts := parseECHParam(static); opts == nil || opts["config"] != static {
+	if opts, _ := parseECHParamChecked(static); opts == nil || opts["config"] != static {
 		t.Fatalf("static Base64 ECH must remain supported: %#v", opts)
 	}
 	uri := "vless://11111111-1111-1111-1111-111111111111@example.com:443?security=tls&encryption=none&type=tcp&ech=" + url.QueryEscape(static) + "#fixed-ech-static"

@@ -526,25 +526,6 @@ func goSafe(fn func()) {
 	}()
 }
 
-// goSafeSend 用于「子 goroutine 计算 → 通过 channel 回传」的场景。
-// 若只在 goroutine 里 recover，panic 时那条回传永远不来，父 goroutine 会永久阻塞在 <-ch 上
-// （表现为整轮检测卡死，比崩溃更难排查）。因此这里保证：无论正常还是 panic，都恰好回传一次。
-func goSafeSend[T any](ch chan<- T, zero T, fn func() T) {
-	go func() {
-		var out T
-		func() {
-			defer func() {
-				if recovered := recover(); recovered != nil {
-					reportSubtaskPanic(recovered)
-					out = zero
-				}
-			}()
-			out = fn()
-		}()
-		ch <- out
-	}()
-}
-
 // reportSubtaskPanic 统一记录子 goroutine 的 panic：不当成进程崩溃，也不静默吞掉。
 func reportSubtaskPanic(recovered any) {
 	fmt.Fprintf(os.Stderr, "[警告] IP 情报检测子任务内部异常，已跳过该项: %v\n", recovered)

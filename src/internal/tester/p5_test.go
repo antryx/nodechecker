@@ -300,7 +300,7 @@ func TestP5SpeedFallbackSharesTotalBudgetAndHeaderTimeout(t *testing.T) {
 		defer pc.Transport.CloseIdleConnections()
 
 		start := time.Now()
-		got := (&Runner{cfg: cfg}).measureDownloadSpeed(context.Background(), pc)
+		got := (&Runner{cfg: cfg}).measureDownloadSpeedDetailed(context.Background(), pc).mbps
 		elapsed := time.Since(start)
 		if got != 0 {
 			t.Fatalf("expected 0 speed, got %.2f", got)
@@ -336,7 +336,7 @@ func TestP5SpeedFallbackSharesTotalBudgetAndHeaderTimeout(t *testing.T) {
 		defer pc.Transport.CloseIdleConnections()
 
 		start := time.Now()
-		got := (&Runner{cfg: cfg}).measureDownloadSpeed(context.Background(), pc)
+		got := (&Runner{cfg: cfg}).measureDownloadSpeedDetailed(context.Background(), pc).mbps
 		elapsed := time.Since(start)
 		if got <= 0 {
 			t.Fatalf("expected fallback speed > 0, got %.2f (elapsed %v)", got, elapsed)

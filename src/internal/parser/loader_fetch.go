@@ -195,10 +195,6 @@ func (b *providerBudget) fetcher(cfg config.InputsConfig) func(string) ([]byte, 
 	}
 }
 
-func fetchProviderWithContext(parentCtx context.Context, subURL string, cfg config.InputsConfig) ([]byte, error) {
-	return fetchProviderWithBudget(parentCtx, subURL, cfg, nil, 0)
-}
-
 func fetchProviderWithBudget(parentCtx context.Context, subURL string, cfg config.InputsConfig, totalBytes *atomic.Int64, byteLimit int64) ([]byte, error) {
 	if strings.TrimSpace(cfg.SubProxy) != "" {
 		return nil, fmt.Errorf("自动展开 provider 不支持前置代理：无法验证最终拨号地址")

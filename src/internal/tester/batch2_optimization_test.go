@@ -92,7 +92,7 @@ func TestMeasureDownloadSpeedReservesFallbackBudget(t *testing.T) {
 	defer pc.Transport.CloseIdleConnections()
 
 	start := time.Now()
-	got := (&Runner{cfg: cfg}).measureDownloadSpeed(context.Background(), pc)
+	got := (&Runner{cfg: cfg}).measureDownloadSpeedDetailed(context.Background(), pc).mbps
 	elapsed := time.Since(start)
 	if got <= 0 || fastHits.Load() == 0 {
 		t.Fatalf("expected fallback to succeed with speed > 0, got=%.2f fastHits=%d elapsed=%v", got, fastHits.Load(), elapsed)
