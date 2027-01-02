@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -166,6 +167,34 @@ class LoopGateTest(unittest.TestCase):
         self.assertIn("no_speed=true", call)
         self.assertNotIn("issue", call)
         self.assertFalse(any("release_tag" in str(item) for item in call))
+
+    def test_cloud_dispatch_fields_are_declared_workflow_inputs(self):
+        # GitHub 会以 422 拒绝 workflow_dispatch 中未声明的 input；这里提前在本地拦住。
+        workflow = (ROOT / ".github" / "workflows" / "node-checker-run.yml").read_text(encoding="utf-8")
+        dispatch = workflow.split("workflow_dispatch:", 1)[1].split("\npermissions:", 1)[0]
+        declared = set(re.findall(r"^      ([a-z_]+):\s*$", dispatch, re.M))
+        args = argparse.Namespace(branch="arena/test", subscription_url=["https://example.com/sub"], speed=False,
+                                  timeout=30, poll_interval=1)
+        state = {"clean": True, "remote_sha": SHA, "local_sha": SHA}
+        dispatch_id = "e" * 32
+        runs = [{"databaseId": 42, "event": "workflow_dispatch", "headSha": SHA,
+                 "displayTitle": f"Arena loop {dispatch_id}"}]
+        selected = {"id": 42, "head_sha": SHA, "status": "completed", "conclusion": "success", "run_attempt": 1}
+        evidence = loop.parse_evidence(LOG, outcome="success", run_id=42, sha=SHA, attempt=1)
+        with mock.patch.object(loop, "current_branch", return_value="arena/test"), \
+             mock.patch.object(loop, "local_state", return_value=state), \
+             mock.patch.object(loop, "repo_slug", return_value="owner/repo"), \
+             mock.patch.object(loop, "list_runs", side_effect=[[], runs]), \
+             mock.patch.object(loop, "get_run", return_value=selected), \
+             mock.patch.object(loop, "read_evidence", return_value=evidence), \
+             mock.patch.object(loop.uuid, "uuid4", return_value=type("ID", (), {"hex": dispatch_id})()), \
+             mock.patch.object(loop, "gh") as gh, contextlib.redirect_stdout(io.StringIO()):
+            loop.cloud(args)
+        call = gh.call_args.args
+        sent = {call[i + 1].split("=", 1)[0] for i, item in enumerate(call[:-1]) if item == "-f"}
+        self.assertTrue(sent, "cloud() 没有发送任何 dispatch 字段")
+        self.assertNotIn("keep_mihomo_logs", sent)
+        self.assertEqual(sorted(sent - declared), [], "cloud() 发送了 workflow 未声明的字段")
 
     def test_cloud_uses_secret_without_distinguishing_repo_visibility(self):
         args = argparse.Namespace(branch="arena/test", subscription_url=[], speed=False, timeout=30, poll_interval=1)

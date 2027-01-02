@@ -827,7 +827,7 @@ def cloud(args):
     title = f"Arena loop {dispatch_id}"
     before = {item["databaseId"] for item in list_runs(branch)}
     inputs = ["-f", f"dispatch_id={dispatch_id}", "-f", "publish_results=false", "-f", "diagnostics=false",
-              "-f", "keep_mihomo_logs=false", "-f", "build_package=false", "-f", f"no_speed={'false' if args.speed else 'true'}"]
+              "-f", "build_package=false", "-f", f"no_speed={'false' if args.speed else 'true'}"]
     if args.subscription_url:
         inputs.extend(["-f", "subscription_url=" + ",".join(args.subscription_url)])
     try:
